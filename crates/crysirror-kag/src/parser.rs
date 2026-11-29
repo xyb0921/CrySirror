@@ -868,12 +868,13 @@ pub struct KagParser {
     cursor: Cursor,
     current_label: Option<String>,
     call_stack: Vec<CallFrame>,
-    macros: BTreeMap<String, MacroDefinition>,
+    macros: Arc<BTreeMap<String, MacroDefinition>>,
     macro_stack: Vec<ExpansionFrame>,
     macro_params: Vec<Attribute>,
     condition_stack: Vec<ConditionFrame>,
     interrupted: bool,
     ext: Option<ExtState>,
+    fuzzy_return: bool,
 }
 
 impl Default for KagParser {
@@ -896,12 +897,13 @@ impl KagParser {
             cursor: Cursor::default(),
             current_label: None,
             call_stack: Vec::new(),
-            macros: BTreeMap::new(),
+            macros: Arc::new(BTreeMap::new()),
             macro_stack: Vec::new(),
             macro_params: Vec::new(),
             condition_stack: Vec::new(),
             interrupted: false,
             ext: None,
+            fuzzy_return: false,
         }
     }
 
@@ -974,6 +976,7 @@ impl KagParser {
         self.condition_stack = source.condition_stack.clone();
         self.interrupted = source.interrupted;
         self.ext = source.ext.clone();
+        self.fuzzy_return = source.fuzzy_return;
         if let (Some((multi_line, numeric_arguments, special, interrupted)), Some(ext)) =
             (owner_options, self.ext.as_mut())
         {
@@ -1114,7 +1117,7 @@ impl KagParser {
         N: Into<String>,
         S: Into<String>,
     {
-        self.macros = definitions
+        self.macros = Arc::new(definitions
             .into_iter()
             .map(|(name, source)| {
                 (
@@ -1124,7 +1127,12 @@ impl KagParser {
                     },
                 )
             })
-            .collect();
+            .collect());
+    }
+
+    /// Whether these parser copies still share their macro definitions.
+    pub fn shares_macro_definitions(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.macros, &other.macros)
     }
 
     pub fn macro_names(&self) -> impl Iterator<Item = &str> {
@@ -1155,7 +1163,7 @@ impl KagParser {
             cursor: self.cursor,
             current_label: self.current_label.clone(),
             call_stack: self.call_stack.clone(),
-            macros: self.macros.clone(),
+            macros: self.macros.as_ref().clone(),
             macro_stack: self.macro_stack.clone(),
             macro_params: self.macro_params.clone(),
             condition_stack: self.condition_stack.clone(),
@@ -1182,7 +1190,7 @@ impl KagParser {
         self.cursor = snapshot.cursor;
         self.current_label = snapshot.current_label;
         self.call_stack = snapshot.call_stack;
-        self.macros = snapshot.macros;
+        self.macros = Arc::new(snapshot.macros);
         self.macro_stack = snapshot.macro_stack;
         self.macro_params = snapshot.macro_params;
         self.condition_stack = snapshot.condition_stack;
@@ -1885,7 +1893,7 @@ impl KagParser {
             }
             "erasemacro" => {
                 let name = self.required_attr_string(&tag, "name", host)?;
-                if self.macros.remove(&name).is_none() {
+                if Arc::make_mut(&mut self.macros).remove(&name).is_none() {
                     return Err(self.parse_error(tag.span, format!("unknown macro {name:?}")));
                 }
                 Ok(true)
@@ -1954,7 +1962,7 @@ impl KagParser {
             }
         }
         source.push_str(&self.capture_macro_body(&tag)?);
-        self.macros.insert(name, MacroDefinition { source });
+        Arc::make_mut(&mut self.macros).insert(name, MacroDefinition { source });
         Ok(())
     }
 

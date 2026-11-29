@@ -47,6 +47,13 @@ pub enum SubtreeTransitionEffect {
         #[serde(default)]
         seed: u64,
     },
+    /// Centered zoom of the old and new subtrees with a byte-domain dissolve.
+    ZoomFade {
+        /// Old image's final scale in percent.
+        outgoing_percent: u32,
+        /// New image's initial scale in percent.
+        incoming_percent: u32,
+    },
 }
 fn default_acceleration() -> f64 {
     1.
@@ -67,6 +74,10 @@ impl SubtreeTransitionEffect {
             Self::Glitch { params, mode, .. } => {
                 params.validate()?;
                 return mode.validate();
+            }
+            Self::ZoomFade { outgoing_percent, incoming_percent } => {
+                ensure!(*outgoing_percent > 0 && *incoming_percent > 0, "positive zoom fade scales");
+                return Ok(());
             }
             Self::Dim {
                 rule,
@@ -112,8 +123,18 @@ impl SubtreeTransitionEffect {
                 after.map(|n| (f64::from(n) * (1. - t)).floor() as u32),
             ),
             Self::Dim { blur, .. } => (*blur, [0, 0]),
-            Self::Glitch { .. } => ([0, 0], [0, 0]),
+            Self::Glitch { .. } | Self::ZoomFade { .. } => ([0, 0], [0, 0]),
         }
+    }
+    /// Integer blend phase and inverse endpoint scales for centered sampling.
+    pub fn zoom_sample(&self, elapsed_ms: u64, duration_ms: u64) -> Option<(u8, [f32; 2])> {
+        let Self::ZoomFade { outgoing_percent, incoming_percent } = self else { return None };
+        let duration = duration_ms.max(1);
+        let phase = (u128::from(elapsed_ms.min(duration)) * 255 / u128::from(duration)) as u8;
+        let t = f64::from(phase) / 255.0;
+        let before = 1.0 + (f64::from(*outgoing_percent) / 100.0 - 1.0) * t;
+        let after = 1.0 + (f64::from(*incoming_percent) / 100.0 - 1.0) * (1.0 - t);
+        Some((phase, [(1.0 / before) as f32, (1.0 / after) as f32]))
     }
     /// A transition of one subtree (no exchange input) is allowed to name its
     /// destination as source; only an old-image fade can.

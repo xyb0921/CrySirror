@@ -310,6 +310,7 @@ impl Renderer {
                 }
                 Some((SubtreeTransitionEffect::Dim { .. }, _)) => 24,
                 Some((SubtreeTransitionEffect::Glitch { .. }, _)) => 0,
+                Some((SubtreeTransitionEffect::ZoomFade { .. }, _)) => 0,
                 None => 0,
             })
             .sum();
@@ -516,7 +517,7 @@ impl Renderer {
                 };
                 let mut progress = frame.progress;
                 let mut phase = 0.;
-                let mut glitch_tint = None;
+                let mut effect_parameter = None;
                 let mut _glitch_table = None;
                 if let Some((effect, rect)) = &frame.effect {
                     effect.validate()?;
@@ -567,9 +568,23 @@ impl Renderer {
                             _glitch_table = Some(table);
                             mode = 4.;
                             phase = glitch.field.block() as f32;
-                            glitch_tint = Some(glitch.tint.map_or(-1., |[r, g, b]| {
+                            effect_parameter = Some(glitch.tint.map_or(-1., |[r, g, b]| {
                                 (u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)) as f32
                             }));
+                        }
+                        SubtreeTransitionEffect::ZoomFade { .. } => {
+                            // SATD-wgpu-zoom-fade-console-shaders
+                            ensure!(
+                                !cfg!(any(target_os = "vita", target_os = "horizon")),
+                                "zoom fade requires an updated native composite shader"
+                            );
+                            let (step, [before, after]) = effect
+                                .zoom_sample(frame.timing[0], frame.timing[1])
+                                .context("zoom fade frame")?;
+                            mode = 5.;
+                            progress = f32::from(step) / 255.;
+                            effect_parameter = Some(before);
+                            phase = after;
                         }
                     }
                 }
@@ -583,8 +598,8 @@ impl Renderer {
                                     Some((r, rect)) if rule_ready => (r.vague as f32, 1., *rect),
                                     _ => (0., 0., [0., 0., 1., 1.]),
                                 };
-                                if let Some(tint) = glitch_tint {
-                                    vague = tint;
+                                if let Some(parameter) = effect_parameter {
+                                    vague = parameter;
                                 }
                                 if let Some((_, effect_rect)) = &frame.effect {
                                     rect = *effect_rect;

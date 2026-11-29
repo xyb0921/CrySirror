@@ -487,6 +487,21 @@ fn voice_packs_in(dir: &SourcePath, root: &SourcePath, folders: &[SourcePath]) -
 struct KrkrEntry {
     executable: String,
     overlay: Option<crysirror_krkr::storage::LauncherOverlay>,
+    language: Option<&'static str>,
+    offline_steam_app_id: Option<u32>,
+}
+
+fn kari_offline_steam_app_id(dir: &SourcePath, names: &[String]) -> Option<u32> {
+    let provider = find(names, "steam_api.dll")?;
+    let bytes = read_bounded(dir, provider, 16 * 1024 * 1024).ok()?;
+    // This edition ships a local Steam API provider alongside the language
+    // launcher. Ordinary Steam SDK DLLs export the same functions, so their
+    // presence alone cannot select the local mode.
+    let markers: &[&[u8]] = &[b"gbe_fork", b"steam_settings", b"SteamAPI_Init\0",
+        b"SteamAPI_RestartAppIfNecessary\0"];
+    (bytes.starts_with(b"MZ") && markers.iter().all(|marker|
+        bytes.windows(marker.len()).any(|part| part == *marker)
+    )).then_some(4204940)
 }
 
 #[derive(serde::Deserialize)]
@@ -502,17 +517,40 @@ struct KrkrPatchManifest {
 }
 
 fn krkr_entry(dir: &SourcePath, names: &[String], entry: Option<&str>) -> Result<KrkrEntry> {
-    let Some(entry) = entry else {
-        let executable = main_exe(dir, names).context("KiriKiri game without an executable")?;
-        return Ok(KrkrEntry { executable, overlay: None });
-    };
-    let selected = find(names, entry).context("selected KiriKiri executable missing")?;
     let root = dir.canonicalize()?;
     let scoped_file = |name: &str| -> Result<SourcePath> {
         let file = root.join(name).canonicalize()?;
         ensure!(file.starts_with(&root) && file.is_file(), "KiriKiri entry outside game directory");
         Ok(file)
     };
+    // This launcher supplies the locale the runtime needs before it loads
+    // localization scripts. Recognize its bounded command data only. The
+    // native datapath is replaced by CrySirror's scoped save root.
+    if entry.is_none_or(|name| name.eq_ignore_ascii_case("karigurashi.exe"))
+        && let Some(launcher) = find(names, "karigurashi.exe")
+    {
+        scoped_file(launcher)?;
+        if let Ok(bytes) = read_bounded(dir, launcher, 1024 * 1024) {
+            let command: Vec<_> = "kari.exe\" -datapath=$(exepath)\\savedata_chs -langid=chs\0"
+                .encode_utf16().flat_map(u16::to_le_bytes).collect();
+            if bytes.starts_with(b"MZ") && bytes.windows(command.len()).any(|part| part == command) {
+                let runtime = find(names, "kari.exe").context("Kari launcher runtime kari.exe missing")?;
+                scoped_file(runtime)?;
+                log::info!("KiriKiri selected launcher {launcher}; runtime {runtime}, language chs");
+                return Ok(KrkrEntry {
+                    executable: runtime.clone(),
+                    overlay: None,
+                    language: Some("chs"),
+                    offline_steam_app_id: kari_offline_steam_app_id(dir, names),
+                });
+            }
+        }
+    }
+    let Some(entry) = entry else {
+        let executable = main_exe(dir, names).context("KiriKiri game without an executable")?;
+        return Ok(KrkrEntry { executable, overlay: None, language: None, offline_steam_app_id: None });
+    };
+    let selected = find(names, entry).context("selected KiriKiri executable missing")?;
     let selected_file = scoped_file(selected)?;
     if let Some(manifest) = find(names, "KrkrPatch.json") {
         // Identify the launcher before consulting its manifest. A second
@@ -554,16 +592,17 @@ fn krkr_entry(dir: &SourcePath, names: &[String], entry: Option<&str>) -> Result
                 }
                 Some(overlay)
             };
-            return Ok(KrkrEntry { executable: runtime.to_owned(), overlay });
+            return Ok(KrkrEntry { executable: runtime.to_owned(), overlay, language: None, offline_steam_app_id: None });
         }
     }
     log::info!("KiriKiri selected runtime {selected}");
-    Ok(KrkrEntry { executable: selected.to_owned(), overlay: None })
+    Ok(KrkrEntry { executable: selected.to_owned(), overlay: None, language: None, offline_steam_app_id: None })
 }
 
 fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&str>) -> Result<Plan> {
     use krkr_probe::*;
-    let KrkrEntry { executable: exe, overlay } = krkr_entry(dir, names, explicit_exe)?;
+    let KrkrEntry { executable: exe, overlay, language, offline_steam_app_id } =
+        krkr_entry(dir, names, explicit_exe)?;
     let tpm = filter_modules(dir, names);
     // Profiles in order of evidence; the first that opens data.xp3 and
     // finds its startup wins.
@@ -616,6 +655,14 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
                         let archives: Vec<_> = with_ext(names, "xp3")
                             .filter(|n| !dir.join(n).is_dir()).cloned().collect();
                         let mut plan = plan(&archives, name, &exe, protection, canvas)?;
+                        if let Some(language) = language {
+                            plan.project["clients"][0]["config"]["arguments"]["-langid"] = json!(language);
+                            plan.project["clients"][0]["config"]["locale"] = json!("zh-CN");
+                        }
+                        if let Some(app_id) = offline_steam_app_id {
+                            plan.project["clients"][0]["config"]["offline_steam_app_id"] = json!(app_id);
+                            log::info!("KiriKiri using the launcher's local Steam API profile");
+                        }
                         if let Some(overlay) = overlay {
                             configure_krkr_overlay(&mut plan, overlay)?;
                         }
@@ -1434,6 +1481,25 @@ fn siglus(dir: &SourcePath, names: &[String], name: &str) -> Result<Plan> {
 /// A system font for engines that need one (the game's own embedded fonts
 /// are loaded by the game itself).
 pub fn system_font() -> Option<PathBuf> {
+    system_font_for_locale(None)
+}
+
+/// Pick a suitable host fallback for a detected text locale.
+pub fn system_font_for_locale(locale: Option<&str>) -> Option<PathBuf> {
+    let simplified_chinese = locale.is_some_and(|value| {
+        value.eq_ignore_ascii_case("zh-CN") || value.eq_ignore_ascii_case("zh-Hans")
+    });
+    let preferred: &[&str] = if simplified_chinese && cfg!(target_os = "windows") {
+        &[
+            "C:\\Windows\\Fonts\\NotoSansSC-VF.ttf",
+            "C:\\Windows\\Fonts\\msyh.ttc",
+            "C:\\Windows\\Fonts\\simsun.ttc",
+        ]
+    } else if simplified_chinese && cfg!(target_os = "macos") {
+        &["/System/Library/Fonts/Hiragino Sans GB.ttc"]
+    } else {
+        &[]
+    };
     let candidates: &[&str] = if cfg!(target_os = "macos") {
         &[
             "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
@@ -1456,7 +1522,7 @@ pub fn system_font() -> Option<PathBuf> {
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         ]
     };
-    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+    preferred.iter().chain(candidates).map(PathBuf::from).find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -1465,6 +1531,42 @@ mod krkr_overlay_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kari_launcher_recovers_language_without_changing_a_direct_runtime_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = super::SourcePath::local(temp.path());
+        let names = ["karigurashi.exe", "kari.exe", "steam_api.dll"].map(String::from);
+        let launcher = temp.path().join(&names[0]);
+        std::fs::write(temp.path().join(&names[1]), b"MZruntime").unwrap();
+        std::fs::write(&launcher, b"MZunrelated").unwrap();
+        assert!(super::krkr_entry(&dir, &names, Some("karigurashi.exe")).unwrap().language.is_none());
+
+        let mut wrapper = b"MZ".to_vec();
+        wrapper.extend("kari.exe\" -datapath=$(exepath)\\savedata_chs -langid=chs\0".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(launcher, wrapper).unwrap();
+        for selected in [None, Some("KARIGURASHI.EXE")] {
+            let entry = super::krkr_entry(&dir, &names, selected).unwrap();
+            assert_eq!(entry.executable, "kari.exe");
+            assert_eq!(entry.language, Some("chs"));
+            assert!(entry.offline_steam_app_id.is_none());
+        }
+        let provider = temp.path().join(&names[2]);
+        let exports = b"MZSteamAPI_Init\0SteamAPI_RestartAppIfNecessary\0";
+        std::fs::write(&provider, exports).unwrap();
+        assert!(super::krkr_entry(&dir, &names, None).unwrap().offline_steam_app_id.is_none());
+        let mut local = exports.to_vec();
+        local.extend(b"gbe_fork\0steam_settings\0");
+        std::fs::write(provider, local).unwrap();
+        for selected in [None, Some("karigurashi.exe")] {
+            assert_eq!(super::krkr_entry(&dir, &names, selected).unwrap().offline_steam_app_id,
+                Some(4204940));
+        }
+        let direct = super::krkr_entry(&dir, &names, Some("kari.exe")).unwrap();
+        assert_eq!(direct.executable, "kari.exe");
+        assert!(direct.language.is_none());
+        assert!(direct.offline_steam_app_id.is_none());
+    }
+
     #[test]
     fn explicit_krkr_entry_uses_its_manifest_only_for_the_launcher() {
         let temp = tempfile::tempdir().unwrap();

@@ -424,11 +424,12 @@ fn ext_kag_executes_native_loops_locals_multiline_macros_and_call_scopes() {
         tag=p.getNextTag();if(tag.tagname!='eval')throw new Exception('native default eval');Scripts.eval(tag.exp,'',0,p);
         tag=p.getNextTag();if(tag.value!='yes'||tag.first!='chosen')throw new Exception('macro defaults/numeric '+tag.value+' '+tag.first);
         if(p.getNextTag().tagname!='done')throw new Exception('macro end');
-        var bad=false;try{p.fuzzyReturn=true;}catch(e){bad=true;}if(!bad)throw new Exception('unimplemented fuzzy return');
+        if(p.fuzzyReturn!==0)throw new Exception('fuzzy return default');
+        p.fuzzyReturn=true;if(p.fuzzyReturn!==1)throw new Exception('fuzzy return set');
         global.source='*saved\n[item a=one][item a=two]';p.loadScenario('save.ks');
         if(p.getNextTag().a!='one')throw new Exception('save scenario');
         p.lf.saved=%[nested:[1]];var saved=p.store();p.lf.saved.nested[0]=9;p.ignoreCR=false;p.restore(saved);
-        if(p.lf.saved.nested[0]!=1||!p.ignoreCR||!p.multiLineTagEnabled)throw new Exception('original Ext native quiescent save');
+        if(p.lf.saved.nested[0]!=1||!p.ignoreCR||!p.multiLineTagEnabled||p.fuzzyReturn!==1||saved.FuzzyReturn!==void)throw new Exception('original Ext native quiescent save');
         var missing=false;try{var invalid=p.prelf;}catch(e){missing=true;}if(!missing)throw new Exception('prelf underflow');
         p.clearCallStack();if(p.localVariablesDepth!=1||p.lf.saved!==void)throw new Exception('clear locals');
         Debug.message('ext-kag-native-complete');
@@ -1518,7 +1519,7 @@ fn bookmark_thumbnail_round_trip_preserves_picture_and_slot_data() {
         }
         var bmp = "savedata/bookmark.bmp";
         layer.saveLayerImage(bmp, "bmp24");
-        (Dictionary.saveStruct incontextof body)(bmp, "o438");
+        (Dictionary.saveStruct incontextof body)(bmp, "zo438");
         var preview = new Layer(w, root);
         preview.loadImages(bmp);
         if (preview.imageWidth != 16 || preview.imageHeight != 8) throw "BMP preview size";
@@ -1526,6 +1527,8 @@ fn bookmark_thumbnail_round_trip_preserves_picture_and_slot_data() {
             preview.getMainPixel(13, 4) != 0x00ff00) throw "BMP preview pixels";
         var restored = Dictionary.loadStruct(bmp, "o438");
         if (restored.slot != 17) throw "BMP slot data";
+        var evaluated = Scripts.evalStorage(bmp, "o438");
+        if (evaluated.slot != 17) throw "BMP slot expression";
         Debug.message("bookmark-preview-complete");
     "#);
     runtime.set_canvas_image_presenter(true);
@@ -1556,13 +1559,28 @@ fn save_layer_image_writes_the_requested_bitmap_depths() {
         l.saveLayerImage('savedata/a.bmp');
         l.saveLayerImage('savedata/b.bmp','bmp24');
         l.saveLayerImage('savedata/c.png','png');
+        var scaled = new Layer(w,root);
+        scaled.setImageSize(1,1);
+        scaled.stretchCopy(0,0,1,1,l,0,0,3,2,stLinear);
+        scaled.saveLayerImage('savedata/scaled.bmp','bmp24');
         var bad=false;try{l.saveLayerImage('savedata/d.gif','gif');}catch(e){bad=true;}
         if(!bad)throw new Exception('unknown format accepted');
         Debug.message('save-layer-image-complete');
     "#);
     runtime.set_canvas_image_presenter(true);
+    let mut scaled_capture_requested = false;
     for _ in 0..200 {
         runtime.tick(1, InputFrame::default()).unwrap();
+        runtime.prepare_canvas_images(|request, _| {
+            assert_eq!(request.size, [1, 1]);
+            assert!(request.layers.iter().any(|layer| {
+                matches!(&layer.paint, crysirror_scene::layer::Paint::Solid { color: [16, 32, 48, 255] })
+            }));
+            scaled_capture_requested = true;
+            Ok(Some(std::sync::Arc::new(crysirror_core::service::MemoryAssetReader(
+                std::sync::Arc::from([16, 32, 48, 255]),
+            ))))
+        }).unwrap();
         if runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string().contains("save-layer-image-complete") {
             break;
         }
@@ -1577,4 +1595,7 @@ fn save_layer_image_writes_the_requested_bitmap_depths() {
     assert_eq!(u16::from_le_bytes([b[28], b[29]]), 24);
     let c = std::fs::read(find_file(&state, "c.png").expect("c.png")).unwrap();
     assert_eq!(&c[1..4], b"PNG");
+    assert!(scaled_capture_requested, "stretchCopy read back the previous layer image");
+    let scaled = image::open(find_file(&state, "scaled.bmp").unwrap()).unwrap().to_rgb8();
+    assert_eq!(scaled.get_pixel(0, 0).0, [16, 32, 48]);
 }

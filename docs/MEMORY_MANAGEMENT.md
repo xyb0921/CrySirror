@@ -111,14 +111,14 @@ incoming byte counts. An automatic request denied for this reason can decode
 again on a subsequent lookup once sufficient space is available. Oversized
 payloads and decoder errors retain their failure status.
 
-For ordinary TLG assets, metadata queries, prefetch and visible image lookups
+For ordinary TLG and WebP assets, metadata queries, prefetch and visible image lookups
 share the prepared image entry for the client and resolved path. The worker
 derives dimensions, verified opacity and the encoded content fingerprint from
 the same decode. The RGBA surface uses the existing prepared cache budget, and
 the worker uses the shared image scratch budget. A mount refresh invalidates
 the ticket and its metadata together.
 
-Image workers can reuse prepared TLG pixels after verifying the encoded bytes
+Image workers can reuse prepared TLG and WebP pixels after verifying the encoded bytes
 through the job's scoped reader. The lookup is nonblocking and checks the
 client, resolved path, dimensions and fingerprint. The destination copy stays
 within the job's scratch reservation. In an ordered composite, consecutive

@@ -3344,6 +3344,7 @@ dependencies = [
  "rustybuzz",
  "self_cell",
  "serde",
+ "skrifa",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
