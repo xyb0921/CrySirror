@@ -57,6 +57,9 @@ pub struct Config {
     /// the process locale environment is used, then `en-US`.
     #[serde(default)]
     pub locale: Option<String>,
+    /// Local startup API profile selected for a matching installed edition.
+    #[serde(default)]
+    pub offline_steam_app_id: Option<u32>,
 }
 fn startup() -> String {
     "startup.tjs".into()
@@ -145,6 +148,7 @@ pub struct KrkrVm {
     input_delivery: Option<input_delivery::Delivery>,
     modal_passes: Vec<modal_window::ParkedPass>,
     last_down: u64,
+    ctrl_repeat_at: Option<u64>,
     last_pointer: [i32; 2],
     last_focus: Option<bool>,
     /// Live TJS object count that triggers the next collection.
@@ -199,6 +203,7 @@ impl KrkrVm {
             input_delivery: None,
             modal_passes: Vec::new(),
             last_down: 0,
+            ctrl_repeat_at: None,
             last_pointer: [-1, -1],
             last_focus: None,
             gc_threshold: 50_000,
@@ -222,6 +227,7 @@ impl KrkrVm {
         host.held_buttons = input.buttons_down;
         host.pressed_since_query = input.buttons_down | input.buttons_pressed;
         host.locale = self.config.locale.clone();
+        host.steam_startup.app_id = self.config.offline_steam_app_id;
         host.plugin_shells = self
             .config
             .plugin_shells
@@ -246,6 +252,11 @@ impl KrkrVm {
         host.fonts.library=Some(h.font_library(self.client).map_err(err)?);
         host.now = h.now_ms();
         host.display = h.display_info();
+        if self.config.offline_steam_app_id == Some(4204940) {
+            if let Some(images) = &host.images {
+                images.prefetch_ui_metadata(&["ui/config", "ui/zh_CN/config"]);
+            }
+        }
         let mut rt = Runtime::with_host(host);
         natives::install(&mut rt);
         crate::protect_plugin::install_startup(&mut rt);

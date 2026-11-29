@@ -27,12 +27,19 @@ pub struct ParserState {
     pub extended: bool,
     pub parser: KagParser,
     pub revision: u64,
+    macro_version: Option<(ObjectHandle, u64)>,
+}
+impl ParserState {
+    pub(crate) fn macro_table_root(&self) -> Option<ObjectHandle> {
+        self.macro_version.map(|(table, _)| table)
+    }
 }
 impl Default for ParserState {
     fn default() -> Self {
         Self {
             parser: KagParser::new(),
             revision: 0,
+            macro_version: None,
             boundary: true,
             extended: false,
         }
@@ -90,33 +97,46 @@ fn macro_table(rt: &Rt, h: ObjectHandle) -> Result<ObjectHandle> {
         .ok_or_else(|| error("native macro dictionary absent"))
 }
 fn synced_parser(rt: &Rt, h: ObjectHandle) -> Result<KagParser> {
-    let mut p = state(rt, h)?.parser.clone();
+    let state = state(rt, h)?;
+    let mut p = state.parser.clone();
     let m = macro_table(rt, h)?;
-    let definitions = rt
-        .object_members(m)
-        .into_iter()
-        .map(|(n, v)| match v {
-            Variant::String(s) => Ok((n, s)),
-            _ => Err(error("native macro dictionary contains a non-string body")),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    p.set_macro_definitions(definitions);
+    let version = rt.object_member_revision(m).map(|rev| (m, rev));
+    if version.is_none() || version != state.macro_version {
+        let definitions = rt
+            .object_members(m)
+            .into_iter()
+            .map(|(n, v)| match v {
+                Variant::String(s) => Ok((n, s)),
+                _ => Err(error("native macro dictionary contains a non-string body")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        p.set_macro_definitions(definitions);
+    }
     extended::read(rt, h, &mut p)?;
     Ok(p)
 }
-fn publish_macros(rt: &mut Rt, h: ObjectHandle, p: &KagParser) -> Result<()> {
-    publish_macro_table(rt, h, p)?;
-    extended::publish(rt, h, p)
-}
-fn publish_macro_table(rt: &mut Rt, h: ObjectHandle, p: &KagParser) -> Result<()> {
+fn publish_macros(rt: &mut Rt, h: ObjectHandle, p: &KagParser) -> Result<Option<(ObjectHandle, u64)>> {
     let m = macro_table(rt, h)?;
+    let version = rt.object_member_revision(m).map(|rev| (m, rev));
+    let state = state(rt, h)?;
+    let version = if version.is_some() && version == state.macro_version
+        && p.shares_macro_definitions(&state.parser)
+    {
+        version
+    } else {
+        publish_macro_table(rt, m, p)
+    };
+    extended::publish(rt, h, p)?;
+    Ok(version)
+}
+fn publish_macro_table(rt: &mut Rt, m: ObjectHandle, p: &KagParser) -> Option<(ObjectHandle, u64)> {
     for (n, _) in rt.object_members(m) {
         rt.delete_object_member(m, &n);
     }
     for (n, s) in p.macro_definitions() {
         rt.set_object_member(m, n, Variant::String(s.into()));
     }
-    Ok(())
+    rt.object_member_revision(m).map(|rev| (m, rev))
 }
 fn operate(
     rt: &mut Rt,
@@ -140,13 +160,14 @@ fn operate(
             let s = state(host.rt, h)?;
             (s.boundary, s.extended)
         };
-        publish_macros(host.rt, h, &p)?;
+        let macro_version = publish_macros(host.rt, h, &p)?;
         host.rt.host_mut().parsers.insert(
             h.0,
             ParserState {
                 boundary,
                 extended,
                 parser: p,
+                macro_version,
                 revision: rev
                     .checked_add(1)
                     .ok_or_else(|| error("KAG parser revision exhausted"))?,
@@ -380,7 +401,8 @@ pub fn install(rt: &mut Rt) {
                     // Copy parser data without publish() rebuilding its TJS
                     // dictionaries: native Array.assign shares local values,
                     // while macro argument dictionaries themselves are copied.
-                    publish_macro_table(rt, destination, &parser)?;
+                    let macros = macro_table(rt, destination)?;
+                    let macro_version = publish_macro_table(rt, macros, &parser);
                     extended::assign_values(rt, destination, h)?;
                     rt.host_mut().parsers.insert(
                         destination.0,
@@ -388,6 +410,7 @@ pub fn install(rt: &mut Rt) {
                             boundary,
                             extended,
                             parser,
+                            macro_version,
                             revision,
                         },
                     );
@@ -569,10 +592,11 @@ impl KagHost for Bridge<'_> {
     }
 
     fn sync_parser_state(&mut self, p: &KagParser) -> crysirror_kag::Result<()> {
+        let macro_version = publish_macros(self.rt, self.owner, p).map_err(|e| self.wrap(e))?;
         if let Some(s) = self.rt.host_mut().parsers.get_mut(&self.owner.0) {
             s.parser = p.clone();
+            s.macro_version = macro_version;
         }
-        publish_macros(self.rt, self.owner, p).map_err(|e| self.wrap(e))?;
         Ok(())
     }
     fn load_scenario(&mut self, s: &str) -> crysirror_kag::Result<String> {

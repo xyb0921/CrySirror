@@ -232,6 +232,11 @@
           "doc": "User locale reported by getLangName.dll (`ja-JP`, `en-US`). Absent, the process locale environment is used, then `en-US`.",
           "name": "locale",
           "rust_type": "Option<String>"
+        },
+        {
+          "doc": "Local startup API profile selected for a matching installed edition.",
+          "name": "offline_steam_app_id",
+          "rust_type": "Option<u32>"
         }
       ]
     },
@@ -26289,6 +26294,12 @@
           "doc": "Block/line displacement with channel splitting (KiriKiri GlitchEffect `glitch`/`fadeglitch`). Each frame regenerates its field from `seed + elapsed_ms`; inputs are recaptured every frame. A `fade` transition may use its destination as its own source.",
           "name": "glitch",
           "rust_type": "params: GlitchParams, mode: GlitchTransition, seed: u64"
+        },
+        {
+          "default": null,
+          "doc": "Centered zoom of the old and new subtrees with a byte-domain dissolve.",
+          "name": "zoom_fade",
+          "rust_type": "outgoing_percent: u32, incoming_percent: u32"
         }
       ],
       "name": "SubtreeTransitionEffect",
@@ -30537,7 +30548,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "54baf5ebf50648f1",
+  "fingerprint": "beed15053fe926c0",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

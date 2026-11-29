@@ -823,6 +823,10 @@ impl Storage {
             save_path(name)?.context("writes require the virtual savedata/ capability root")?;
         self.files.begin_write_atomic(&path, data).map_err(err)
     }
+    pub(crate) fn write_save_atomic(&self, name: &str, data: &[u8]) -> Result<()> {
+        let path = save_path(name)?.context("writes require the virtual savedata/ capability root")?;
+        self.files.write_atomic(&path, data).map_err(err)
+    }
     /// Enforce the byte limit before allocating or reading the stream.
     pub fn read_limited(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
         if let Some(bytes) = self.psd_read(path) {

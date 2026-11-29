@@ -121,6 +121,32 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn fuzzy_return_prefers_following_lines_within_the_native_search_window() {
+        let mut p = KagParser::new();
+        p.enable_ext_kag();
+        p.load_scenario_text("main.ks", "*start\n[call storage=callee.ks target=*save][done]")
+            .unwrap();
+        let mut host = Host;
+        p.next_tag_with(&mut host).unwrap();
+        let control = p.native_ext_control().unwrap();
+        let return_line = &control.calls[0].position.original_line;
+        let modified = format!("*start\n{return_line}\n; changed\n; inserted\n{return_line}");
+        p.cache_native_scenario("main.ks".into(), modified).unwrap();
+        let mut position = control.calls[0].position.clone();
+        position.offset = 2;
+        assert!(p.import_native_position(&position).is_err());
+
+        p.set_fuzzy_return(true).unwrap();
+        let (at, _) = p.import_native_position(&position).unwrap();
+        assert_eq!(p.line_pos_for_offset("main.ks", at).unwrap().0, 4);
+
+        let far = format!("*start\n{}{}", "; inserted\n".repeat(11), return_line);
+        p.cache_native_scenario("main.ks".into(), far).unwrap();
+        position.offset = 1;
+        assert!(p.import_native_position(&position).is_err());
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeCall {
@@ -334,15 +360,24 @@ impl KagParser {
         let line = base
             .checked_add(value.offset)
             .ok_or_else(|| KagError::host("native return line overflow"))?;
-        let start = *source
-            .line_starts
-            .get(line)
-            .ok_or_else(|| KagError::host("native return line outside scenario"))?;
-        if source.line_text_at(start) != value.original_line {
-            return Err(KagError::ReturnLostSync {
-                storage: value.storage.clone(),
-            });
-        }
+        let matching_line = |index: usize| {
+            source.line_starts.get(index).copied()
+                .filter(|&start| source.line_text_at(start) == value.original_line)
+        };
+        let start = matching_line(line).or_else(|| {
+            // CanReturn in ExtKAGParser 0.1.4.3 tries the ten following
+            // lines before the ten preceding lines. Resolve the same target
+            // during preflight, before replacing the live parser state.
+            // SATD-kag-native-return-policy tracks live script replacements.
+            if self.fuzzy_return() {
+                (1..=10)
+                    .filter_map(|delta| line.checked_add(delta))
+                    .chain((1..=10).filter_map(|delta| line.checked_sub(delta)))
+                    .find_map(matching_line)
+            } else {
+                None
+            }
+        }).ok_or_else(|| KagError::ReturnLostSync { storage: value.storage.clone() })?;
         if value.using_buffer {
             if value.line_buffer.len() > 4 * 1024 * 1024 {
                 return Err(KagError::host("native line buffer budget"));

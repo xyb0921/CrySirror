@@ -1,5 +1,21 @@
 # API change log
 
+## `beed15053fe926c0` (2026-11-28) — Centered zoom fades
+
+- `SubtreeTransitionEffect.zoom_fade` adds outgoing and incoming scales in
+  percent. The WGSL compositor samples both inputs around the subtree's
+  center. Existing effect descriptions retain their behavior.
+
+The previous fingerprint was `7e62640989fc25b0`.
+
+## `7e62640989fc25b0` (2026-11-28) — KiriKiri local startup profile
+
+- KiriKiri adapter configuration accepts optional `offline_steam_app_id`.
+  Installed-game detection supplies it for the recognized local provider.
+  When absent, the Steam facade remains uninitialized.
+
+The previous fingerprint was `54baf5ebf50648f1`.
+
 ## `54baf5ebf50648f1` (2026-11-24) — KiriKiri compatibility
 
 - `Ui.setTextSelection(id, start, end)` enables caret editing in an owned field. Offsets are UTF-16 code units. End `-1` extends to the end and start `-1` collapses at the caret. Insertion replaces the selection, and backspace deletes it or the preceding grapheme. Plain fields retain append and scalar deletion. Rust matches over `UiCommand` must handle `SetTextSelection`.

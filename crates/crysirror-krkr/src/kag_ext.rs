@@ -408,7 +408,8 @@ pub(super) fn install(rt: &mut Rt) {
                     })?),
                     "localVariables" => Variant::Object(member(rt, h, "__kag_locals")?),
                     "pmacros" | "paramMacros" => Variant::Object(member(rt, h, "__kag_pmacros")?),
-                    "enableNP" | "fuzzyReturn" => Variant::Integer(0),
+                    "enableNP" => Variant::Integer(0),
+                    "fuzzyReturn" => Variant::Integer(p.fuzzy_return() as i64),
                     "returnErrorStorage" => Variant::String(String::new()),
                     _ => return Err(error("unknown ExtKAGParser property")),
                 })
@@ -423,7 +424,12 @@ pub(super) fn install(rt: &mut Rt) {
                     Ok(Variant::Void)
                 })
                 .map(|_| ()),
-                "enableNP" | "fuzzyReturn" => {
+                "fuzzyReturn" => operate(rt, t, |p, _| {
+                    p.set_fuzzy_return(v.is_truthy())?;
+                    Ok(Variant::Void)
+                })
+                .map(|_| ()),
+                "enableNP" => {
                     if !v.is_truthy() {
                         Ok(())
                     } else {

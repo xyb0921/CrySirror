@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `54baf5ebf50648f1`
+API fingerprint: `beed15053fe926c0`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -7263,6 +7263,7 @@ A scoped, renderer-owned transition between two isolated subtree inputs. Filters
 | `blur` | `before: [u32; 2], after: [u32; 2], dynamic: bool` | Increasing blur of the old input and decreasing blur of the new one, followed by gamma-space byte-weight blending. Static inputs are GPU snapshots; dynamic inputs are recaptured each frame. |
 | `dim` | `rule: RuleWipe, blur: [u32; 2], negative: bool, acceleration: f64` | Grayscale, clamped-edge box-blurred rule image, optionally inverted, controlling a rule wipe. Acceleration matches the legacy pow curve. |
 | `glitch` | `params: GlitchParams, mode: GlitchTransition, seed: u64` | Block/line displacement with channel splitting (KiriKiri GlitchEffect `glitch`/`fadeglitch`). Each frame regenerates its field from `seed + elapsed_ms`; inputs are recaptured every frame. A `fade` transition may use its destination as its own source. |
+| `zoom_fade` | `outgoing_percent: u32, incoming_percent: u32` | Centered zoom of the old and new subtrees with a byte-domain dissolve. |
 
 ### RuleWipe
 
@@ -8631,6 +8632,7 @@ Used by: UiEvent.widget client/local identity.
 | `bootstrap_profile` | `Option<String>` | Engine-published protected-bootstrap profile (`hxv4_bootstrap_profile` for `Plugins.linkZ`, or `cxdec_bootstrap_profile` for the startup `Storages.setupArchiveData` facade) the natives must match. |
 | `arguments` | `BTreeMap<String, String>` | Native command-line values exposed by System.getArgument. Explicit player values override executable-embedded defaults before startup. |
 | `locale` | `Option<String>` | User locale reported by getLangName.dll (`ja-JP`, `en-US`). Absent, the process locale environment is used, then `en-US`. |
+| `offline_steam_app_id` | `Option<u32>` | Local startup API profile selected for a matching installed edition. |
 
 ### `majiro`
 

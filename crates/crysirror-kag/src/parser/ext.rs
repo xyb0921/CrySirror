@@ -48,6 +48,18 @@ impl KagParser {
     pub fn is_ext_kag(&self) -> bool {
         self.ext.is_some()
     }
+    pub fn fuzzy_return(&self) -> bool {
+        self.is_ext_kag() && self.fuzzy_return
+    }
+    /// ExtKAGParser 0.1.4.3 keeps this switch on the parser owner. Store
+    /// and Restore do not serialize it; assignment copies it.
+    pub fn set_fuzzy_return(&mut self, enabled: bool) -> Result<()> {
+        if !self.is_ext_kag() {
+            return Err(KagError::host("ExtKAGParser dialect required"));
+        }
+        self.fuzzy_return = enabled;
+        Ok(())
+    }
     pub fn multi_line_tag_enabled(&self) -> bool {
         self.ext.as_ref().is_some_and(|s| s.multi_line)
     }
@@ -585,7 +597,7 @@ pub(super) fn tjs_quote(value: &str) -> String {
 pub(super) fn kag_quote(value: &str) -> String {
     let mut out = String::from("\"");
     for c in value.chars() {
-        if c == '`' || c == '"' {
+        if matches!(c, '`' | '"' | '\r' | '\n') {
             out.push('`');
         }
         out.push(c);
@@ -615,7 +627,13 @@ impl KagParser {
                     end = cursor;
                     break;
                 };
-                if ch == '\n' || ch == '\r' {
+                // ExtKAGParser records an inline script as an eval argument
+                // with escaped CR/LF in a single logical macro line. Also
+                // accept older CrySirror macro tables containing raw CR/LF.
+                if matches!(ch, '\n' | '\r')
+                    && !(quote.is_some() && (escaped
+                        || self.macro_stack.last().is_some_and(|frame| frame.previous_params.is_some())))
+                {
                     if bracket || quote.is_some() {
                         return Err(self.parse_error(
                             SourceSpan::new(start, cursor),
@@ -746,6 +764,15 @@ mod tests {
         p.load_scenario_text("authored.ks", source).unwrap();
         p
     }
+    #[test]
+    fn recorded_inline_script_expands_as_a_single_eval() {
+        let mut parser = parser("[macro name=interlude]\n[iscript]\nvar label = \"later` scene\";\nlabel += ' end';\n[endscript]\n[endmacro]\n[interlude][done]");
+        let eval = parser.next_tag().unwrap().unwrap();
+        assert_eq!(eval.tagname, "eval");
+        assert_eq!(eval.literal_attr("exp"), Some("var label = \"later` scene\";\r\nlabel += ' end';\r\n"));
+        assert_eq!(parser.next_tag().unwrap().unwrap().tagname, "done");
+    }
+
     #[test]
     fn nested_loops_resume_macros_without_replaying_init_or_excluded_effects() {
         let mut p = parser(

@@ -2,7 +2,8 @@
 @group(0) @binding(1) var after: texture_2d<f32>;
 struct Params {
     // x progress; y vague (glitch: packed 0xRRGGBB tint or -1);
-    // z 0=crossfade/1=rule/2=blur/3=dim/4=glitch; w=dim phase or glitch block.
+    // z 0=crossfade/1=rule/2=blur/3=dim/4=glitch/5=zoom fade.
+    // w=dim phase or glitch block; zoom fade uses y/w as inverse scales.
     a: vec4<f32>,
     // Destination root rect in canvas pixels [x, y, w, h].
     rect: vec4<f32>,
@@ -109,9 +110,35 @@ fn glitch(pos: vec2<f32>, a: vec4<f32>) -> vec4<f32> {
     }
     return vec4<f32>(linear(rgb / 255.0), centre.a / 255.0);
 }
+fn zoom_pixel(pos: vec2<f32>, scale: f32) -> vec2<i32> {
+    let centre = params.rect.zw * 0.5;
+    let local = floor(pos) - params.rect.xy;
+    return vec2<i32>(params.rect.xy + clamp(floor(centre + (local - centre) * scale),
+        vec2<f32>(0.0), params.rect.zw - 1.0));
+}
+fn zoom_fade(pos: vec2<f32>, a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    let t = params.a.x;
+    if t <= 0.0 { return vec4<f32>(a.rgb / max(a.a, 0.000001), a.a); }
+    if t >= 1.0 { return vec4<f32>(b.rgb / max(b.a, 0.000001), b.a); }
+    let local = floor(pos) - params.rect.xy;
+    if any(local < vec2<f32>(0.0)) || any(local >= params.rect.zw) {
+        return vec4<f32>(a.rgb / max(a.a, 0.000001), a.a);
+    }
+    let outgoing = glitch_bytes(textureLoad(before, zoom_pixel(pos, params.a.y), 0));
+    let incoming = glitch_bytes(textureLoad(after, zoom_pixel(pos, params.a.w), 0));
+    let step = round(t * 255.0);
+    var pixel = outgoing + floor((incoming - outgoing) * (step / 256.0));
+    if incoming.a == 0.0 {
+        pixel = vec4<f32>(outgoing.rgb, floor(outgoing.a * (255.0 - step) / 256.0));
+    } else if outgoing.a == 0.0 {
+        pixel = vec4<f32>(incoming.rgb, floor(incoming.a * step / 256.0));
+    }
+    return vec4<f32>(linear(pixel.rgb / 255.0), pixel.a / 255.0);
+}
 @fragment fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var a=textureLoad(before,vec2<i32>(pos.xy),0);
     var b=textureLoad(after,vec2<i32>(pos.xy),0);
+    if (params.a.z > 4.5) { return zoom_fade(pos.xy, a, b); }
     if (params.a.z > 3.5) { return glitch(pos.xy, a); }
     var w = params.a.x;
     if(params.a.z>1.5 && params.a.z<2.5) {

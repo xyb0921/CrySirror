@@ -20,8 +20,19 @@ than a finite builtin syscall catalogue.
 | Layers, images, transitions and draw plug-ins | Shared Image/Canvas/Layer/Vector services | Resource/capture completion before native acknowledgement. |
 | Font, text, ruby and message UI | Shared Text and retained UI | KAG/native class layout policy stays separate from generic layout. |
 | `System.confirm(message, caption?)` | Shared modal message dialog | Suspends the calling TJS frame. Yes returns `1`. No or Escape returns `0`. The initial focus is No. |
+| `Window.onKeyDown(key, shift)` with held Ctrl | Native input delivery over the logical Ctrl level | An initial `VK_CONTROL` press carries `ssCtrl`. Continued holds emit `ssRepeat` through the window and focused layer. Repeats are transient, do not refresh `System.getKeyState(key, false)`, and stop on release. The portable frame input uses a 500 ms delay and 32 ms interval, coalescing while a callback is suspended. |
+| `Window.fullScreen` | Shared window and retained presentation | Changing the main window's mode makes it visible. Assigning its current mode leaves visibility alone. |
+| `Scripts.evalStorage`, `Scripts.execStorage` with `o<N>` | Scoped storage and shared text stream | Read script text or bytecode from the specified byte offset. Explicit encoding overrides require their own mapping. |
 | `Rect()` / `Rect(existing)` / `Rect(left, top, right, bottom)` | TJS-owned signed edge value | `width` and `height` derive from edges. The right and bottom edges are exclusive for point tests. `clip` and `union` change the receiver only when the resulting area is positive. `nativeArray` requires native pointer interop. |
+| `new Layer(window, parent)`, `Layer.parent` assignment | Native sibling order, shared Layer presentation | Attaching puts the child in front of the existing siblings. Assigning the current parent attaches it again. In absolute mode, an existing last sibling supplies the new index plus one. |
 | `Layer.piledCopy` | Shared Canvas subtree capture | A composed copy runs pending paint callbacks in tree order and waits for their image jobs before freezing the scene. `ltPsScreen` uses the retained renderer's alpha-preserving screen blend. |
+| `Layer.stretchCopy`, `Layer.affineCopy` | Shared Canvas transform | A transformed write invalidates the destination's cached CPU image. Save and readback see the current Canvas result. |
+| `VideoOverlay.prepare` after close | Native status facade | Returns without posting a preparation event when the overlay has no open movie. |
+| `Layer.beginTransition("zoomfade")` from `extNagano.dll` | Shared subtree compositor | Equal-sized endpoints, centered nearest-neighbor sampling, integer phase, and exchange on completion. `zoom1` and `zoom2` are percentages. |
+| ExtKAGParser inline script inside a recorded macro | KAG macro expansion | The macro exposes an `eval` tag whose quoted argument retains CR/LF and escaped quotes, following ExtKAGParser 0.1.4.3. |
+| KAGParser macro dictionary and tag fetch | TJS member table and the native KAG parser | A read-only tag fetch shares macro bodies. Explicit dictionary writes and deletes, still visible through the same TJS dictionary object, invalidate the parser's view. |
+| `Dictionary.saveStruct`, `Array.saveStruct` | Scoped save storage | Commits follow the atomic worker path for suspendable calls. Synchronous KAG callbacks retain a scoped, bounded atomic write so the following statement can read it. |
+| `Layer.doGrayScale`, `Layer.adjustGamma` | Shared byte-domain image workers | These size-preserving color operations admit up to 16 Mi pixels. Output and scratch remain charged to the shared image budget. Other effects retain their own limits. |
 | `Layer.modulate(hue, saturation, luminance)` (`layerExImage.dll`) | Shared byte-domain HSL image effect | The effect updates RGB in the current drawing clip in main-image coordinates and preserves alpha. With a full drawing clip it affects the whole image. The TJS call resumes after the shared image result is available. |
 | `Layer.clipAlphaRect` | Shared image processing / Canvas | The operation can suspend its paint callback. The presenter keeps the previous complete picture through the current paint pass, including later callbacks that prepare related layers. |
 | `AlphaMovie.showNextImage` | Shared immutable media frame / Canvas | A layer or snapshot retains the selected picture after the movie advances or releases its decoder. |
@@ -45,6 +56,7 @@ Source: [TJS2 VM](../../crates/crysirror-tjs2/src/vm/),
 Compatibility and supported plug-ins: [KiriKiri guide](../KIRIKIRI.md).
 Behavior: [bitmap batch validation](../validation/krkr-bitmap-batches.md).
 Native rectangle reference: [KiriKiri Z RectItf.cpp](https://github.com/krkrz/krkrz/blob/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual/RectItf.cpp) and [ComplexRect.cpp](https://github.com/krkrz/krkrz/blob/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual/ComplexRect.cpp).
+Native layer attachment follows [KiriKiri Z Join and AddChild](https://github.com/krkrz/krkrz/blob/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual/LayerIntf.cpp#L577-L619).
 
 <!-- BEGIN GENERATED DISPATCH TABLES -->
 
@@ -55,7 +67,7 @@ Native rectangle reference: [KiriKiri Z RectItf.cpp](https://github.com/krkrz/kr
 | Status | Entries |
 | --- | ---: |
 | Empty handler | 2 |
-| Handled | 909 |
+| Handled | 911 |
 | Parameterized | 1 |
 | Partial | 2 |
 | Unsupported | 110 |
@@ -68,20 +80,20 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `call` | Call a function | Handled | — | [parser.rs:1908](../../crates/crysirror-kag/src/parser.rs#L1908) |
-| `else` | else | Handled | — | [parser.rs:1855](../../crates/crysirror-kag/src/parser.rs#L1855) |
-| `elsif` | elsif | Handled | — | [parser.rs:1836](../../crates/crysirror-kag/src/parser.rs#L1836) |
-| `emb` | emb | Handled | — | [parser.rs:1893](../../crates/crysirror-kag/src/parser.rs#L1893) |
-| `endif` | endif | Handled | — | [parser.rs:1862](../../crates/crysirror-kag/src/parser.rs#L1862) |
-| `endignore` | endignore | Handled | — | [parser.rs:1866](../../crates/crysirror-kag/src/parser.rs#L1866) |
-| `endmacro` | endmacro | Unsupported | endmacro tag without a matching macro tag | [parser.rs:1883](../../crates/crysirror-kag/src/parser.rs#L1883) |
-| `erasemacro` | erasemacro | Handled | — | [parser.rs:1886](../../crates/crysirror-kag/src/parser.rs#L1886) |
-| `if` | if | Handled | — | [parser.rs:1808](../../crates/crysirror-kag/src/parser.rs#L1808) |
-| `ignore` | ignore | Handled | — | [parser.rs:1822](../../crates/crysirror-kag/src/parser.rs#L1822) |
-| `jump` | Transfer to another scenario | Handled | — | [parser.rs:1904](../../crates/crysirror-kag/src/parser.rs#L1904) |
-| `macro` | macro | Handled | — | [parser.rs:1879](../../crates/crysirror-kag/src/parser.rs#L1879) |
-| `macropop` | macropop | Handled | — | [parser.rs:1916](../../crates/crysirror-kag/src/parser.rs#L1916) |
-| `return` | return | Handled | — | [parser.rs:1912](../../crates/crysirror-kag/src/parser.rs#L1912) |
+| `call` | Call a function | Handled | — | [parser.rs:1916](../../crates/crysirror-kag/src/parser.rs#L1916) |
+| `else` | else | Handled | — | [parser.rs:1863](../../crates/crysirror-kag/src/parser.rs#L1863) |
+| `elsif` | elsif | Handled | — | [parser.rs:1844](../../crates/crysirror-kag/src/parser.rs#L1844) |
+| `emb` | emb | Handled | — | [parser.rs:1901](../../crates/crysirror-kag/src/parser.rs#L1901) |
+| `endif` | endif | Handled | — | [parser.rs:1870](../../crates/crysirror-kag/src/parser.rs#L1870) |
+| `endignore` | endignore | Handled | — | [parser.rs:1874](../../crates/crysirror-kag/src/parser.rs#L1874) |
+| `endmacro` | endmacro | Unsupported | endmacro tag without a matching macro tag | [parser.rs:1891](../../crates/crysirror-kag/src/parser.rs#L1891) |
+| `erasemacro` | erasemacro | Handled | — | [parser.rs:1894](../../crates/crysirror-kag/src/parser.rs#L1894) |
+| `if` | if | Handled | — | [parser.rs:1816](../../crates/crysirror-kag/src/parser.rs#L1816) |
+| `ignore` | ignore | Handled | — | [parser.rs:1830](../../crates/crysirror-kag/src/parser.rs#L1830) |
+| `jump` | Transfer to another scenario | Handled | — | [parser.rs:1912](../../crates/crysirror-kag/src/parser.rs#L1912) |
+| `macro` | macro | Handled | — | [parser.rs:1887](../../crates/crysirror-kag/src/parser.rs#L1887) |
+| `macropop` | macropop | Handled | — | [parser.rs:1924](../../crates/crysirror-kag/src/parser.rs#L1924) |
+| `return` | return | Handled | — | [parser.rs:1920](../../crates/crysirror-kag/src/parser.rs#L1920) |
 
 ## Registered TJS native APIs / alpha_movie / install
 
@@ -334,25 +346,25 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `c.callStackDepth` | callStackDepth | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.curLabel` | curLabel | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.curLine` | curLine | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.curLineStr` | curLineStr | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.curPos` | curPos | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.curStorage` | curStorage | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.debugLevel` | debugLevel | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.ignoreCR` | ignoreCR | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.macroParams` | macroParams | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.macros` | macros | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.mp` | mp | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
-| `c.processSpecialTags` | processSpecialTags | Handled | — | [kag.rs:475](../../crates/crysirror-krkr/src/kag.rs#L475) |
+| `c.callStackDepth` | callStackDepth | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.curLabel` | curLabel | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.curLine` | curLine | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.curLineStr` | curLineStr | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.curPos` | curPos | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.curStorage` | curStorage | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.debugLevel` | debugLevel | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.ignoreCR` | ignoreCR | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.macroParams` | macroParams | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.macros` | macros | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.mp` | mp | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.processSpecialTags` | processSpecialTags | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
 
 ## Registered TJS native APIs / kag / install_ex
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `c.multiLineTagEnabled` | multiLineTagEnabled | Handled | — | [kag.rs:205](../../crates/crysirror-krkr/src/kag.rs#L205) |
-| `c.paramMacros` | paramMacros | Unsupported | KAGParser.paramMacros / KAGParserEx parameter macros | [kag.rs:219](../../crates/crysirror-krkr/src/kag.rs#L219) |
+| `c.multiLineTagEnabled` | multiLineTagEnabled | Handled | — | [kag.rs:226](../../crates/crysirror-krkr/src/kag.rs#L226) |
+| `c.paramMacros` | paramMacros | Unsupported | KAGParser.paramMacros / KAGParserEx parameter macros | [kag.rs:240](../../crates/crysirror-krkr/src/kag.rs#L240) |
 
 ## Registered TJS native APIs / kag_ext / install
 
@@ -535,74 +547,74 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `h.interface` | interface | Unsupported | property is read-only | [natives.rs:1123](../../crates/crysirror-krkr/src/natives.rs#L1123) |
+| `h.interface` | interface | Unsupported | property is read-only | [natives.rs:1126](../../crates/crysirror-krkr/src/natives.rs#L1126) |
 
 ## Registered TJS native APIs / natives / font_properties
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `font.angle` | angle | Handled | — | [natives.rs:1712](../../crates/crysirror-krkr/src/natives.rs#L1712) |
-| `font.bold` | bold | Handled | — | [natives.rs:1712](../../crates/crysirror-krkr/src/natives.rs#L1712) |
-| `font.face` | face | Handled | — | [natives.rs:1712](../../crates/crysirror-krkr/src/natives.rs#L1712) |
-| `font.faceIsFileName` | faceIsFileName | Handled | — | [natives.rs:1712](../../crates/crysirror-krkr/src/natives.rs#L1712) |
-| `font.height` | height | Handled | — | [natives.rs:1712](../../crates/crysirror-krkr/src/natives.rs#L1712) |
-| `font.italic` | italic | Handled | — | [natives.rs:1712](../../crates/crysirror-krkr/src/natives.rs#L1712) |
-| `font.strikeout` | strikeout | Handled | — | [natives.rs:1712](../../crates/crysirror-krkr/src/natives.rs#L1712) |
-| `font.underline` | underline | Handled | — | [natives.rs:1712](../../crates/crysirror-krkr/src/natives.rs#L1712) |
+| `font.angle` | angle | Handled | — | [natives.rs:1727](../../crates/crysirror-krkr/src/natives.rs#L1727) |
+| `font.bold` | bold | Handled | — | [natives.rs:1727](../../crates/crysirror-krkr/src/natives.rs#L1727) |
+| `font.face` | face | Handled | — | [natives.rs:1727](../../crates/crysirror-krkr/src/natives.rs#L1727) |
+| `font.faceIsFileName` | faceIsFileName | Handled | — | [natives.rs:1727](../../crates/crysirror-krkr/src/natives.rs#L1727) |
+| `font.height` | height | Handled | — | [natives.rs:1727](../../crates/crysirror-krkr/src/natives.rs#L1727) |
+| `font.italic` | italic | Handled | — | [natives.rs:1727](../../crates/crysirror-krkr/src/natives.rs#L1727) |
+| `font.strikeout` | strikeout | Handled | — | [natives.rs:1727](../../crates/crysirror-krkr/src/natives.rs#L1727) |
+| `font.underline` | underline | Handled | — | [natives.rs:1727](../../crates/crysirror-krkr/src/natives.rs#L1727) |
 
 ## Registered TJS native APIs / natives / install_layer
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `class.attentionLeft` | attentionLeft | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.attentionTop` | attentionTop | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.callOnPaint` | callOnPaint | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.enabled` | enabled | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.face` | face | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.focusable` | focusable | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.font` | font | Unsupported | property is read-only | [natives.rs:1901](../../crates/crysirror-krkr/src/natives.rs#L1901) |
-| `class.hitThreshold` | hitThreshold | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.hitType` | hitType | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.holdAlpha` | holdAlpha | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.ignoreHintSensing` | ignoreHintSensing | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.imeMode` | imeMode | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.joinFocusChain` | joinFocusChain | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.neutralColor` | neutralColor | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.showParentHint` | showParentHint | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
-| `class.type` | type | Handled | — | [natives.rs:1904](../../crates/crysirror-krkr/src/natives.rs#L1904) |
-| `class.useAttention` | useAttention | Handled | — | [natives.rs:1935](../../crates/crysirror-krkr/src/natives.rs#L1935) |
+| `class.attentionLeft` | attentionLeft | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.attentionTop` | attentionTop | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.callOnPaint` | callOnPaint | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.enabled` | enabled | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.face` | face | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.focusable` | focusable | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.font` | font | Unsupported | property is read-only | [natives.rs:1916](../../crates/crysirror-krkr/src/natives.rs#L1916) |
+| `class.hitThreshold` | hitThreshold | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.hitType` | hitType | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.holdAlpha` | holdAlpha | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.ignoreHintSensing` | ignoreHintSensing | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.imeMode` | imeMode | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.joinFocusChain` | joinFocusChain | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.neutralColor` | neutralColor | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.showParentHint` | showParentHint | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
+| `class.type` | type | Handled | — | [natives.rs:1919](../../crates/crysirror-krkr/src/natives.rs#L1919) |
+| `class.useAttention` | useAttention | Handled | — | [natives.rs:1950](../../crates/crysirror-krkr/src/natives.rs#L1950) |
 
 ## Registered TJS native APIs / natives / install_system
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `h.drawThreadNum` | drawThreadNum | Handled | — | [natives.rs:611](../../crates/crysirror-krkr/src/natives.rs#L611) |
-| `h.title` | title | Handled | — | [natives.rs:629](../../crates/crysirror-krkr/src/natives.rs#L629) |
+| `h.drawThreadNum` | drawThreadNum | Handled | — | [natives.rs:614](../../crates/crysirror-krkr/src/natives.rs#L614) |
+| `h.title` | title | Handled | — | [natives.rs:632](../../crates/crysirror-krkr/src/natives.rs#L632) |
 
 ## Registered TJS native APIs / natives / install_window
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `class.HWND` | HWND | Unsupported | property is read-only | [natives.rs:1195](../../crates/crysirror-krkr/src/natives.rs#L1195) |
-| `class.borderStyle` | borderStyle | Handled | — | [natives.rs:1404](../../crates/crysirror-krkr/src/natives.rs#L1404) |
-| `class.caption` | caption | Handled | — | [natives.rs:1369](../../crates/crysirror-krkr/src/natives.rs#L1369) |
-| `class.drawDevice` | drawDevice | Handled | — | [natives.rs:1203](../../crates/crysirror-krkr/src/natives.rs#L1203) |
-| `class.focusedLayer` | focusedLayer | Handled | — | [natives.rs:1285](../../crates/crysirror-krkr/src/natives.rs#L1285) |
-| `class.fullScreen` | fullScreen | Handled | — | [natives.rs:1384](../../crates/crysirror-krkr/src/natives.rs#L1384) |
-| `class.innerSunken` | innerSunken | Handled | — | [natives.rs:1235](../../crates/crysirror-krkr/src/natives.rs#L1235) |
-| `class.layerLeft` | layerLeft | Handled | — | [natives.rs:1309](../../crates/crysirror-krkr/src/natives.rs#L1309) |
-| `class.layerTop` | layerTop | Handled | — | [natives.rs:1309](../../crates/crysirror-krkr/src/natives.rs#L1309) |
-| `class.left` | left | Handled | — | [natives.rs:1359](../../crates/crysirror-krkr/src/natives.rs#L1359) |
-| `class.maxHeight` | maxHeight | Handled | — | [natives.rs:1262](../../crates/crysirror-krkr/src/natives.rs#L1262) |
-| `class.maxWidth` | maxWidth | Handled | — | [natives.rs:1262](../../crates/crysirror-krkr/src/natives.rs#L1262) |
-| `class.minHeight` | minHeight | Handled | — | [natives.rs:1262](../../crates/crysirror-krkr/src/natives.rs#L1262) |
-| `class.minWidth` | minWidth | Handled | — | [natives.rs:1262](../../crates/crysirror-krkr/src/natives.rs#L1262) |
-| `class.setMaxSize` | setMaxSize | Handled | — | [natives.rs:1277](../../crates/crysirror-krkr/src/natives.rs#L1277) |
-| `class.setMinSize` | setMinSize | Handled | — | [natives.rs:1277](../../crates/crysirror-krkr/src/natives.rs#L1277) |
-| `class.showScrollBars` | showScrollBars | Handled | — | [natives.rs:1235](../../crates/crysirror-krkr/src/natives.rs#L1235) |
-| `class.top` | top | Handled | — | [natives.rs:1359](../../crates/crysirror-krkr/src/natives.rs#L1359) |
-| `class.zoomDenom` | zoomDenom | Handled | — | [natives.rs:1334](../../crates/crysirror-krkr/src/natives.rs#L1334) |
-| `class.zoomNumer` | zoomNumer | Handled | — | [natives.rs:1334](../../crates/crysirror-krkr/src/natives.rs#L1334) |
+| `class.HWND` | HWND | Unsupported | property is read-only | [natives.rs:1198](../../crates/crysirror-krkr/src/natives.rs#L1198) |
+| `class.borderStyle` | borderStyle | Handled | — | [natives.rs:1413](../../crates/crysirror-krkr/src/natives.rs#L1413) |
+| `class.caption` | caption | Handled | — | [natives.rs:1372](../../crates/crysirror-krkr/src/natives.rs#L1372) |
+| `class.drawDevice` | drawDevice | Handled | — | [natives.rs:1206](../../crates/crysirror-krkr/src/natives.rs#L1206) |
+| `class.focusedLayer` | focusedLayer | Handled | — | [natives.rs:1288](../../crates/crysirror-krkr/src/natives.rs#L1288) |
+| `class.fullScreen` | fullScreen | Handled | — | [natives.rs:1387](../../crates/crysirror-krkr/src/natives.rs#L1387) |
+| `class.innerSunken` | innerSunken | Handled | — | [natives.rs:1238](../../crates/crysirror-krkr/src/natives.rs#L1238) |
+| `class.layerLeft` | layerLeft | Handled | — | [natives.rs:1312](../../crates/crysirror-krkr/src/natives.rs#L1312) |
+| `class.layerTop` | layerTop | Handled | — | [natives.rs:1312](../../crates/crysirror-krkr/src/natives.rs#L1312) |
+| `class.left` | left | Handled | — | [natives.rs:1362](../../crates/crysirror-krkr/src/natives.rs#L1362) |
+| `class.maxHeight` | maxHeight | Handled | — | [natives.rs:1265](../../crates/crysirror-krkr/src/natives.rs#L1265) |
+| `class.maxWidth` | maxWidth | Handled | — | [natives.rs:1265](../../crates/crysirror-krkr/src/natives.rs#L1265) |
+| `class.minHeight` | minHeight | Handled | — | [natives.rs:1265](../../crates/crysirror-krkr/src/natives.rs#L1265) |
+| `class.minWidth` | minWidth | Handled | — | [natives.rs:1265](../../crates/crysirror-krkr/src/natives.rs#L1265) |
+| `class.setMaxSize` | setMaxSize | Handled | — | [natives.rs:1280](../../crates/crysirror-krkr/src/natives.rs#L1280) |
+| `class.setMinSize` | setMinSize | Handled | — | [natives.rs:1280](../../crates/crysirror-krkr/src/natives.rs#L1280) |
+| `class.showScrollBars` | showScrollBars | Handled | — | [natives.rs:1238](../../crates/crysirror-krkr/src/natives.rs#L1238) |
+| `class.top` | top | Handled | — | [natives.rs:1362](../../crates/crysirror-krkr/src/natives.rs#L1362) |
+| `class.zoomDenom` | zoomDenom | Handled | — | [natives.rs:1337](../../crates/crysirror-krkr/src/natives.rs#L1337) |
+| `class.zoomNumer` | zoomNumer | Handled | — | [natives.rs:1337](../../crates/crysirror-krkr/src/natives.rs#L1337) |
 
 ## Registered TJS native APIs / natives / methods
 
@@ -805,30 +817,32 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `class.finalize` | finalize | Handled | — | [offline_plugins.rs:162](../../crates/crysirror-krkr/src/offline_plugins.rs#L162) |
+| `class.finalize` | finalize | Handled | — | [offline_plugins.rs:185](../../crates/crysirror-krkr/src/offline_plugins.rs#L185) |
 
 ## Registered TJS native APIs / offline_plugins / install_steam
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `class.achievementsCount` | achievementsCount | Unsupported | Steam.{name} is read-only | [offline_plugins.rs:101](../../crates/crysirror-krkr/src/offline_plugins.rs#L101) |
-| `class.clearAchievement` | clearAchievement | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.cloudEnabled` | cloudEnabled | Handled | — | [offline_plugins.rs:106](../../crates/crysirror-krkr/src/offline_plugins.rs#L106) |
-| `class.cloudFileCount` | cloudFileCount | Unsupported | Steam.{name} is read-only | [offline_plugins.rs:101](../../crates/crysirror-krkr/src/offline_plugins.rs#L101) |
-| `class.copyCloudFile` | copyCloudFile | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.deleteCloudFile` | deleteCloudFile | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.getAchievement` | getAchievement | Handled | — | [offline_plugins.rs:91](../../crates/crysirror-krkr/src/offline_plugins.rs#L91) |
-| `class.getCloudFileInfo` | getCloudFileInfo | Handled | — | [offline_plugins.rs:95](../../crates/crysirror-krkr/src/offline_plugins.rs#L95) |
-| `class.getCloudQuota` | getCloudQuota | Handled | — | [offline_plugins.rs:93](../../crates/crysirror-krkr/src/offline_plugins.rs#L93) |
-| `class.getLanguage` | getLanguage | Handled | — | [offline_plugins.rs:97](../../crates/crysirror-krkr/src/offline_plugins.rs#L97) |
-| `class.hookBroadcasting` | hookBroadcasting | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.hookScreenshots` | hookScreenshots | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.initialized` | initialized | Unsupported | Steam.{name} is read-only | [offline_plugins.rs:101](../../crates/crysirror-krkr/src/offline_plugins.rs#L101) |
-| `class.isBroadcasting` | isBroadcasting | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.requestInitialize` | requestInitialize | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.setAchievement` | setAchievement | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.triggerScreenshot` | triggerScreenshot | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
-| `class.writeScreenshot` | writeScreenshot | Handled | — | [offline_plugins.rs:89](../../crates/crysirror-krkr/src/offline_plugins.rs#L89) |
+| `class.achievementsCount` | achievementsCount | Unsupported | Steam.{name} is read-only | [offline_plugins.rs:124](../../crates/crysirror-krkr/src/offline_plugins.rs#L124) |
+| `class.clearAchievement` | clearAchievement | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.cloudEnabled` | cloudEnabled | Handled | — | [offline_plugins.rs:129](../../crates/crysirror-krkr/src/offline_plugins.rs#L129) |
+| `class.cloudFileCount` | cloudFileCount | Unsupported | Steam.{name} is read-only | [offline_plugins.rs:124](../../crates/crysirror-krkr/src/offline_plugins.rs#L124) |
+| `class.copyCloudFile` | copyCloudFile | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.deleteCloudFile` | deleteCloudFile | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.getAchievement` | getAchievement | Handled | — | [offline_plugins.rs:111](../../crates/crysirror-krkr/src/offline_plugins.rs#L111) |
+| `class.getCloudFileInfo` | getCloudFileInfo | Handled | — | [offline_plugins.rs:115](../../crates/crysirror-krkr/src/offline_plugins.rs#L115) |
+| `class.getCloudQuota` | getCloudQuota | Handled | — | [offline_plugins.rs:113](../../crates/crysirror-krkr/src/offline_plugins.rs#L113) |
+| `class.getLanguage` | getLanguage | Handled | — | [offline_plugins.rs:117](../../crates/crysirror-krkr/src/offline_plugins.rs#L117) |
+| `class.hookBroadcasting` | hookBroadcasting | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.hookScreenshots` | hookScreenshots | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.initializeSteamAPI` | initializeSteamAPI | Handled | — | [offline_plugins.rs:106](../../crates/crysirror-krkr/src/offline_plugins.rs#L106) |
+| `class.initialized` | initialized | Unsupported | Steam.initialized is read-only | [offline_plugins.rs:120](../../crates/crysirror-krkr/src/offline_plugins.rs#L120) |
+| `class.isBroadcasting` | isBroadcasting | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.requestInitialize` | requestInitialize | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.restartAppIfNecessary` | restartAppIfNecessary | Handled | — | [offline_plugins.rs:98](../../crates/crysirror-krkr/src/offline_plugins.rs#L98) |
+| `class.setAchievement` | setAchievement | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.triggerScreenshot` | triggerScreenshot | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
+| `class.writeScreenshot` | writeScreenshot | Handled | — | [offline_plugins.rs:96](../../crates/crysirror-krkr/src/offline_plugins.rs#L96) |
 
 ## Registered TJS native APIs / offline_plugins / members
 
@@ -836,34 +850,34 @@ Native API names use the Rust registration receiver when the native class is sel
 | --- | --- | --- | --- | --- |
 | `h.close_ime` | close_ime | Handled | — | [offline_plugins.rs:43](../../crates/crysirror-krkr/src/offline_plugins.rs#L43) |
 | `h.finalize` | finalize | Handled | — | [offline_plugins.rs:45](../../crates/crysirror-krkr/src/offline_plugins.rs#L45) |
-| `h.getController` | getController | Handled | — | [offline_plugins.rs:319](../../crates/crysirror-krkr/src/offline_plugins.rs#L319) |
-| `h.initialize` | initialize | Handled | — | [offline_plugins.rs:317](../../crates/crysirror-krkr/src/offline_plugins.rs#L317) |
+| `h.getController` | getController | Handled | — | [offline_plugins.rs:342](../../crates/crysirror-krkr/src/offline_plugins.rs#L342) |
+| `h.initialize` | initialize | Handled | — | [offline_plugins.rs:340](../../crates/crysirror-krkr/src/offline_plugins.rs#L340) |
 | `h.launch_ime` | launch_ime | Handled | — | [offline_plugins.rs:43](../../crates/crysirror-krkr/src/offline_plugins.rs#L43) |
 | `h.new_tab` | new_tab | Handled | — | [offline_plugins.rs:43](../../crates/crysirror-krkr/src/offline_plugins.rs#L43) |
 | `h.new_window` | new_window | Handled | — | [offline_plugins.rs:43](../../crates/crysirror-krkr/src/offline_plugins.rs#L43) |
 | `h.open_store` | open_store | Handled | — | [offline_plugins.rs:43](../../crates/crysirror-krkr/src/offline_plugins.rs#L43) |
-| `h.update` | update | Handled | — | [offline_plugins.rs:317](../../crates/crysirror-krkr/src/offline_plugins.rs#L317) |
+| `h.update` | update | Handled | — | [offline_plugins.rs:340](../../crates/crysirror-krkr/src/offline_plugins.rs#L340) |
 
 ## Registered TJS native APIs / offline_plugins / ole_members
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `h.addEvent` | addEvent | Handled | — | [offline_plugins.rs:241](../../crates/crysirror-krkr/src/offline_plugins.rs#L241) |
-| `h.finalize` | finalize | Handled | — | [offline_plugins.rs:263](../../crates/crysirror-krkr/src/offline_plugins.rs#L263) |
-| `h.get` | get | Unsupported | Unknown failure : FFFFFFFF | [offline_plugins.rs:232](../../crates/crysirror-krkr/src/offline_plugins.rs#L232) |
-| `h.getConstant` | getConstant | Handled | — | [offline_plugins.rs:253](../../crates/crysirror-krkr/src/offline_plugins.rs#L253) |
-| `h.height` | height | Handled | — | [offline_plugins.rs:282](../../crates/crysirror-krkr/src/offline_plugins.rs#L282) |
-| `h.invoke` | invoke | Unsupported | Unknown failure : FFFFFFFF | [offline_plugins.rs:232](../../crates/crysirror-krkr/src/offline_plugins.rs#L232) |
-| `h.isValidWindow` | isValidWindow | Unsupported | ActiveX.isValidWindow is read-only | [offline_plugins.rs:298](../../crates/crysirror-krkr/src/offline_plugins.rs#L298) |
-| `h.left` | left | Handled | — | [offline_plugins.rs:282](../../crates/crysirror-krkr/src/offline_plugins.rs#L282) |
-| `h.missing` | missing | Handled | — | [offline_plugins.rs:237](../../crates/crysirror-krkr/src/offline_plugins.rs#L237) |
-| `h.set` | set | Unsupported | Unknown failure : FFFFFFFF | [offline_plugins.rs:232](../../crates/crysirror-krkr/src/offline_plugins.rs#L232) |
-| `h.setExternalUI` | setExternalUI | Handled | — | [offline_plugins.rs:267](../../crates/crysirror-krkr/src/offline_plugins.rs#L267) |
-| `h.setPos` | setPos | Handled | — | [offline_plugins.rs:272](../../crates/crysirror-krkr/src/offline_plugins.rs#L272) |
-| `h.setSize` | setSize | Handled | — | [offline_plugins.rs:272](../../crates/crysirror-krkr/src/offline_plugins.rs#L272) |
-| `h.top` | top | Handled | — | [offline_plugins.rs:282](../../crates/crysirror-krkr/src/offline_plugins.rs#L282) |
-| `h.visible` | visible | Handled | — | [offline_plugins.rs:297](../../crates/crysirror-krkr/src/offline_plugins.rs#L297) |
-| `h.width` | width | Handled | — | [offline_plugins.rs:282](../../crates/crysirror-krkr/src/offline_plugins.rs#L282) |
+| `h.addEvent` | addEvent | Handled | — | [offline_plugins.rs:264](../../crates/crysirror-krkr/src/offline_plugins.rs#L264) |
+| `h.finalize` | finalize | Handled | — | [offline_plugins.rs:286](../../crates/crysirror-krkr/src/offline_plugins.rs#L286) |
+| `h.get` | get | Unsupported | Unknown failure : FFFFFFFF | [offline_plugins.rs:255](../../crates/crysirror-krkr/src/offline_plugins.rs#L255) |
+| `h.getConstant` | getConstant | Handled | — | [offline_plugins.rs:276](../../crates/crysirror-krkr/src/offline_plugins.rs#L276) |
+| `h.height` | height | Handled | — | [offline_plugins.rs:305](../../crates/crysirror-krkr/src/offline_plugins.rs#L305) |
+| `h.invoke` | invoke | Unsupported | Unknown failure : FFFFFFFF | [offline_plugins.rs:255](../../crates/crysirror-krkr/src/offline_plugins.rs#L255) |
+| `h.isValidWindow` | isValidWindow | Unsupported | ActiveX.isValidWindow is read-only | [offline_plugins.rs:321](../../crates/crysirror-krkr/src/offline_plugins.rs#L321) |
+| `h.left` | left | Handled | — | [offline_plugins.rs:305](../../crates/crysirror-krkr/src/offline_plugins.rs#L305) |
+| `h.missing` | missing | Handled | — | [offline_plugins.rs:260](../../crates/crysirror-krkr/src/offline_plugins.rs#L260) |
+| `h.set` | set | Unsupported | Unknown failure : FFFFFFFF | [offline_plugins.rs:255](../../crates/crysirror-krkr/src/offline_plugins.rs#L255) |
+| `h.setExternalUI` | setExternalUI | Handled | — | [offline_plugins.rs:290](../../crates/crysirror-krkr/src/offline_plugins.rs#L290) |
+| `h.setPos` | setPos | Handled | — | [offline_plugins.rs:295](../../crates/crysirror-krkr/src/offline_plugins.rs#L295) |
+| `h.setSize` | setSize | Handled | — | [offline_plugins.rs:295](../../crates/crysirror-krkr/src/offline_plugins.rs#L295) |
+| `h.top` | top | Handled | — | [offline_plugins.rs:305](../../crates/crysirror-krkr/src/offline_plugins.rs#L305) |
+| `h.visible` | visible | Handled | — | [offline_plugins.rs:320](../../crates/crysirror-krkr/src/offline_plugins.rs#L320) |
+| `h.width` | width | Handled | — | [offline_plugins.rs:305](../../crates/crysirror-krkr/src/offline_plugins.rs#L305) |
 
 ## Registered TJS native APIs / packinone / install_data_pack
 
@@ -885,7 +899,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `global.CanLoadPlugin` | CanLoadPlugin | Handled | — | [plugins.rs:214](../../crates/crysirror-krkr/src/plugins.rs#L214) |
+| `global.CanLoadPlugin` | CanLoadPlugin | Handled | — | [plugins.rs:217](../../crates/crysirror-krkr/src/plugins.rs#L217) |
 
 ## Registered TJS native APIs / pointer / install
 
@@ -1515,8 +1529,8 @@ fn capture_macro_body(&mut self, opening_tag: &Tag) -> Result<String>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `tag.tagname.as_str()` | `"endmacro"` | Local state/value operations | Handled | [1984](../../crates/crysirror-kag/src/parser.rs#L1984) |
-| `tag.tagname.as_str()` | `_` | self.recorded_macro_fragment | Handled | [1988](../../crates/crysirror-kag/src/parser.rs#L1988) |
+| `tag.tagname.as_str()` | `"endmacro"` | Local state/value operations | Handled | [1992](../../crates/crysirror-kag/src/parser.rs#L1992) |
+| `tag.tagname.as_str()` | `_` | self.recorded_macro_fragment | Handled | [1996](../../crates/crysirror-kag/src/parser.rs#L1996) |
 
 ### parser.rs / KagParser::define_macro
 
@@ -1526,7 +1540,7 @@ fn define_macro(&mut self, tag: Tag) -> Result<()>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name == "name" \|\| name == "tagname"` | Local state/value operations | Handled | [1943](../../crates/crysirror-kag/src/parser.rs#L1943) |
+| `condition` | `name == "name" \|\| name == "tagname"` | Local state/value operations | Handled | [1951](../../crates/crysirror-kag/src/parser.rs#L1951) |
 
 ### parser.rs / KagParser::handle_condition_tag
 
@@ -1536,7 +1550,7 @@ fn handle_condition_tag(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [1870](../../crates/crysirror-kag/src/parser.rs#L1870) |
+| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [1878](../../crates/crysirror-kag/src/parser.rs#L1878) |
 
 ### parser.rs / KagParser::handle_special_tag
 
@@ -1546,7 +1560,7 @@ fn handle_special_tag(&mut self, tag: Tag, host: &mut H) -> Result<bool>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `tag.tagname.as_str()` | `_` | self.macros.contains_key, self.expand_macro | Handled | [1920](../../crates/crysirror-kag/src/parser.rs#L1920) |
+| `tag.tagname.as_str()` | `_` | self.macros.contains_key, self.expand_macro | Handled | [1928](../../crates/crysirror-kag/src/parser.rs#L1928) |
 
 ### parser/ext.rs / KagParser::handle_ext_loop
 
@@ -1556,13 +1570,13 @@ fn handle_ext_loop(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname != "endwhile" && !self.is_executing()` | Local state/value operations | Handled | [369](../../crates/crysirror-kag/src/parser/ext.rs#L369) |
-| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname != "endwhile"` | self.expand_parameter_macros, self.apply_macro_arguments, self.resolve_local_arguments, self.process_cond_attr | Handled | [390](../../crates/crysirror-kag/src/parser/ext.rs#L390) |
-| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `active && tag.tagname != "break"` | host.eval_void, host.eval_bool | Handled | [401](../../crates/crysirror-kag/src/parser/ext.rs#L401) |
-| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname == "endwhile" && !cond` | self.ext.as_mut | Handled | [409](../../crates/crysirror-kag/src/parser/ext.rs#L409) |
-| `tag.tagname.as_str()` | `"while"` | self.ext.as_ref, KagError::host, self.is_executing, self.validate_ext_macro_arguments, self.expand_parameter_macros | Handled | [322](../../crates/crysirror-kag/src/parser/ext.rs#L322) |
-| `tag.tagname.as_str()` | `"endwhile" \| "continue" \| "break"` | self.is_executing, self.parse_error, self.condition_stack.len, self.expand_parameter_macros, self.apply_macro_arguments | Handled | [368](../../crates/crysirror-kag/src/parser/ext.rs#L368) |
-| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [428](../../crates/crysirror-kag/src/parser/ext.rs#L428) |
+| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname != "endwhile" && !self.is_executing()` | Local state/value operations | Handled | [381](../../crates/crysirror-kag/src/parser/ext.rs#L381) |
+| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname != "endwhile"` | self.expand_parameter_macros, self.apply_macro_arguments, self.resolve_local_arguments, self.process_cond_attr | Handled | [402](../../crates/crysirror-kag/src/parser/ext.rs#L402) |
+| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `active && tag.tagname != "break"` | host.eval_void, host.eval_bool | Handled | [413](../../crates/crysirror-kag/src/parser/ext.rs#L413) |
+| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname == "endwhile" && !cond` | self.ext.as_mut | Handled | [421](../../crates/crysirror-kag/src/parser/ext.rs#L421) |
+| `tag.tagname.as_str()` | `"while"` | self.ext.as_ref, KagError::host, self.is_executing, self.validate_ext_macro_arguments, self.expand_parameter_macros | Handled | [334](../../crates/crysirror-kag/src/parser/ext.rs#L334) |
+| `tag.tagname.as_str()` | `"endwhile" \| "continue" \| "break"` | self.is_executing, self.parse_error, self.condition_stack.len, self.expand_parameter_macros, self.apply_macro_arguments | Handled | [380](../../crates/crysirror-kag/src/parser/ext.rs#L380) |
+| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [440](../../crates/crysirror-kag/src/parser/ext.rs#L440) |
 
 ### parser/ext.rs / KagParser::handle_ext_tag
 
@@ -1572,12 +1586,12 @@ fn handle_ext_tag(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under tag.tagname.as_str()="pmacro"` | `ext.parameter_macros.len() >= 4096 && !ext.parameter_macros.contains_key(name)` | KagError::host | Unsupported: ExtKAGParser parameter macro limit | [466](../../crates/crysirror-kag/src/parser/ext.rs#L466) |
-| `tag.tagname.as_str()` | `"localvar"` | host.sync_parser_state, host.local_variables | Handled | [436](../../crates/crysirror-kag/src/parser/ext.rs#L436) |
-| `tag.tagname.as_str()` | `"pushlocalvar"` | self.push_ext_locals, self.ext.as_mut | Handled | [441](../../crates/crysirror-kag/src/parser/ext.rs#L441) |
-| `tag.tagname.as_str()` | `"poplocalvar"` | self.local_variables_depth, self.local_scope_base, self.parse_error, self.ext.as_mut, host.sync_parser_state | Handled | [446](../../crates/crysirror-kag/src/parser/ext.rs#L446) |
-| `tag.tagname.as_str()` | `"pmacro"` | self.ext.as_mut, KagError::host | Handled | [456](../../crates/crysirror-kag/src/parser/ext.rs#L456) |
-| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [472](../../crates/crysirror-kag/src/parser/ext.rs#L472) |
+| `condition; under tag.tagname.as_str()="pmacro"` | `ext.parameter_macros.len() >= 4096 && !ext.parameter_macros.contains_key(name)` | KagError::host | Unsupported: ExtKAGParser parameter macro limit | [478](../../crates/crysirror-kag/src/parser/ext.rs#L478) |
+| `tag.tagname.as_str()` | `"localvar"` | host.sync_parser_state, host.local_variables | Handled | [448](../../crates/crysirror-kag/src/parser/ext.rs#L448) |
+| `tag.tagname.as_str()` | `"pushlocalvar"` | self.push_ext_locals, self.ext.as_mut | Handled | [453](../../crates/crysirror-kag/src/parser/ext.rs#L453) |
+| `tag.tagname.as_str()` | `"poplocalvar"` | self.local_variables_depth, self.local_scope_base, self.parse_error, self.ext.as_mut, host.sync_parser_state | Handled | [458](../../crates/crysirror-kag/src/parser/ext.rs#L458) |
+| `tag.tagname.as_str()` | `"pmacro"` | self.ext.as_mut, KagError::host | Handled | [468](../../crates/crysirror-kag/src/parser/ext.rs#L468) |
+| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [484](../../crates/crysirror-kag/src/parser/ext.rs#L484) |
 
 ### parser/ext.rs / KagParser::validate_ext_condition
 
@@ -1587,7 +1601,7 @@ fn validate_ext_condition(&self, tag: &Tag) -> Result<()>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `self.ext.is_some() && matches!( tag.tagname.as_str(), "elsif" \| "else" \| "endif" \| "endignore" )` | self.condition_stack.len, self.parse_error | Handled | [300](../../crates/crysirror-kag/src/parser/ext.rs#L300) |
+| `condition` | `self.ext.is_some() && matches!( tag.tagname.as_str(), "elsif" \| "else" \| "endif" \| "endignore" )` | self.condition_stack.len, self.parse_error | Handled | [312](../../crates/crysirror-kag/src/parser/ext.rs#L312) |
 
 ### adapter.rs / KrkrVm::enqueue_timers
 
@@ -1597,9 +1611,9 @@ fn enqueue_timers(&mut self, now: u64) -> Result<()>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `mode` | `1` | Local state/value operations | Handled | [652](../../crates/crysirror-krkr/src/adapter.rs#L652) |
-| `mode` | `2` | Local state/value operations | Handled | [653](../../crates/crysirror-krkr/src/adapter.rs#L653) |
-| `mode` | `_` | Local state/value operations | Handled | [654](../../crates/crysirror-krkr/src/adapter.rs#L654) |
+| `mode` | `1` | Local state/value operations | Handled | [663](../../crates/crysirror-krkr/src/adapter.rs#L663) |
+| `mode` | `2` | Local state/value operations | Handled | [664](../../crates/crysirror-krkr/src/adapter.rs#L664) |
+| `mode` | `_` | Local state/value operations | Handled | [665](../../crates/crysirror-krkr/src/adapter.rs#L665) |
 
 ### adapter.rs / KrkrVm::execute
 
@@ -1609,13 +1623,13 @@ fn execute(&mut self, h: &mut dyn HostServices, input: InputFrame) -> Result<VmY
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `kind == 1 && !self .rt .as_ref() .unwrap() .host() .timers .get(&id) .is_some_and(\|t\| t.enabled && t.interval != 0)` | Local state/value operations | Handled | [880](../../crates/crysirror-krkr/src/adapter.rs#L880) |
-| `condition` | `kind==3` | crate::layer_movie::take_event, self.rt.as_mut, self.events.entry | Handled | [892](../../crates/crysirror-krkr/src/adapter.rs#L892) |
-| `kind` | `0` | Local state/value operations | Handled | [900](../../crates/crysirror-krkr/src/adapter.rs#L900) |
-| `kind` | `1` | Local state/value operations | Handled | [901](../../crates/crysirror-krkr/src/adapter.rs#L901) |
-| `kind` | `2` | Local state/value operations | Handled | [902](../../crates/crysirror-krkr/src/adapter.rs#L902) |
-| `kind` | `_` | Local state/value operations | Handled | [903](../../crates/crysirror-krkr/src/adapter.rs#L903) |
-| `condition` | `has_member(rt, ObjectHandle(id), "onPaint")` | self.call | Handled | [975](../../crates/crysirror-krkr/src/adapter.rs#L975) |
+| `condition` | `kind == 1 && !self .rt .as_ref() .unwrap() .host() .timers .get(&id) .is_some_and(\|t\| t.enabled && t.interval != 0)` | Local state/value operations | Handled | [891](../../crates/crysirror-krkr/src/adapter.rs#L891) |
+| `condition` | `kind==3` | crate::layer_movie::take_event, self.rt.as_mut, self.events.entry | Handled | [903](../../crates/crysirror-krkr/src/adapter.rs#L903) |
+| `kind` | `0` | Local state/value operations | Handled | [911](../../crates/crysirror-krkr/src/adapter.rs#L911) |
+| `kind` | `1` | Local state/value operations | Handled | [912](../../crates/crysirror-krkr/src/adapter.rs#L912) |
+| `kind` | `2` | Local state/value operations | Handled | [913](../../crates/crysirror-krkr/src/adapter.rs#L913) |
+| `kind` | `_` | Local state/value operations | Handled | [914](../../crates/crysirror-krkr/src/adapter.rs#L914) |
+| `condition` | `has_member(rt, ObjectHandle(id), "onPaint")` | self.call | Handled | [986](../../crates/crysirror-krkr/src/adapter.rs#L986) |
 
 ### adapter.rs / KrkrVm::hit_candidate
 
@@ -1625,10 +1639,10 @@ fn hit_candidate(&mut self, id: usize, lx: i64, ly: i64) -> Result<Option<bool>>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `!rt.object_member(ObjectHandle(id), "__lp_enabled").is_truthy()` | Local state/value operations | Handled | [513](../../crates/crysirror-krkr/src/adapter.rs#L513) |
-| `condition` | `kind == 1` | Local state/value operations | Handled | [530](../../crates/crysirror-krkr/src/adapter.rs#L530) |
-| `condition; under receiver=else: kind == 1` | `kind == 0` | i64::from | Handled | [535](../../crates/crysirror-krkr/src/adapter.rs#L535) |
-| `condition; under receiver=else: kind == 1 / receiver=kind == 0` | `layer.kind == 1` | Local state/value operations | Handled | [546](../../crates/crysirror-krkr/src/adapter.rs#L546) |
+| `condition` | `!rt.object_member(ObjectHandle(id), "__lp_enabled").is_truthy()` | Local state/value operations | Handled | [524](../../crates/crysirror-krkr/src/adapter.rs#L524) |
+| `condition` | `kind == 1` | Local state/value operations | Handled | [541](../../crates/crysirror-krkr/src/adapter.rs#L541) |
+| `condition; under receiver=else: kind == 1` | `kind == 0` | i64::from | Handled | [546](../../crates/crysirror-krkr/src/adapter.rs#L546) |
+| `condition; under receiver=else: kind == 1 / receiver=kind == 0` | `layer.kind == 1` | Local state/value operations | Handled | [557](../../crates/crysirror-krkr/src/adapter.rs#L557) |
 
 ### alpha_movie.rs / drive
 
@@ -1802,11 +1816,11 @@ fn encode_native_text(text:&str,mode:&str) -> TjsResult<Vec<u8>>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `mode` | `""` | Local state/value operations | Handled | [1251](../../crates/crysirror-krkr/src/host.rs#L1251) |
-| `mode` | `"c"\|"c1"` | Local state/value operations | Handled | [1252](../../crates/crysirror-krkr/src/host.rs#L1252) |
-| `mode` | `"c2"\|"z"` | Local state/value operations | Handled | [1253](../../crates/crysirror-krkr/src/host.rs#L1253) |
-| `mode` | `mode if mode.len()==2&&mode.starts_with('z')&&mode.as_bytes()[1].is_ascii_digit()` | Local state/value operations | Handled | [1254](../../crates/crysirror-krkr/src/host.rs#L1254) |
-| `mode` | `_` | TjsError::runtime | Unsupported: native text offset/unknown compression mode is unsupported | [1255](../../crates/crysirror-krkr/src/host.rs#L1255) |
+| `mode` | `""` | Local state/value operations | Handled | [1297](../../crates/crysirror-krkr/src/host.rs#L1297) |
+| `mode` | `"c"\|"c1"` | Local state/value operations | Handled | [1298](../../crates/crysirror-krkr/src/host.rs#L1298) |
+| `mode` | `"c2"\|"z"` | Local state/value operations | Handled | [1299](../../crates/crysirror-krkr/src/host.rs#L1299) |
+| `mode` | `mode if mode.len()==2&&mode.starts_with('z')&&mode.as_bytes()[1].is_ascii_digit()` | Local state/value operations | Handled | [1300](../../crates/crysirror-krkr/src/host.rs#L1300) |
+| `mode` | `_` | TjsError::runtime | Unsupported: native text offset/unknown compression mode is unsupported | [1301](../../crates/crysirror-krkr/src/host.rs#L1301) |
 
 ### host.rs / KrkrHost::bind_reserved_layer
 
@@ -1816,7 +1830,7 @@ fn bind_reserved_layer(&mut self, handle: ObjectHandle, window: usize, parent: O
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `id==handle.0` | TjsError::runtime | Unsupported: native parent cycle | [586](../../crates/crysirror-krkr/src/host.rs#L586) |
+| `condition` | `id==handle.0` | TjsError::runtime | Unsupported: native parent cycle | [597](../../crates/crysirror-krkr/src/host.rs#L597) |
 
 ### host.rs / KrkrHost::canvas_op
 
@@ -1826,13 +1840,13 @@ fn canvas_op(&mut self, mut op: Value) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `op["op"].as_str() == Some("copy")` | usize::try_from, self.slot_owners.get, self.motion.has_frame, self.layers.get | Handled | [438](../../crates/crysirror-krkr/src/host.rs#L438) |
-| `condition` | `matches!( op["op"].as_str(), Some("clear" \| "set" \| "draw" \| "copy" \| "create") )` | usize::try_from, self.slot_owners.get, self.layers.get_mut, u8::try_from | Handled | [448](../../crates/crysirror-krkr/src/host.rs#L448) |
-| `condition` | `let Some(id) = op .get("destination") .or_else(\|\| op.get("id")) .and_then(Value::as_u64)` | usize::try_from, self.slot_owners.get, self.layers.get_mut, u8::try_from | Handled | [452](../../crates/crysirror-krkr/src/host.rs#L452) |
-| `condition; under op["op"].as_str()=Some("clear")` | `let Ok(color)=serde_json::from_value::<[u8;4]>(op["color"].clone())` | Local state/value operations | Handled | [467](../../crates/crysirror-krkr/src/host.rs#L467) |
-| `op["op"].as_str()` | `Some("clear")` | u8::try_from | Handled | [466](../../crates/crysirror-krkr/src/host.rs#L466) |
-| `op["op"].as_str()` | `Some("draw") if l.full_alpha == Some(255)` | Local state/value operations | Handled | [473](../../crates/crysirror-krkr/src/host.rs#L473) |
-| `op["op"].as_str()` | `_` | Local state/value operations | Handled | [474](../../crates/crysirror-krkr/src/host.rs#L474) |
+| `condition` | `op["op"].as_str() == Some("copy")` | usize::try_from, self.slot_owners.get, self.motion.has_frame, self.layers.get | Handled | [449](../../crates/crysirror-krkr/src/host.rs#L449) |
+| `condition` | `matches!( op["op"].as_str(), Some("clear" \| "set" \| "draw" \| "copy" \| "transform_copy" \| "copy_subtree" \| "create") )` | usize::try_from, self.slot_owners.get, self.layers.get_mut, u8::try_from | Handled | [459](../../crates/crysirror-krkr/src/host.rs#L459) |
+| `condition` | `let Some(id) = op .get("destination") .or_else(\|\| op.get("id")) .and_then(Value::as_u64)` | usize::try_from, self.slot_owners.get, self.layers.get_mut, u8::try_from | Handled | [463](../../crates/crysirror-krkr/src/host.rs#L463) |
+| `condition; under op["op"].as_str()=Some("clear")` | `let Ok(color)=serde_json::from_value::<[u8;4]>(op["color"].clone())` | Local state/value operations | Handled | [478](../../crates/crysirror-krkr/src/host.rs#L478) |
+| `op["op"].as_str()` | `Some("clear")` | u8::try_from | Handled | [477](../../crates/crysirror-krkr/src/host.rs#L477) |
+| `op["op"].as_str()` | `Some("draw") if l.full_alpha == Some(255)` | Local state/value operations | Handled | [484](../../crates/crysirror-krkr/src/host.rs#L484) |
+| `op["op"].as_str()` | `_` | Local state/value operations | Handled | [485](../../crates/crysirror-krkr/src/host.rs#L485) |
 
 ### host.rs / KrkrHost::sync
 
@@ -1842,7 +1856,7 @@ fn sync(&mut self) -> TjsResult<()>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `l.kind == 0` | Local state/value operations | Handled | [951](../../crates/crysirror-krkr/src/host.rs#L951) |
+| `condition` | `l.kind == 0` | Local state/value operations | Handled | [984](../../crates/crysirror-krkr/src/host.rs#L984) |
 
 ### host.rs / KrkrHost::write_binary
 
@@ -1852,7 +1866,7 @@ fn write_binary(&mut self, name: &str, mode: &str, bytes: &[u8]) -> TjsResult<()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `mode != "b"` | TjsError::runtime | Unsupported: native binary stream mode is unsupported | [1196](../../crates/crysirror-krkr/src/host.rs#L1196) |
+| `condition` | `mode != "b"` | TjsError::runtime | Unsupported: native binary stream mode is unsupported | [1242](../../crates/crysirror-krkr/src/host.rs#L1242) |
 
 ### http_plugin.rs / members
 
@@ -1949,7 +1963,7 @@ fn posted(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `method == "onKeyPress"` | Local state/value operations | Handled | [68](../../crates/crysirror-krkr/src/input_delivery.rs#L68) |
+| `condition` | `method == "onKeyPress"` | Local state/value operations | Handled | [71](../../crates/crysirror-krkr/src/input_delivery.rs#L71) |
 
 ### kag.rs / install
 
@@ -1959,12 +1973,12 @@ fn install(rt: &mut Rt) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `"ignoreCR"` | Local state/value operations | Handled | [482](../../crates/crysirror-krkr/src/kag.rs#L482) |
-| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `"processSpecialTags"` | Local state/value operations | Handled | [483](../../crates/crysirror-krkr/src/kag.rs#L483) |
-| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `_` | h.wrap, KagError::host | Handled | [484](../../crates/crysirror-krkr/src/kag.rs#L484) |
-| `name` | `"ignoreCR" \| "processSpecialTags" \| "debugLevel"` | h.wrap, KagError::host | Handled | [480](../../crates/crysirror-krkr/src/kag.rs#L480) |
-| `name` | `"curStorage"` | Local state/value operations | Handled | [494](../../crates/crysirror-krkr/src/kag.rs#L494) |
-| `name` | `_` | Local state/value operations | Unsupported: read-only KAG parser property | [502](../../crates/crysirror-krkr/src/kag.rs#L502) |
+| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `"ignoreCR"` | Local state/value operations | Handled | [505](../../crates/crysirror-krkr/src/kag.rs#L505) |
+| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `"processSpecialTags"` | Local state/value operations | Handled | [506](../../crates/crysirror-krkr/src/kag.rs#L506) |
+| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `_` | h.wrap, KagError::host | Handled | [507](../../crates/crysirror-krkr/src/kag.rs#L507) |
+| `name` | `"ignoreCR" \| "processSpecialTags" \| "debugLevel"` | h.wrap, KagError::host | Handled | [503](../../crates/crysirror-krkr/src/kag.rs#L503) |
+| `name` | `"curStorage"` | Local state/value operations | Handled | [517](../../crates/crysirror-krkr/src/kag.rs#L517) |
+| `name` | `_` | Local state/value operations | Unsupported: read-only KAG parser property | [525](../../crates/crysirror-krkr/src/kag.rs#L525) |
 
 ### kag_ext.rs / install
 
@@ -1983,14 +1997,16 @@ fn install(rt: &mut Rt) -> ()
 | `name` | `"prelf"` | Variant::self_bound | Handled | [406](../../crates/crysirror-krkr/src/kag_ext.rs#L406) |
 | `name` | `"localVariables"` | Variant::Object | Handled | [409](../../crates/crysirror-krkr/src/kag_ext.rs#L409) |
 | `name` | `"pmacros" \| "paramMacros"` | Variant::Object | Handled | [410](../../crates/crysirror-krkr/src/kag_ext.rs#L410) |
-| `name` | `"enableNP" \| "fuzzyReturn"` | Variant::Integer | Handled | [411](../../crates/crysirror-krkr/src/kag_ext.rs#L411) |
-| `name` | `"returnErrorStorage"` | Variant::String, String::new | Handled | [412](../../crates/crysirror-krkr/src/kag_ext.rs#L412) |
-| `name` | `_` | Local state/value operations | Unsupported: unknown ExtKAGParser property | [413](../../crates/crysirror-krkr/src/kag_ext.rs#L413) |
-| `condition; under name="multiLineTagEnabled" \| "numericMacroArgumentsEnabled"` | `name == "multiLineTagEnabled"` | Local state/value operations | Handled | [418](../../crates/crysirror-krkr/src/kag_ext.rs#L418) |
-| `name` | `"multiLineTagEnabled" \| "numericMacroArgumentsEnabled"` | Local state/value operations | Handled | [417](../../crates/crysirror-krkr/src/kag_ext.rs#L417) |
-| `name` | `"enableNP" \| "fuzzyReturn"` | Local state/value operations | Handled | [426](../../crates/crysirror-krkr/src/kag_ext.rs#L426) |
-| `name` | `"returnErrorStorage"` | Local state/value operations | Handled | [433](../../crates/crysirror-krkr/src/kag_ext.rs#L433) |
-| `name` | `_` | Local state/value operations | Unsupported: ExtKAGParser {name} is read-only | [443](../../crates/crysirror-krkr/src/kag_ext.rs#L443) |
+| `name` | `"enableNP"` | Variant::Integer | Handled | [411](../../crates/crysirror-krkr/src/kag_ext.rs#L411) |
+| `name` | `"fuzzyReturn"` | Variant::Integer | Handled | [412](../../crates/crysirror-krkr/src/kag_ext.rs#L412) |
+| `name` | `"returnErrorStorage"` | Variant::String, String::new | Handled | [413](../../crates/crysirror-krkr/src/kag_ext.rs#L413) |
+| `name` | `_` | Local state/value operations | Unsupported: unknown ExtKAGParser property | [414](../../crates/crysirror-krkr/src/kag_ext.rs#L414) |
+| `condition; under name="multiLineTagEnabled" \| "numericMacroArgumentsEnabled"` | `name == "multiLineTagEnabled"` | Local state/value operations | Handled | [419](../../crates/crysirror-krkr/src/kag_ext.rs#L419) |
+| `name` | `"multiLineTagEnabled" \| "numericMacroArgumentsEnabled"` | Local state/value operations | Handled | [418](../../crates/crysirror-krkr/src/kag_ext.rs#L418) |
+| `name` | `"fuzzyReturn"` | Local state/value operations | Handled | [427](../../crates/crysirror-krkr/src/kag_ext.rs#L427) |
+| `name` | `"enableNP"` | Local state/value operations | Handled | [432](../../crates/crysirror-krkr/src/kag_ext.rs#L432) |
+| `name` | `"returnErrorStorage"` | Local state/value operations | Handled | [439](../../crates/crysirror-krkr/src/kag_ext.rs#L439) |
+| `name` | `_` | Local state/value operations | Unsupported: ExtKAGParser {name} is read-only | [449](../../crates/crysirror-krkr/src/kag_ext.rs#L449) |
 
 ### kag_ext.rs / prepare_tag_values
 
@@ -2229,12 +2245,12 @@ fn composite_source(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `(replace, dest.kind == 1, alpha_source)` | `_ if mode == -1` | Local state/value operations | Handled | [3523](../../crates/crysirror-krkr/src/natives.rs#L3523) |
-| `(replace, dest.kind == 1, alpha_source)` | `(true, _, _)` | Local state/value operations | Handled | [3524](../../crates/crysirror-krkr/src/natives.rs#L3524) |
-| `(replace, dest.kind == 1, alpha_source)` | `(false, false, true)` | Local state/value operations | Handled | [3525](../../crates/crysirror-krkr/src/natives.rs#L3525) |
-| `(replace, dest.kind == 1, alpha_source)` | `(false, false, false)` | Local state/value operations | Handled | [3526](../../crates/crysirror-krkr/src/natives.rs#L3526) |
-| `(replace, dest.kind == 1, alpha_source)` | `(false, true, true)` | Local state/value operations | Handled | [3527](../../crates/crysirror-krkr/src/natives.rs#L3527) |
-| `(replace, dest.kind == 1, alpha_source)` | `(false, true, false)` | Local state/value operations | Handled | [3528](../../crates/crysirror-krkr/src/natives.rs#L3528) |
+| `(replace, dest.kind == 1, alpha_source)` | `_ if mode == -1` | Local state/value operations | Handled | [3572](../../crates/crysirror-krkr/src/natives.rs#L3572) |
+| `(replace, dest.kind == 1, alpha_source)` | `(true, _, _)` | Local state/value operations | Handled | [3573](../../crates/crysirror-krkr/src/natives.rs#L3573) |
+| `(replace, dest.kind == 1, alpha_source)` | `(false, false, true)` | Local state/value operations | Handled | [3574](../../crates/crysirror-krkr/src/natives.rs#L3574) |
+| `(replace, dest.kind == 1, alpha_source)` | `(false, false, false)` | Local state/value operations | Handled | [3575](../../crates/crysirror-krkr/src/natives.rs#L3575) |
+| `(replace, dest.kind == 1, alpha_source)` | `(false, true, true)` | Local state/value operations | Handled | [3576](../../crates/crysirror-krkr/src/natives.rs#L3576) |
+| `(replace, dest.kind == 1, alpha_source)` | `(false, true, false)` | Local state/value operations | Handled | [3577](../../crates/crysirror-krkr/src/natives.rs#L3577) |
 
 ### natives.rs / draw_face
 
@@ -2244,9 +2260,9 @@ fn draw_face(rt: &Rt, h: ObjectHandle) -> i64
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `rt.host().layers.get(&h.0).map_or(2, \|l\| l.kind)` | `1 \| 3 \| 4 \| 5 \| 8 \| 9 \| 10 \| 11` | Local state/value operations | Handled | [2898](../../crates/crysirror-krkr/src/natives.rs#L2898) |
-| `rt.host().layers.get(&h.0).map_or(2, \|l\| l.kind)` | `12` | Local state/value operations | Handled | [2899](../../crates/crysirror-krkr/src/natives.rs#L2899) |
-| `rt.host().layers.get(&h.0).map_or(2, \|l\| l.kind)` | `_` | Local state/value operations | Handled | [2900](../../crates/crysirror-krkr/src/natives.rs#L2900) |
+| `rt.host().layers.get(&h.0).map_or(2, \|l\| l.kind)` | `1 \| 3 \| 4 \| 5 \| 8 \| 9 \| 10 \| 11` | Local state/value operations | Handled | [2909](../../crates/crysirror-krkr/src/natives.rs#L2909) |
+| `rt.host().layers.get(&h.0).map_or(2, \|l\| l.kind)` | `12` | Local state/value operations | Handled | [2910](../../crates/crysirror-krkr/src/natives.rs#L2910) |
+| `rt.host().layers.get(&h.0).map_or(2, \|l\| l.kind)` | `_` | Local state/value operations | Handled | [2911](../../crates/crysirror-krkr/src/natives.rs#L2911) |
 
 ### natives.rs / font_properties
 
@@ -2256,9 +2272,9 @@ fn font_properties(rt: &mut Rt, font: ObjectHandle) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `*name` | `"face"` | Variant::String, String::new | Handled | [1706](../../crates/crysirror-krkr/src/natives.rs#L1706) |
-| `*name` | `"height"` | Variant::Integer | Handled | [1707](../../crates/crysirror-krkr/src/natives.rs#L1707) |
-| `*name` | `_` | Variant::Integer | Handled | [1708](../../crates/crysirror-krkr/src/natives.rs#L1708) |
+| `*name` | `"face"` | Variant::String, String::new | Handled | [1721](../../crates/crysirror-krkr/src/natives.rs#L1721) |
+| `*name` | `"height"` | Variant::Integer | Handled | [1722](../../crates/crysirror-krkr/src/natives.rs#L1722) |
+| `*name` | `_` | Variant::Integer | Handled | [1723](../../crates/crysirror-krkr/src/natives.rs#L1723) |
 
 ### natives.rs / install_layer
 
@@ -2268,8 +2284,8 @@ fn install_layer(rt: &mut Rt) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `!(0..=31).contains(&kind)` | TjsError::runtime | Unsupported: invalid Layer.type | [1909](../../crates/crysirror-krkr/src/natives.rs#L1909) |
-| `condition` | `id == h.0` | TjsError::runtime | Unsupported: native parent cycle | [2640](../../crates/crysirror-krkr/src/natives.rs#L2640) |
+| `condition` | `!(0..=31).contains(&kind)` | TjsError::runtime | Unsupported: invalid Layer.type | [1924](../../crates/crysirror-krkr/src/natives.rs#L1924) |
+| `condition` | `id == h.0` | TjsError::runtime | Unsupported: native parent cycle | [2652](../../crates/crysirror-krkr/src/natives.rs#L2652) |
 
 ### natives.rs / install_scripts
 
@@ -2279,7 +2295,7 @@ fn install_scripts(rt: &mut Rt) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name.to_ascii_lowercase().ends_with(".pbd") \|\| rt.host().storage()?.resolve(&name).is_some()` | Local state/value operations | Handled | [900](../../crates/crysirror-krkr/src/natives.rs#L900) |
+| `condition` | `name.to_ascii_lowercase().ends_with(".pbd") \|\| rt.host().storage()?.resolve(&name).is_some()` | Local state/value operations | Handled | [903](../../crates/crysirror-krkr/src/natives.rs#L903) |
 
 ### natives.rs / install_window
 
@@ -2289,10 +2305,10 @@ fn install_window(rt: &mut Rt) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `name` | `"minWidth"` | Local state/value operations | Handled | [1257](../../crates/crysirror-krkr/src/natives.rs#L1257) |
-| `name` | `"minHeight"` | Local state/value operations | Handled | [1258](../../crates/crysirror-krkr/src/natives.rs#L1258) |
-| `name` | `"maxWidth"` | Local state/value operations | Handled | [1259](../../crates/crysirror-krkr/src/natives.rs#L1259) |
-| `name` | `_` | Local state/value operations | Handled | [1260](../../crates/crysirror-krkr/src/natives.rs#L1260) |
+| `name` | `"minWidth"` | Local state/value operations | Handled | [1260](../../crates/crysirror-krkr/src/natives.rs#L1260) |
+| `name` | `"minHeight"` | Local state/value operations | Handled | [1261](../../crates/crysirror-krkr/src/natives.rs#L1261) |
+| `name` | `"maxWidth"` | Local state/value operations | Handled | [1262](../../crates/crysirror-krkr/src/natives.rs#L1262) |
+| `name` | `_` | Local state/value operations | Handled | [1263](../../crates/crysirror-krkr/src/natives.rs#L1263) |
 
 ### natives.rs / layer_copy
 
@@ -2307,17 +2323,17 @@ fn layer_copy(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `rt.host().layer(h)?.kind` | `2 \| 13..=28` | Local state/value operations | Handled | [3246](../../crates/crysirror-krkr/src/natives.rs#L3246) |
-| `rt.host().layer(h)?.kind` | `12` | Local state/value operations | Handled | [3247](../../crates/crysirror-krkr/src/natives.rs#L3247) |
-| `rt.host().layer(h)?.kind` | `_` | Local state/value operations | Handled | [3248](../../crates/crysirror-krkr/src/natives.rs#L3248) |
-| `condition` | `atop && !matches!(mode, 2 \| 13 \| 128 \| 16 \| 17)` | Local state/value operations | Handled | [3277](../../crates/crysirror-krkr/src/natives.rs#L3277) |
-| `(atop, mode)` | `(false, _)` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [3292](../../crates/crysirror-krkr/src/natives.rs#L3292) |
-| `(atop, mode)` | `_ if copy_main` | Local state/value operations | Handled | [3293](../../crates/crysirror-krkr/src/natives.rs#L3293) |
-| `(atop, mode)` | `(true, 2 \| 13 \| 128)` | Local state/value operations | Handled | [3294](../../crates/crysirror-krkr/src/natives.rs#L3294) |
-| `(atop, mode)` | `(true, 16)` | Local state/value operations | Handled | [3295](../../crates/crysirror-krkr/src/natives.rs#L3295) |
-| `(atop, mode)` | `(true, 17)` | Local state/value operations | Handled | [3296](../../crates/crysirror-krkr/src/natives.rs#L3296) |
-| `(atop, mode)` | `(true, m)` | Local state/value operations | Unsupported: {member} holdAlpha mode {m} / keep-alpha canvas blend for this operation mode | [3297](../../crates/crysirror-krkr/src/natives.rs#L3297) |
-| `condition` | `!matches!(mode, 2 \| 128) && atop_mode.is_none()` | Local state/value operations | Unsupported: {member} mode {mode} / canvas blend operation modes | [3314](../../crates/crysirror-krkr/src/natives.rs#L3314) |
+| `rt.host().layer(h)?.kind` | `2 \| 13..=28` | Local state/value operations | Handled | [3257](../../crates/crysirror-krkr/src/natives.rs#L3257) |
+| `rt.host().layer(h)?.kind` | `12` | Local state/value operations | Handled | [3258](../../crates/crysirror-krkr/src/natives.rs#L3258) |
+| `rt.host().layer(h)?.kind` | `_` | Local state/value operations | Handled | [3259](../../crates/crysirror-krkr/src/natives.rs#L3259) |
+| `condition` | `atop && !matches!(mode, 2 \| 13 \| 128 \| 16 \| 17)` | Local state/value operations | Handled | [3288](../../crates/crysirror-krkr/src/natives.rs#L3288) |
+| `(atop, mode)` | `(false, _)` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [3303](../../crates/crysirror-krkr/src/natives.rs#L3303) |
+| `(atop, mode)` | `_ if copy_main` | Local state/value operations | Handled | [3304](../../crates/crysirror-krkr/src/natives.rs#L3304) |
+| `(atop, mode)` | `(true, 2 \| 13 \| 128)` | Local state/value operations | Handled | [3305](../../crates/crysirror-krkr/src/natives.rs#L3305) |
+| `(atop, mode)` | `(true, 16)` | Local state/value operations | Handled | [3306](../../crates/crysirror-krkr/src/natives.rs#L3306) |
+| `(atop, mode)` | `(true, 17)` | Local state/value operations | Handled | [3307](../../crates/crysirror-krkr/src/natives.rs#L3307) |
+| `(atop, mode)` | `(true, m)` | Local state/value operations | Unsupported: {member} holdAlpha mode {m} / keep-alpha canvas blend for this operation mode | [3308](../../crates/crysirror-krkr/src/natives.rs#L3308) |
+| `condition` | `!matches!(mode, 2 \| 128) && atop_mode.is_none()` | Local state/value operations | Unsupported: {member} mode {mode} / canvas blend operation modes | [3325](../../crates/crysirror-krkr/src/natives.rs#L3325) |
 
 ### natives.rs / layer_get_layer_at
 
@@ -2327,9 +2343,9 @@ fn layer_get_layer_at(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> 
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `exclude_self && id == h.0` | Local state/value operations | Handled | [2812](../../crates/crysirror-krkr/src/natives.rs#L2812) |
-| `condition` | `kind == 1` | TjsError::runtime | Handled | [2820](../../crates/crysirror-krkr/src/natives.rs#L2820) |
-| `condition; under receiver=else: kind == 1` | `layer.kind == 1` | Local state/value operations | Handled | [2828](../../crates/crysirror-krkr/src/natives.rs#L2828) |
+| `condition` | `exclude_self && id == h.0` | Local state/value operations | Handled | [2823](../../crates/crysirror-krkr/src/natives.rs#L2823) |
+| `condition` | `kind == 1` | TjsError::runtime | Handled | [2831](../../crates/crysirror-krkr/src/natives.rs#L2831) |
+| `condition; under receiver=else: kind == 1` | `layer.kind == 1` | Local state/value operations | Handled | [2839](../../crates/crysirror-krkr/src/natives.rs#L2839) |
 
 ### natives.rs / layer_instance_defaults
 
@@ -2339,7 +2355,7 @@ fn layer_instance_defaults(rt: &mut Rt, h: ObjectHandle, window: ObjectHandle) -
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `key == "__preLeft"` | Local state/value operations | Handled | [1803](../../crates/crysirror-krkr/src/natives.rs#L1803) |
+| `condition` | `key == "__preLeft"` | Local state/value operations | Handled | [1818](../../crates/crysirror-krkr/src/natives.rs#L1818) |
 
 ### natives.rs / layer_node_enabled_plain
 
@@ -2359,7 +2375,7 @@ fn layer_operate_affine(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `!matches!(mode, 2 \| 128)` | Local state/value operations | Unsupported: {M} mode {mode} / canvas blend operation modes | [3881](../../crates/crysirror-krkr/src/natives.rs#L3881) |
+| `condition` | `!matches!(mode, 2 \| 128)` | Local state/value operations | Unsupported: {M} mode {mode} / canvas blend operation modes | [3930](../../crates/crysirror-krkr/src/natives.rs#L3930) |
 
 ### natives.rs / layer_operate_stretch
 
@@ -2369,7 +2385,7 @@ fn layer_operate_stretch(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) 
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `!matches!(mode, 2 \| 128)` | Local state/value operations | Unsupported: {M} mode {mode} / canvas blend operation modes | [3775](../../crates/crysirror-krkr/src/natives.rs#L3775) |
+| `condition` | `!matches!(mode, 2 \| 128)` | Local state/value operations | Unsupported: {M} mode {mode} / canvas blend operation modes | [3824](../../crates/crysirror-krkr/src/natives.rs#L3824) |
 
 ### natives.rs / ps_blend
 
@@ -2379,23 +2395,23 @@ fn ps_blend(mode: i64) -> Option<crysirror_core::image_processing::PsBlend>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `mode` | `13` | Local state/value operations | Handled | [3409](../../crates/crysirror-krkr/src/natives.rs#L3409) |
-| `mode` | `14` | Local state/value operations | Handled | [3410](../../crates/crysirror-krkr/src/natives.rs#L3410) |
-| `mode` | `15` | Local state/value operations | Handled | [3411](../../crates/crysirror-krkr/src/natives.rs#L3411) |
-| `mode` | `16` | Local state/value operations | Handled | [3412](../../crates/crysirror-krkr/src/natives.rs#L3412) |
-| `mode` | `17` | Local state/value operations | Handled | [3413](../../crates/crysirror-krkr/src/natives.rs#L3413) |
-| `mode` | `18` | Local state/value operations | Handled | [3414](../../crates/crysirror-krkr/src/natives.rs#L3414) |
-| `mode` | `19` | Local state/value operations | Handled | [3415](../../crates/crysirror-krkr/src/natives.rs#L3415) |
-| `mode` | `20` | Local state/value operations | Handled | [3416](../../crates/crysirror-krkr/src/natives.rs#L3416) |
-| `mode` | `21` | Local state/value operations | Handled | [3417](../../crates/crysirror-krkr/src/natives.rs#L3417) |
-| `mode` | `23` | Local state/value operations | Handled | [3418](../../crates/crysirror-krkr/src/natives.rs#L3418) |
-| `mode` | `24` | Local state/value operations | Handled | [3419](../../crates/crysirror-krkr/src/natives.rs#L3419) |
-| `mode` | `25` | Local state/value operations | Handled | [3420](../../crates/crysirror-krkr/src/natives.rs#L3420) |
-| `mode` | `22` | Local state/value operations | Handled | [3421](../../crates/crysirror-krkr/src/natives.rs#L3421) |
-| `mode` | `26` | Local state/value operations | Handled | [3422](../../crates/crysirror-krkr/src/natives.rs#L3422) |
-| `mode` | `27` | Local state/value operations | Handled | [3423](../../crates/crysirror-krkr/src/natives.rs#L3423) |
-| `mode` | `28` | Local state/value operations | Handled | [3424](../../crates/crysirror-krkr/src/natives.rs#L3424) |
-| `mode` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [3425](../../crates/crysirror-krkr/src/natives.rs#L3425) |
+| `mode` | `13` | Local state/value operations | Handled | [3447](../../crates/crysirror-krkr/src/natives.rs#L3447) |
+| `mode` | `14` | Local state/value operations | Handled | [3448](../../crates/crysirror-krkr/src/natives.rs#L3448) |
+| `mode` | `15` | Local state/value operations | Handled | [3449](../../crates/crysirror-krkr/src/natives.rs#L3449) |
+| `mode` | `16` | Local state/value operations | Handled | [3450](../../crates/crysirror-krkr/src/natives.rs#L3450) |
+| `mode` | `17` | Local state/value operations | Handled | [3451](../../crates/crysirror-krkr/src/natives.rs#L3451) |
+| `mode` | `18` | Local state/value operations | Handled | [3452](../../crates/crysirror-krkr/src/natives.rs#L3452) |
+| `mode` | `19` | Local state/value operations | Handled | [3453](../../crates/crysirror-krkr/src/natives.rs#L3453) |
+| `mode` | `20` | Local state/value operations | Handled | [3454](../../crates/crysirror-krkr/src/natives.rs#L3454) |
+| `mode` | `21` | Local state/value operations | Handled | [3455](../../crates/crysirror-krkr/src/natives.rs#L3455) |
+| `mode` | `23` | Local state/value operations | Handled | [3456](../../crates/crysirror-krkr/src/natives.rs#L3456) |
+| `mode` | `24` | Local state/value operations | Handled | [3457](../../crates/crysirror-krkr/src/natives.rs#L3457) |
+| `mode` | `25` | Local state/value operations | Handled | [3458](../../crates/crysirror-krkr/src/natives.rs#L3458) |
+| `mode` | `22` | Local state/value operations | Handled | [3459](../../crates/crysirror-krkr/src/natives.rs#L3459) |
+| `mode` | `26` | Local state/value operations | Handled | [3460](../../crates/crysirror-krkr/src/natives.rs#L3460) |
+| `mode` | `27` | Local state/value operations | Handled | [3461](../../crates/crysirror-krkr/src/natives.rs#L3461) |
+| `mode` | `28` | Local state/value operations | Handled | [3462](../../crates/crysirror-krkr/src/natives.rs#L3462) |
+| `mode` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [3463](../../crates/crysirror-krkr/src/natives.rs#L3463) |
 
 ### piled_copy.rs / finish_copy
 
@@ -2580,7 +2596,7 @@ fn install(rt: &mut Rt, plugins: crysirror_tjs2::runtime::ObjectHandle) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `matches!(name.as_str(), "motionplayer.dll" \| "motionplayer_nod3d.dll" \| "emoteplayer.dll")` | crate::motion_plugin::install | Handled | [159](../../crates/crysirror-krkr/src/plugins.rs#L159) |
+| `condition` | `matches!(name.as_str(), "motionplayer.dll" \| "motionplayer_nod3d.dll" \| "emoteplayer.dll")` | crate::motion_plugin::install | Handled | [162](../../crates/crysirror-krkr/src/plugins.rs#L162) |
 
 ### pointer.rs / apply
 
@@ -2732,8 +2748,8 @@ fn begin(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Var
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name != "crossfade" && name != "universal" && !kaicho && !glitch` | Local state/value operations | Unsupported: transition {name} / an engine transition implementation | [69](../../crates/crysirror-krkr/src/transitions.rs#L69) |
-| `condition` | `name == "universal"` | TjsError::runtime | Handled | [126](../../crates/crysirror-krkr/src/transitions.rs#L126) |
+| `condition` | `name != "crossfade" && name != "universal" && !kaicho && !glitch && !zoom` | Local state/value operations | Unsupported: transition {name} / an engine transition implementation | [70](../../crates/crysirror-krkr/src/transitions.rs#L70) |
+| `condition` | `name == "universal"` | TjsError::runtime | Handled | [143](../../crates/crysirror-krkr/src/transitions.rs#L143) |
 
 ### transitions.rs / exchange_tree
 
@@ -2743,11 +2759,11 @@ fn exchange_tree(rt:&mut Rt,a:ObjectHandle,b:ObjectHandle,keep:bool) -> Result<(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `id==a.0` | Local state/value operations | Handled | [336](../../crates/crysirror-krkr/src/transitions.rs#L336) |
-| `condition` | `id==b.0` | Local state/value operations | Handled | [336](../../crates/crysirror-krkr/src/transitions.rs#L336) |
-| `condition` | `next[&replaced].0==Some(id)` | Local state/value operations | Handled | [374](../../crates/crysirror-krkr/src/transitions.rs#L374) |
-| `condition` | `next[&child].0==Some(id)` | Local state/value operations | Handled | [374](../../crates/crysirror-krkr/src/transitions.rs#L374) |
-| `condition` | `next[&child].0==Some(id)&&!children.contains(&child)` | Local state/value operations | Handled | [377](../../crates/crysirror-krkr/src/transitions.rs#L377) |
+| `condition` | `id==a.0` | Local state/value operations | Handled | [353](../../crates/crysirror-krkr/src/transitions.rs#L353) |
+| `condition` | `id==b.0` | Local state/value operations | Handled | [353](../../crates/crysirror-krkr/src/transitions.rs#L353) |
+| `condition` | `next[&replaced].0==Some(id)` | Local state/value operations | Handled | [391](../../crates/crysirror-krkr/src/transitions.rs#L391) |
+| `condition` | `next[&child].0==Some(id)` | Local state/value operations | Handled | [391](../../crates/crysirror-krkr/src/transitions.rs#L391) |
+| `condition` | `next[&child].0==Some(id)&&!children.contains(&child)` | Local state/value operations | Handled | [394](../../crates/crysirror-krkr/src/transitions.rs#L394) |
 
 ### varfile_plugin.rs / parts
 
@@ -3007,7 +3023,7 @@ fn set_shared_native(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under self.shared_natives.get(key)=None` | `let ObjectKind::NativeFunction { id, .. } = self.heap[handle.0].kind` | self.native_call_trace.native_names.get_mut | Handled | [1791](../../crates/crysirror-tjs2/src/runtime/mod.rs#L1791) |
+| `condition; under self.shared_natives.get(key)=None` | `let ObjectKind::NativeFunction { id, .. } = self.heap[handle.0].kind` | self.native_call_trace.native_names.get_mut | Handled | [1800](../../crates/crysirror-tjs2/src/runtime/mod.rs#L1800) |
 
 ### runtime/mod.rs / Runtime<H>::write_storage_binary
 
