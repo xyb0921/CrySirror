@@ -9,6 +9,11 @@ mod extended;
 #[path = "kag_ext_save.rs"]
 mod extended_save;
 pub(crate) fn install_ext(rt: &mut Rt) {
+    rt.host_mut().kag_exb = false;
+    extended::install(rt);
+}
+pub(crate) fn install_exb(rt: &mut Rt) {
+    rt.host_mut().kag_exb = true;
     extended::install(rt);
 }
 use crysirror_kag::{
@@ -96,20 +101,27 @@ fn macro_table(rt: &Rt, h: ObjectHandle) -> Result<ObjectHandle> {
         .object_handle()
         .ok_or_else(|| error("native macro dictionary absent"))
 }
+fn read_macro_table(rt: &Rt, table: ObjectHandle, exb: bool) -> Result<Vec<(String, String)>> {
+    rt.object_members(table)
+        .into_iter()
+        .filter(|(_, value)| !exb || !matches!(value, Variant::Void))
+        .map(|(name, value)| {
+            let body = match value {
+                Variant::String(body) => body,
+                other if exb => other.to_tjs_string()?,
+                _ => return Err(error("native macro dictionary contains a non-string body")),
+            };
+            Ok((name, body))
+        })
+        .collect()
+}
 fn synced_parser(rt: &Rt, h: ObjectHandle) -> Result<KagParser> {
     let state = state(rt, h)?;
     let mut p = state.parser.clone();
     let m = macro_table(rt, h)?;
     let version = rt.object_member_revision(m).map(|rev| (m, rev));
     if version.is_none() || version != state.macro_version {
-        let definitions = rt
-            .object_members(m)
-            .into_iter()
-            .map(|(n, v)| match v {
-                Variant::String(s) => Ok((n, s)),
-                _ => Err(error("native macro dictionary contains a non-string body")),
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let definitions = read_macro_table(rt, m, p.is_exb())?;
         p.set_macro_definitions(definitions);
     }
     extended::read(rt, h, &mut p)?;
@@ -219,6 +231,7 @@ pub fn install_ex(rt: &mut Rt) {
         install(rt);
     }
     rt.host_mut().kag_ex = true;
+    rt.host_mut().kag_exb = false;
     let c = rt
         .global_member("KAGParser")
         .object_handle()
@@ -264,10 +277,15 @@ pub fn install(rt: &mut Rt) {
         if !rt.host().parsers.contains_key(&h.0) {
             let m = rt.alloc_dictionary_object();
             rt.set_object_member(h, "__kag_macros", Variant::Object(m));
-            let extended = rt.host().kag_ex;
+            let exb = rt.host().kag_exb;
+            let extended = rt.host().kag_ex || exb;
             let mut parser = KagParser::new();
-            if rt.host().ext_kag {
-                parser.enable_ext_kag();
+            if exb || rt.host().ext_kag {
+                if exb {
+                    parser.enable_exb();
+                } else {
+                    parser.enable_ext_kag();
+                }
                 extended::initialize(rt, h);
             }
             rt.host_mut().parsers.insert(
@@ -386,7 +404,7 @@ pub fn install(rt: &mut Rt) {
                 if src.is_ext_kag() {
                     let destination = this_of(rt, t, "ExtKAGParser.assign")?;
                     let current = state(rt, destination)?;
-                    if !current.parser.is_ext_kag() {
+                    if !current.parser.is_ext_kag() || current.parser.is_exb() != src.is_exb() {
                         return Err(error(
                             "ExtKAGParser.assign requires matching native parser classes",
                         ));

@@ -18,6 +18,8 @@ than a finite builtin syscall catalogue.
 | TJS2 opcodes, values and property calls | `crysirror-tjs2` | Native registers, calls, exceptions and execution budgets. |
 | KAG tags, macros, branches and extension loops | `crysirror-kag` / native KAG classes | Script continuation, parameters and current labels remain native. |
 | Layers, images, transitions and draw plug-ins | Shared Image/Canvas/Layer/Vector services | Resource/capture completion before native acknowledgement. |
+| `prmi.tpm` (reviewed `xp3dec.dll` build) | Shared XP3 rotating Adler-XOR reader | Native `V2Link` installs the archive extraction callback and exports no TJS members. Detection records the module as registration-only after the matching XP3 profile verifies. |
+| `KAGParserExb.dll` 1.02 | Shared KAG lexer and continuations | Bare parameter macros and Exb line endings. Original save pair arrays carry parameter macro tables and suspended arguments. Exb saves omit ExtKAGParser local and while stacks. Attribute-name macros remain unsupported. |
 | Font, text, ruby and message UI | Shared Text and retained UI | KAG/native class layout policy stays separate from generic layout. |
 | `System.confirm(message, caption?)` | Shared modal message dialog | Suspends the calling TJS frame. Yes returns `1`. No or Escape returns `0`. The initial focus is No. |
 | `Window.onKeyDown(key, shift)` with held Ctrl | Native input delivery over the logical Ctrl level | An initial `VK_CONTROL` press carries `ssCtrl`. Continued holds emit `ssRepeat` through the window and focused layer. Repeats are transient, do not refresh `System.getKeyState(key, false)`, and stop on release. The portable frame input uses a 500 ms delay and 32 ms interval, coalescing while a callback is suspended. |
@@ -57,6 +59,7 @@ Compatibility and supported plug-ins: [KiriKiri guide](../KIRIKIRI.md).
 Behavior: [bitmap batch validation](../validation/krkr-bitmap-batches.md).
 Native rectangle reference: [KiriKiri Z RectItf.cpp](https://github.com/krkrz/krkrz/blob/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual/RectItf.cpp) and [ComplexRect.cpp](https://github.com/krkrz/krkrz/blob/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual/ComplexRect.cpp).
 Native layer attachment follows [KiriKiri Z Join and AddChild](https://github.com/krkrz/krkrz/blob/fd5c4baa6a2ef5978db1bd043634351f48667daf/visual/LayerIntf.cpp#L577-L619).
+The Exb checkpoint layout and multiline grammar follow [KAGParserExb 1.02 source](https://github.com/sakano/krkr_archives/blob/219902b50d897d31845bf1b88f7d0f884ba68df1/kagex_plugin/KAGParserExb/src/KAGParser.cpp).
 
 <!-- BEGIN GENERATED DISPATCH TABLES -->
 
@@ -80,20 +83,20 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `call` | Call a function | Handled | — | [parser.rs:1916](../../crates/crysirror-kag/src/parser.rs#L1916) |
-| `else` | else | Handled | — | [parser.rs:1863](../../crates/crysirror-kag/src/parser.rs#L1863) |
-| `elsif` | elsif | Handled | — | [parser.rs:1844](../../crates/crysirror-kag/src/parser.rs#L1844) |
-| `emb` | emb | Handled | — | [parser.rs:1901](../../crates/crysirror-kag/src/parser.rs#L1901) |
-| `endif` | endif | Handled | — | [parser.rs:1870](../../crates/crysirror-kag/src/parser.rs#L1870) |
-| `endignore` | endignore | Handled | — | [parser.rs:1874](../../crates/crysirror-kag/src/parser.rs#L1874) |
-| `endmacro` | endmacro | Unsupported | endmacro tag without a matching macro tag | [parser.rs:1891](../../crates/crysirror-kag/src/parser.rs#L1891) |
-| `erasemacro` | erasemacro | Handled | — | [parser.rs:1894](../../crates/crysirror-kag/src/parser.rs#L1894) |
-| `if` | if | Handled | — | [parser.rs:1816](../../crates/crysirror-kag/src/parser.rs#L1816) |
-| `ignore` | ignore | Handled | — | [parser.rs:1830](../../crates/crysirror-kag/src/parser.rs#L1830) |
-| `jump` | Transfer to another scenario | Handled | — | [parser.rs:1912](../../crates/crysirror-kag/src/parser.rs#L1912) |
-| `macro` | macro | Handled | — | [parser.rs:1887](../../crates/crysirror-kag/src/parser.rs#L1887) |
-| `macropop` | macropop | Handled | — | [parser.rs:1924](../../crates/crysirror-kag/src/parser.rs#L1924) |
-| `return` | return | Handled | — | [parser.rs:1920](../../crates/crysirror-kag/src/parser.rs#L1920) |
+| `call` | Call a function | Handled | — | [parser.rs:1918](../../crates/crysirror-kag/src/parser.rs#L1918) |
+| `else` | else | Handled | — | [parser.rs:1865](../../crates/crysirror-kag/src/parser.rs#L1865) |
+| `elsif` | elsif | Handled | — | [parser.rs:1846](../../crates/crysirror-kag/src/parser.rs#L1846) |
+| `emb` | emb | Handled | — | [parser.rs:1903](../../crates/crysirror-kag/src/parser.rs#L1903) |
+| `endif` | endif | Handled | — | [parser.rs:1872](../../crates/crysirror-kag/src/parser.rs#L1872) |
+| `endignore` | endignore | Handled | — | [parser.rs:1876](../../crates/crysirror-kag/src/parser.rs#L1876) |
+| `endmacro` | endmacro | Unsupported | endmacro tag without a matching macro tag | [parser.rs:1893](../../crates/crysirror-kag/src/parser.rs#L1893) |
+| `erasemacro` | erasemacro | Handled | — | [parser.rs:1896](../../crates/crysirror-kag/src/parser.rs#L1896) |
+| `if` | if | Handled | — | [parser.rs:1818](../../crates/crysirror-kag/src/parser.rs#L1818) |
+| `ignore` | ignore | Handled | — | [parser.rs:1832](../../crates/crysirror-kag/src/parser.rs#L1832) |
+| `jump` | Transfer to another scenario | Handled | — | [parser.rs:1914](../../crates/crysirror-kag/src/parser.rs#L1914) |
+| `macro` | macro | Handled | — | [parser.rs:1889](../../crates/crysirror-kag/src/parser.rs#L1889) |
+| `macropop` | macropop | Handled | — | [parser.rs:1926](../../crates/crysirror-kag/src/parser.rs#L1926) |
+| `return` | return | Handled | — | [parser.rs:1922](../../crates/crysirror-kag/src/parser.rs#L1922) |
 
 ## Registered TJS native APIs / alpha_movie / install
 
@@ -346,44 +349,44 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `c.callStackDepth` | callStackDepth | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.curLabel` | curLabel | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.curLine` | curLine | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.curLineStr` | curLineStr | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.curPos` | curPos | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.curStorage` | curStorage | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.debugLevel` | debugLevel | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.ignoreCR` | ignoreCR | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.macroParams` | macroParams | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.macros` | macros | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.mp` | mp | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
-| `c.processSpecialTags` | processSpecialTags | Handled | — | [kag.rs:498](../../crates/crysirror-krkr/src/kag.rs#L498) |
+| `c.callStackDepth` | callStackDepth | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.curLabel` | curLabel | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.curLine` | curLine | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.curLineStr` | curLineStr | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.curPos` | curPos | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.curStorage` | curStorage | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.debugLevel` | debugLevel | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.ignoreCR` | ignoreCR | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.macroParams` | macroParams | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.macros` | macros | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.mp` | mp | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
+| `c.processSpecialTags` | processSpecialTags | Handled | — | [kag.rs:516](../../crates/crysirror-krkr/src/kag.rs#L516) |
 
 ## Registered TJS native APIs / kag / install_ex
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `c.multiLineTagEnabled` | multiLineTagEnabled | Handled | — | [kag.rs:226](../../crates/crysirror-krkr/src/kag.rs#L226) |
-| `c.paramMacros` | paramMacros | Unsupported | KAGParser.paramMacros / KAGParserEx parameter macros | [kag.rs:240](../../crates/crysirror-krkr/src/kag.rs#L240) |
+| `c.multiLineTagEnabled` | multiLineTagEnabled | Handled | — | [kag.rs:239](../../crates/crysirror-krkr/src/kag.rs#L239) |
+| `c.paramMacros` | paramMacros | Unsupported | KAGParser.paramMacros / KAGParserEx parameter macros | [kag.rs:253](../../crates/crysirror-krkr/src/kag.rs#L253) |
 
 ## Registered TJS native APIs / kag_ext / install
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `c.currentLocalVariables` | currentLocalVariables | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.enableNP` | enableNP | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.fuzzyReturn` | fuzzyReturn | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.ifLevel` | ifLevel | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.lf` | lf | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.localVariables` | localVariables | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.localVariablesDepth` | localVariablesDepth | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.multiLineTagEnabled` | multiLineTagEnabled | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.numericMacroArgumentsEnabled` | numericMacroArgumentsEnabled | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.paramMacros` | paramMacros | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.pmacros` | pmacros | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.prelf` | prelf | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.returnErrorStorage` | returnErrorStorage | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
-| `c.whileStackDepth` | whileStackDepth | Handled | — | [kag_ext.rs:385](../../crates/crysirror-krkr/src/kag_ext.rs#L385) |
+| `c.currentLocalVariables` | currentLocalVariables | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.enableNP` | enableNP | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.fuzzyReturn` | fuzzyReturn | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.ifLevel` | ifLevel | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.lf` | lf | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.localVariables` | localVariables | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.localVariablesDepth` | localVariablesDepth | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.multiLineTagEnabled` | multiLineTagEnabled | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.numericMacroArgumentsEnabled` | numericMacroArgumentsEnabled | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.paramMacros` | paramMacros | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.pmacros` | pmacros | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.prelf` | prelf | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.returnErrorStorage` | returnErrorStorage | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
+| `c.whileStackDepth` | whileStackDepth | Handled | — | [kag_ext.rs:428](../../crates/crysirror-krkr/src/kag_ext.rs#L428) |
 
 ## Registered TJS native APIs / line_plugin / install
 
@@ -899,7 +902,7 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `global.CanLoadPlugin` | CanLoadPlugin | Handled | — | [plugins.rs:217](../../crates/crysirror-krkr/src/plugins.rs#L217) |
+| `global.CanLoadPlugin` | CanLoadPlugin | Handled | — | [plugins.rs:218](../../crates/crysirror-krkr/src/plugins.rs#L218) |
 
 ## Registered TJS native APIs / pointer / install
 
@@ -1529,8 +1532,8 @@ fn capture_macro_body(&mut self, opening_tag: &Tag) -> Result<String>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `tag.tagname.as_str()` | `"endmacro"` | Local state/value operations | Handled | [1992](../../crates/crysirror-kag/src/parser.rs#L1992) |
-| `tag.tagname.as_str()` | `_` | self.recorded_macro_fragment | Handled | [1996](../../crates/crysirror-kag/src/parser.rs#L1996) |
+| `tag.tagname.as_str()` | `"endmacro"` | Local state/value operations | Handled | [1994](../../crates/crysirror-kag/src/parser.rs#L1994) |
+| `tag.tagname.as_str()` | `_` | self.recorded_macro_fragment | Handled | [1998](../../crates/crysirror-kag/src/parser.rs#L1998) |
 
 ### parser.rs / KagParser::define_macro
 
@@ -1540,7 +1543,7 @@ fn define_macro(&mut self, tag: Tag) -> Result<()>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name == "name" \|\| name == "tagname"` | Local state/value operations | Handled | [1951](../../crates/crysirror-kag/src/parser.rs#L1951) |
+| `condition` | `name == "name" \|\| name == "tagname"` | Local state/value operations | Handled | [1953](../../crates/crysirror-kag/src/parser.rs#L1953) |
 
 ### parser.rs / KagParser::handle_condition_tag
 
@@ -1550,7 +1553,7 @@ fn handle_condition_tag(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [1878](../../crates/crysirror-kag/src/parser.rs#L1878) |
+| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [1880](../../crates/crysirror-kag/src/parser.rs#L1880) |
 
 ### parser.rs / KagParser::handle_special_tag
 
@@ -1560,7 +1563,7 @@ fn handle_special_tag(&mut self, tag: Tag, host: &mut H) -> Result<bool>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `tag.tagname.as_str()` | `_` | self.macros.contains_key, self.expand_macro | Handled | [1928](../../crates/crysirror-kag/src/parser.rs#L1928) |
+| `tag.tagname.as_str()` | `_` | self.macros.contains_key, self.expand_macro | Handled | [1930](../../crates/crysirror-kag/src/parser.rs#L1930) |
 
 ### parser/ext.rs / KagParser::handle_ext_loop
 
@@ -1570,13 +1573,13 @@ fn handle_ext_loop(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname != "endwhile" && !self.is_executing()` | Local state/value operations | Handled | [381](../../crates/crysirror-kag/src/parser/ext.rs#L381) |
-| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname != "endwhile"` | self.expand_parameter_macros, self.apply_macro_arguments, self.resolve_local_arguments, self.process_cond_attr | Handled | [402](../../crates/crysirror-kag/src/parser/ext.rs#L402) |
-| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `active && tag.tagname != "break"` | host.eval_void, host.eval_bool | Handled | [413](../../crates/crysirror-kag/src/parser/ext.rs#L413) |
-| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname == "endwhile" && !cond` | self.ext.as_mut | Handled | [421](../../crates/crysirror-kag/src/parser/ext.rs#L421) |
-| `tag.tagname.as_str()` | `"while"` | self.ext.as_ref, KagError::host, self.is_executing, self.validate_ext_macro_arguments, self.expand_parameter_macros | Handled | [334](../../crates/crysirror-kag/src/parser/ext.rs#L334) |
-| `tag.tagname.as_str()` | `"endwhile" \| "continue" \| "break"` | self.is_executing, self.parse_error, self.condition_stack.len, self.expand_parameter_macros, self.apply_macro_arguments | Handled | [380](../../crates/crysirror-kag/src/parser/ext.rs#L380) |
-| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [440](../../crates/crysirror-kag/src/parser/ext.rs#L440) |
+| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname != "endwhile" && !self.is_executing()` | Local state/value operations | Handled | [393](../../crates/crysirror-kag/src/parser/ext.rs#L393) |
+| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname != "endwhile"` | self.expand_parameter_macros, self.apply_macro_arguments, self.resolve_local_arguments, self.process_cond_attr | Handled | [414](../../crates/crysirror-kag/src/parser/ext.rs#L414) |
+| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `active && tag.tagname != "break"` | host.eval_void, host.eval_bool | Handled | [425](../../crates/crysirror-kag/src/parser/ext.rs#L425) |
+| `condition; under tag.tagname.as_str()="endwhile" \| "continue" \| "break"` | `tag.tagname == "endwhile" && !cond` | self.ext.as_mut | Handled | [433](../../crates/crysirror-kag/src/parser/ext.rs#L433) |
+| `tag.tagname.as_str()` | `"while"` | self.ext.as_ref, KagError::host, self.is_executing, self.validate_ext_macro_arguments, self.expand_parameter_macros | Handled | [346](../../crates/crysirror-kag/src/parser/ext.rs#L346) |
+| `tag.tagname.as_str()` | `"endwhile" \| "continue" \| "break"` | self.is_executing, self.parse_error, self.condition_stack.len, self.expand_parameter_macros, self.apply_macro_arguments | Handled | [392](../../crates/crysirror-kag/src/parser/ext.rs#L392) |
+| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [452](../../crates/crysirror-kag/src/parser/ext.rs#L452) |
 
 ### parser/ext.rs / KagParser::handle_ext_tag
 
@@ -1586,12 +1589,15 @@ fn handle_ext_tag(&mut self, tag: &Tag, host: &mut H) -> Result<bool>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition; under tag.tagname.as_str()="pmacro"` | `ext.parameter_macros.len() >= 4096 && !ext.parameter_macros.contains_key(name)` | KagError::host | Unsupported: ExtKAGParser parameter macro limit | [478](../../crates/crysirror-kag/src/parser/ext.rs#L478) |
-| `tag.tagname.as_str()` | `"localvar"` | host.sync_parser_state, host.local_variables | Handled | [448](../../crates/crysirror-kag/src/parser/ext.rs#L448) |
-| `tag.tagname.as_str()` | `"pushlocalvar"` | self.push_ext_locals, self.ext.as_mut | Handled | [453](../../crates/crysirror-kag/src/parser/ext.rs#L453) |
-| `tag.tagname.as_str()` | `"poplocalvar"` | self.local_variables_depth, self.local_scope_base, self.parse_error, self.ext.as_mut, host.sync_parser_state | Handled | [458](../../crates/crysirror-kag/src/parser/ext.rs#L458) |
-| `tag.tagname.as_str()` | `"pmacro"` | self.ext.as_mut, KagError::host | Handled | [468](../../crates/crysirror-kag/src/parser/ext.rs#L468) |
-| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [484](../../crates/crysirror-kag/src/parser/ext.rs#L484) |
+| `condition; under tag.tagname.as_str()="pmacro"` | `ext.parameter_macros.len() >= 4096 && !ext.parameter_macros.contains_key(name)` | KagError::host | Unsupported: ExtKAGParser parameter macro limit | [491](../../crates/crysirror-kag/src/parser/ext.rs#L491) |
+| `tag.tagname.as_str()` | `"localvar" \| "pushlocalvar" \| "poplocalvar" if self.exb` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [460](../../crates/crysirror-kag/src/parser/ext.rs#L460) |
+| `tag.tagname.as_str()` | `"localvar"` | host.sync_parser_state, host.local_variables | Handled | [461](../../crates/crysirror-kag/src/parser/ext.rs#L461) |
+| `tag.tagname.as_str()` | `"pushlocalvar"` | self.push_ext_locals, self.ext.as_mut | Handled | [466](../../crates/crysirror-kag/src/parser/ext.rs#L466) |
+| `tag.tagname.as_str()` | `"poplocalvar"` | self.local_variables_depth, self.local_scope_base, self.parse_error, self.ext.as_mut, host.sync_parser_state | Handled | [471](../../crates/crysirror-kag/src/parser/ext.rs#L471) |
+| `tag.tagname.as_str()` | `"pmacro"` | self.ext.as_mut, KagError::host | Handled | [481](../../crates/crysirror-kag/src/parser/ext.rs#L481) |
+| `tag.tagname.as_str()` | `"erasepmacro" if self.exb` | self.required_attr_string, self.ext.as_mut, self.parse_error | Handled | [497](../../crates/crysirror-kag/src/parser/ext.rs#L497) |
+| `tag.tagname.as_str()` | `"amacro" \| "eraseamacro" if self.exb` | self.parse_error | Unsupported: KAGParserExb attribute-name macros are unsupported | [504](../../crates/crysirror-kag/src/parser/ext.rs#L504) |
+| `tag.tagname.as_str()` | `_` | Local state/value operations | Return only: Boolean/optional result interpreted by the caller | [508](../../crates/crysirror-kag/src/parser/ext.rs#L508) |
 
 ### parser/ext.rs / KagParser::validate_ext_condition
 
@@ -1601,7 +1607,7 @@ fn validate_ext_condition(&self, tag: &Tag) -> Result<()>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `self.ext.is_some() && matches!( tag.tagname.as_str(), "elsif" \| "else" \| "endif" \| "endignore" )` | self.condition_stack.len, self.parse_error | Handled | [312](../../crates/crysirror-kag/src/parser/ext.rs#L312) |
+| `condition` | `!self.exb && self.ext.is_some() && matches!( tag.tagname.as_str(), "elsif" \| "else" \| "endif" \| "endignore" )` | self.condition_stack.len, self.parse_error | Handled | [324](../../crates/crysirror-kag/src/parser/ext.rs#L324) |
 
 ### adapter.rs / KrkrVm::enqueue_timers
 
@@ -1816,11 +1822,11 @@ fn encode_native_text(text:&str,mode:&str) -> TjsResult<Vec<u8>>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `mode` | `""` | Local state/value operations | Handled | [1297](../../crates/crysirror-krkr/src/host.rs#L1297) |
-| `mode` | `"c"\|"c1"` | Local state/value operations | Handled | [1298](../../crates/crysirror-krkr/src/host.rs#L1298) |
-| `mode` | `"c2"\|"z"` | Local state/value operations | Handled | [1299](../../crates/crysirror-krkr/src/host.rs#L1299) |
-| `mode` | `mode if mode.len()==2&&mode.starts_with('z')&&mode.as_bytes()[1].is_ascii_digit()` | Local state/value operations | Handled | [1300](../../crates/crysirror-krkr/src/host.rs#L1300) |
-| `mode` | `_` | TjsError::runtime | Unsupported: native text offset/unknown compression mode is unsupported | [1301](../../crates/crysirror-krkr/src/host.rs#L1301) |
+| `mode` | `""` | Local state/value operations | Handled | [1299](../../crates/crysirror-krkr/src/host.rs#L1299) |
+| `mode` | `"c"\|"c1"` | Local state/value operations | Handled | [1300](../../crates/crysirror-krkr/src/host.rs#L1300) |
+| `mode` | `"c2"\|"z"` | Local state/value operations | Handled | [1301](../../crates/crysirror-krkr/src/host.rs#L1301) |
+| `mode` | `mode if mode.len()==2&&mode.starts_with('z')&&mode.as_bytes()[1].is_ascii_digit()` | Local state/value operations | Handled | [1302](../../crates/crysirror-krkr/src/host.rs#L1302) |
+| `mode` | `_` | TjsError::runtime | Unsupported: native text offset/unknown compression mode is unsupported | [1303](../../crates/crysirror-krkr/src/host.rs#L1303) |
 
 ### host.rs / KrkrHost::bind_reserved_layer
 
@@ -1830,7 +1836,7 @@ fn bind_reserved_layer(&mut self, handle: ObjectHandle, window: usize, parent: O
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `id==handle.0` | TjsError::runtime | Unsupported: native parent cycle | [597](../../crates/crysirror-krkr/src/host.rs#L597) |
+| `condition` | `id==handle.0` | TjsError::runtime | Unsupported: native parent cycle | [599](../../crates/crysirror-krkr/src/host.rs#L599) |
 
 ### host.rs / KrkrHost::canvas_op
 
@@ -1840,13 +1846,13 @@ fn canvas_op(&mut self, mut op: Value) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `op["op"].as_str() == Some("copy")` | usize::try_from, self.slot_owners.get, self.motion.has_frame, self.layers.get | Handled | [449](../../crates/crysirror-krkr/src/host.rs#L449) |
-| `condition` | `matches!( op["op"].as_str(), Some("clear" \| "set" \| "draw" \| "copy" \| "transform_copy" \| "copy_subtree" \| "create") )` | usize::try_from, self.slot_owners.get, self.layers.get_mut, u8::try_from | Handled | [459](../../crates/crysirror-krkr/src/host.rs#L459) |
-| `condition` | `let Some(id) = op .get("destination") .or_else(\|\| op.get("id")) .and_then(Value::as_u64)` | usize::try_from, self.slot_owners.get, self.layers.get_mut, u8::try_from | Handled | [463](../../crates/crysirror-krkr/src/host.rs#L463) |
-| `condition; under op["op"].as_str()=Some("clear")` | `let Ok(color)=serde_json::from_value::<[u8;4]>(op["color"].clone())` | Local state/value operations | Handled | [478](../../crates/crysirror-krkr/src/host.rs#L478) |
-| `op["op"].as_str()` | `Some("clear")` | u8::try_from | Handled | [477](../../crates/crysirror-krkr/src/host.rs#L477) |
-| `op["op"].as_str()` | `Some("draw") if l.full_alpha == Some(255)` | Local state/value operations | Handled | [484](../../crates/crysirror-krkr/src/host.rs#L484) |
-| `op["op"].as_str()` | `_` | Local state/value operations | Handled | [485](../../crates/crysirror-krkr/src/host.rs#L485) |
+| `condition` | `op["op"].as_str() == Some("copy")` | usize::try_from, self.slot_owners.get, self.motion.has_frame, self.layers.get | Handled | [451](../../crates/crysirror-krkr/src/host.rs#L451) |
+| `condition` | `matches!( op["op"].as_str(), Some("clear" \| "set" \| "draw" \| "copy" \| "transform_copy" \| "copy_subtree" \| "create") )` | usize::try_from, self.slot_owners.get, self.layers.get_mut, u8::try_from | Handled | [461](../../crates/crysirror-krkr/src/host.rs#L461) |
+| `condition` | `let Some(id) = op .get("destination") .or_else(\|\| op.get("id")) .and_then(Value::as_u64)` | usize::try_from, self.slot_owners.get, self.layers.get_mut, u8::try_from | Handled | [465](../../crates/crysirror-krkr/src/host.rs#L465) |
+| `condition; under op["op"].as_str()=Some("clear")` | `let Ok(color)=serde_json::from_value::<[u8;4]>(op["color"].clone())` | Local state/value operations | Handled | [480](../../crates/crysirror-krkr/src/host.rs#L480) |
+| `op["op"].as_str()` | `Some("clear")` | u8::try_from | Handled | [479](../../crates/crysirror-krkr/src/host.rs#L479) |
+| `op["op"].as_str()` | `Some("draw") if l.full_alpha == Some(255)` | Local state/value operations | Handled | [486](../../crates/crysirror-krkr/src/host.rs#L486) |
+| `op["op"].as_str()` | `_` | Local state/value operations | Handled | [487](../../crates/crysirror-krkr/src/host.rs#L487) |
 
 ### host.rs / KrkrHost::sync
 
@@ -1856,7 +1862,7 @@ fn sync(&mut self) -> TjsResult<()>
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `l.kind == 0` | Local state/value operations | Handled | [984](../../crates/crysirror-krkr/src/host.rs#L984) |
+| `condition` | `l.kind == 0` | Local state/value operations | Handled | [986](../../crates/crysirror-krkr/src/host.rs#L986) |
 
 ### host.rs / KrkrHost::write_binary
 
@@ -1866,7 +1872,7 @@ fn write_binary(&mut self, name: &str, mode: &str, bytes: &[u8]) -> TjsResult<()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `mode != "b"` | TjsError::runtime | Unsupported: native binary stream mode is unsupported | [1242](../../crates/crysirror-krkr/src/host.rs#L1242) |
+| `condition` | `mode != "b"` | TjsError::runtime | Unsupported: native binary stream mode is unsupported | [1244](../../crates/crysirror-krkr/src/host.rs#L1244) |
 
 ### http_plugin.rs / members
 
@@ -1973,12 +1979,12 @@ fn install(rt: &mut Rt) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `"ignoreCR"` | Local state/value operations | Handled | [505](../../crates/crysirror-krkr/src/kag.rs#L505) |
-| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `"processSpecialTags"` | Local state/value operations | Handled | [506](../../crates/crysirror-krkr/src/kag.rs#L506) |
-| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `_` | h.wrap, KagError::host | Handled | [507](../../crates/crysirror-krkr/src/kag.rs#L507) |
-| `name` | `"ignoreCR" \| "processSpecialTags" \| "debugLevel"` | h.wrap, KagError::host | Handled | [503](../../crates/crysirror-krkr/src/kag.rs#L503) |
-| `name` | `"curStorage"` | Local state/value operations | Handled | [517](../../crates/crysirror-krkr/src/kag.rs#L517) |
-| `name` | `_` | Local state/value operations | Unsupported: read-only KAG parser property | [525](../../crates/crysirror-krkr/src/kag.rs#L525) |
+| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `"ignoreCR"` | Local state/value operations | Handled | [523](../../crates/crysirror-krkr/src/kag.rs#L523) |
+| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `"processSpecialTags"` | Local state/value operations | Handled | [524](../../crates/crysirror-krkr/src/kag.rs#L524) |
+| `name; under name="ignoreCR" \| "processSpecialTags" \| "debugLevel"` | `_` | h.wrap, KagError::host | Handled | [525](../../crates/crysirror-krkr/src/kag.rs#L525) |
+| `name` | `"ignoreCR" \| "processSpecialTags" \| "debugLevel"` | h.wrap, KagError::host | Handled | [521](../../crates/crysirror-krkr/src/kag.rs#L521) |
+| `name` | `"curStorage"` | Local state/value operations | Handled | [535](../../crates/crysirror-krkr/src/kag.rs#L535) |
+| `name` | `_` | Local state/value operations | Unsupported: read-only KAG parser property | [543](../../crates/crysirror-krkr/src/kag.rs#L543) |
 
 ### kag_ext.rs / install
 
@@ -1988,25 +1994,25 @@ fn install(rt: &mut Rt) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `name` | `"multiLineTagEnabled"` | Variant::Integer | Handled | [395](../../crates/crysirror-krkr/src/kag_ext.rs#L395) |
-| `name` | `"numericMacroArgumentsEnabled"` | Variant::Integer | Handled | [396](../../crates/crysirror-krkr/src/kag_ext.rs#L396) |
-| `name` | `"localVariablesDepth"` | Variant::Integer | Handled | [399](../../crates/crysirror-krkr/src/kag_ext.rs#L399) |
-| `name` | `"whileStackDepth"` | Variant::Integer | Handled | [400](../../crates/crysirror-krkr/src/kag_ext.rs#L400) |
-| `name` | `"ifLevel"` | Variant::Integer | Handled | [401](../../crates/crysirror-krkr/src/kag_ext.rs#L401) |
-| `name` | `"currentLocalVariables" \| "lf"` | Variant::self_bound | Handled | [402](../../crates/crysirror-krkr/src/kag_ext.rs#L402) |
-| `name` | `"prelf"` | Variant::self_bound | Handled | [406](../../crates/crysirror-krkr/src/kag_ext.rs#L406) |
-| `name` | `"localVariables"` | Variant::Object | Handled | [409](../../crates/crysirror-krkr/src/kag_ext.rs#L409) |
-| `name` | `"pmacros" \| "paramMacros"` | Variant::Object | Handled | [410](../../crates/crysirror-krkr/src/kag_ext.rs#L410) |
-| `name` | `"enableNP"` | Variant::Integer | Handled | [411](../../crates/crysirror-krkr/src/kag_ext.rs#L411) |
-| `name` | `"fuzzyReturn"` | Variant::Integer | Handled | [412](../../crates/crysirror-krkr/src/kag_ext.rs#L412) |
-| `name` | `"returnErrorStorage"` | Variant::String, String::new | Handled | [413](../../crates/crysirror-krkr/src/kag_ext.rs#L413) |
-| `name` | `_` | Local state/value operations | Unsupported: unknown ExtKAGParser property | [414](../../crates/crysirror-krkr/src/kag_ext.rs#L414) |
-| `condition; under name="multiLineTagEnabled" \| "numericMacroArgumentsEnabled"` | `name == "multiLineTagEnabled"` | Local state/value operations | Handled | [419](../../crates/crysirror-krkr/src/kag_ext.rs#L419) |
-| `name` | `"multiLineTagEnabled" \| "numericMacroArgumentsEnabled"` | Local state/value operations | Handled | [418](../../crates/crysirror-krkr/src/kag_ext.rs#L418) |
-| `name` | `"fuzzyReturn"` | Local state/value operations | Handled | [427](../../crates/crysirror-krkr/src/kag_ext.rs#L427) |
-| `name` | `"enableNP"` | Local state/value operations | Handled | [432](../../crates/crysirror-krkr/src/kag_ext.rs#L432) |
-| `name` | `"returnErrorStorage"` | Local state/value operations | Handled | [439](../../crates/crysirror-krkr/src/kag_ext.rs#L439) |
-| `name` | `_` | Local state/value operations | Unsupported: ExtKAGParser {name} is read-only | [449](../../crates/crysirror-krkr/src/kag_ext.rs#L449) |
+| `name` | `"multiLineTagEnabled"` | Variant::Integer | Handled | [438](../../crates/crysirror-krkr/src/kag_ext.rs#L438) |
+| `name` | `"numericMacroArgumentsEnabled"` | Variant::Integer | Handled | [439](../../crates/crysirror-krkr/src/kag_ext.rs#L439) |
+| `name` | `"localVariablesDepth"` | Variant::Integer | Handled | [442](../../crates/crysirror-krkr/src/kag_ext.rs#L442) |
+| `name` | `"whileStackDepth"` | Variant::Integer | Handled | [443](../../crates/crysirror-krkr/src/kag_ext.rs#L443) |
+| `name` | `"ifLevel"` | Variant::Integer | Handled | [444](../../crates/crysirror-krkr/src/kag_ext.rs#L444) |
+| `name` | `"currentLocalVariables" \| "lf"` | Variant::self_bound | Handled | [445](../../crates/crysirror-krkr/src/kag_ext.rs#L445) |
+| `name` | `"prelf"` | Variant::self_bound | Handled | [449](../../crates/crysirror-krkr/src/kag_ext.rs#L449) |
+| `name` | `"localVariables"` | Variant::Object | Handled | [452](../../crates/crysirror-krkr/src/kag_ext.rs#L452) |
+| `name` | `"pmacros" \| "paramMacros"` | Variant::Object | Handled | [453](../../crates/crysirror-krkr/src/kag_ext.rs#L453) |
+| `name` | `"enableNP"` | Variant::Integer | Handled | [454](../../crates/crysirror-krkr/src/kag_ext.rs#L454) |
+| `name` | `"fuzzyReturn"` | Variant::Integer | Handled | [455](../../crates/crysirror-krkr/src/kag_ext.rs#L455) |
+| `name` | `"returnErrorStorage"` | Variant::String, String::new | Handled | [456](../../crates/crysirror-krkr/src/kag_ext.rs#L456) |
+| `name` | `_` | Local state/value operations | Unsupported: unknown ExtKAGParser property | [457](../../crates/crysirror-krkr/src/kag_ext.rs#L457) |
+| `condition; under name="multiLineTagEnabled" \| "numericMacroArgumentsEnabled"` | `name == "multiLineTagEnabled"` | Local state/value operations | Handled | [462](../../crates/crysirror-krkr/src/kag_ext.rs#L462) |
+| `name` | `"multiLineTagEnabled" \| "numericMacroArgumentsEnabled"` | Local state/value operations | Handled | [461](../../crates/crysirror-krkr/src/kag_ext.rs#L461) |
+| `name` | `"fuzzyReturn"` | Local state/value operations | Handled | [470](../../crates/crysirror-krkr/src/kag_ext.rs#L470) |
+| `name` | `"enableNP"` | Local state/value operations | Handled | [475](../../crates/crysirror-krkr/src/kag_ext.rs#L475) |
+| `name` | `"returnErrorStorage"` | Local state/value operations | Handled | [482](../../crates/crysirror-krkr/src/kag_ext.rs#L482) |
+| `name` | `_` | Local state/value operations | Unsupported: ExtKAGParser {name} is read-only | [492](../../crates/crysirror-krkr/src/kag_ext.rs#L492) |
 
 ### kag_ext.rs / prepare_tag_values
 
@@ -2021,17 +2027,17 @@ fn prepare_tag_values(
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `name != "tagname" && name != "cond" && resolved .attributes .iter() .any(\|a\| a.name() == Some(name.as_str()))` | Local state/value operations | Handled | [192](../../crates/crysirror-krkr/src/kag_ext.rs#L192) |
+| `condition` | `name != "tagname" && name != "cond" && resolved .attributes .iter() .any(\|a\| a.name() == Some(name.as_str()))` | Local state/value operations | Handled | [220](../../crates/crysirror-krkr/src/kag_ext.rs#L220) |
 
 ### kag_ext_save.rs / decode
 
 ```rust
-fn decode(rt: &Rt, h: ObjectHandle) -> Result<(NativeExtControl, Vec<Vec<Attribute>>)>
+fn decode(rt: &Rt, h: ObjectHandle, exb: bool) -> Result<(NativeExtControl, Vec<Vec<Attribute>>)>
 ```
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `number(rt, sentinel, key, 4 * 1024 * 1024)? != value` | Local state/value operations | Unsupported: native Ext call/while sentinel mismatch | [200](../../crates/crysirror-krkr/src/kag_ext_save.rs#L200) |
+| `condition` | `number(rt, sentinel, key, 4 * 1024 * 1024)? != value` | Local state/value operations | Unsupported: native Ext call/while sentinel mismatch | [221](../../crates/crysirror-krkr/src/kag_ext_save.rs#L221) |
 
 ### kaicho_plugin.rs / effect
 
@@ -2596,7 +2602,7 @@ fn install(rt: &mut Rt, plugins: crysirror_tjs2::runtime::ObjectHandle) -> ()
 
 | Selector / caller branch | Pattern / condition | Implementation calls | State / restriction | Source |
 | --- | --- | --- | --- | --- |
-| `condition` | `matches!(name.as_str(), "motionplayer.dll" \| "motionplayer_nod3d.dll" \| "emoteplayer.dll")` | crate::motion_plugin::install | Handled | [162](../../crates/crysirror-krkr/src/plugins.rs#L162) |
+| `condition` | `matches!(name.as_str(), "motionplayer.dll" \| "motionplayer_nod3d.dll" \| "emoteplayer.dll")` | crate::motion_plugin::install | Handled | [163](../../crates/crysirror-krkr/src/plugins.rs#L163) |
 
 ### pointer.rs / apply
 

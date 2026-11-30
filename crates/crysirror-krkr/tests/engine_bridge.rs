@@ -90,6 +90,44 @@ fn layer_modulate_keeps_pixels_outside_the_drawing_clip() {
 }
 
 #[test]
+fn exb_multiline_and_native_parameter_macro_save_round_trip() {
+    let (_dir, mut rt) = fixture(r#"
+        Plugins.link("KAGParserExb.dll");
+        var p = new KAGParser();
+        p.ignoreCR = true;
+        p.multiLineTagEnabled = true;
+        p.macros.missing = void;
+        p.loadScenario("exb.ks");
+        var row = p.getNextTag();
+        if (row.tagname != "item" || row.value != "painted" || row.tail != "line")
+            throw "multiline parameter expansion";
+        var save = p.store();
+        if (save.paramMacros.quick[0] != "value" || save.paramMacros.quick[1] != "painted")
+            throw "original Exb macro pair array";
+        if (save.LocalVariables !== void || save.whileStack !== void)
+            throw "ExtKAGParser fields leaked into Exb save";
+        if (save.callStack.count != 1 || save.callStack[0].LocalVariablesCount !== void)
+            throw "Exb call frame layout";
+        var restored = new KAGParser();
+        restored.ignoreCR = true;
+        restored.multiLineTagEnabled = true;
+        restored.restore(save);
+        row = restored.getNextTag();
+        if (row.tagname != "item" || row.value != "painted")
+            throw "Exb restore did not rewind to scene label";
+        row = restored.getNextTag();
+        if (row.tagname != "done" || restored.callStackDepth != 0)
+            throw "Exb call frame did not resume";
+        Debug.message("exb save passed");
+    "#, &[
+        ("exb.ks", "*scene\n@pmacro name=quick value=painted\n@call storage=exb-callee.ks target=*inside\n@done\n"),
+        ("exb-callee.ks", "*inside\n@item quick \\\n tail=line\n@return\n"),
+    ]);
+    rt.tick(16, InputFrame::default()).unwrap();
+    assert!(rt.inspect()["sessions"][0]["native"]["log_tail"].to_string().contains("exb save passed"));
+}
+
+#[test]
 fn reparenting_precedes_same_tick_subtree_invalidation() {
     let (_dir, mut rt) = fixture(r#"
         var w = new Window(), root = new Layer(w, null);

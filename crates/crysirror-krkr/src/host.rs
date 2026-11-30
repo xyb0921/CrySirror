@@ -164,6 +164,7 @@ pub struct KrkrHost {
     pub(crate) steam_startup: crate::offline_plugins::SteamStartup,
     /// KAGParserEx linked: new parsers use the extended format.
     pub kag_ex: bool,
+    pub(crate) kag_exb: bool,
     /// Decoder capability names validated against this client's shared host.
     pub(crate) audio_codecs: BTreeSet<String>,
     pub(crate) ext_kag: bool,
@@ -312,6 +313,7 @@ impl KrkrHost {
             locale: None,
             steam_startup: Default::default(),
             kag_ex: false,
+            kag_exb: false,
             audio_codecs: BTreeSet::new(),
             ext_kag: false,
             text_render: Default::default(),
