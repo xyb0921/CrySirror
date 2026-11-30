@@ -654,7 +654,23 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
                     Ok(canvas) => {
                         let archives: Vec<_> = with_ext(names, "xp3")
                             .filter(|n| !dir.join(n).is_dir()).cloned().collect();
+                        let prmi = matches!(protection, Protection::AdlerXor { .. })
+                            && archive.has_prmi_filter(dir);
                         let mut plan = plan(&archives, name, &exe, protection, canvas)?;
+                        if prmi {
+                            let mut shells = vec!["prmi.tpm"];
+                            // The reviewed Prumai scripts only register krflash.
+                            // SATD-krkr-prumai-krflash tracks its absent Flash APIs.
+                            if exe.eq_ignore_ascii_case("プラマイウォーズ.exe") {
+                                if prumai_krflash_revision(dir) {
+                                    shells.push("krflash.dll");
+                                }
+                                if prumai_chinese_patch(dir, names) {
+                                    plan.project["clients"][0]["config"]["locale"] = json!("zh-CN");
+                                }
+                            }
+                            plan.project["clients"][0]["config"]["plugin_shells"] = json!(shells);
+                        }
                         if let Some(language) = language {
                             plan.project["clients"][0]["config"]["arguments"]["-langid"] = json!(language);
                             plan.project["clients"][0]["config"]["locale"] = json!("zh-CN");
@@ -970,6 +986,76 @@ mod krkr_probe {
     pub struct Opened {
         pub(super) archive: Box<dyn Archive>,
         pub(super) context: DecodeContext,
+    }
+
+    // This revision's V2Link/V2Unlink only set/clear the XP3 extraction
+    // callback. The archive reader has already assumed that responsibility.
+    // A matching filter inside a different plug-in does not prove that its
+    // remaining entry-point behavior can be represented as registration only.
+    const PRMI_FILTER_SHA256: [u8; 32] = [
+        0x35, 0x9a, 0xbb, 0xe2, 0x4e, 0xfb, 0x60, 0xa7,
+        0x40, 0xf4, 0xcc, 0x4b, 0xd2, 0x44, 0x7a, 0x4a,
+        0xc9, 0x7a, 0xc5, 0xa3, 0x48, 0xb9, 0x5a, 0xe0,
+        0x2f, 0xac, 0x84, 0x40, 0xaa, 0x01, 0xee, 0x58,
+    ];
+
+    pub(super) fn prumai_krflash_revision(dir: &SourcePath) -> bool {
+        const MODULE_SHA256: [u8; 32] = [
+            0x3e, 0x43, 0x02, 0x05, 0xce, 0x45, 0x28, 0x79,
+            0x1e, 0x35, 0x16, 0xf8, 0x93, 0x6c, 0x7f, 0x31,
+            0xdb, 0x16, 0x25, 0xea, 0x4a, 0xec, 0x9e, 0xa1,
+            0x9c, 0x0d, 0xad, 0xa1, 0xbc, 0xc9, 0xe4, 0x57,
+        ];
+        read_bounded(dir, "plugin/krflash.dll", 512 * 1024).is_ok_and(|bytes| {
+            crysirror_resource::checksum::sha256(&bytes) == MODULE_SHA256
+        })
+    }
+
+    pub(super) fn prumai_chinese_patch(dir: &SourcePath, names: &[String]) -> bool {
+        const PATCH_SHA256: [u8; 32] = [
+            0x06, 0x93, 0x14, 0xfd, 0xf6, 0xcf, 0x4f, 0x8a,
+            0x39, 0x4e, 0x8c, 0x20, 0x67, 0x4f, 0x42, 0x13,
+            0xf2, 0x4d, 0xfe, 0x6b, 0xe2, 0x48, 0xa2, 0x3e,
+            0x16, 0x16, 0x2c, 0xce, 0xa8, 0x3d, 0xd3, 0xd2,
+        ];
+        ["patch2.xp3", "patch.xp3"].iter().find_map(|name| find(names, name))
+            .is_some_and(|name| read_bounded(dir, name, 8 * 1024 * 1024).is_ok_and(|bytes| {
+                crysirror_resource::checksum::sha256(&bytes) == PATCH_SHA256
+            }))
+    }
+
+    fn reported_prmi_modules(metadata: &Value) -> impl Iterator<Item = &str> {
+        let filter = &metadata["adler_xor"];
+        filter["modules"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str)
+            .filter(|module| filter["period"] == 31 && (
+                module.eq_ignore_ascii_case("prmi.tpm")
+                    || module.eq_ignore_ascii_case("plugin/prmi.tpm")))
+    }
+
+    impl Opened {
+        pub(super) fn has_prmi_filter(&self, dir: &SourcePath) -> bool {
+            let Some(metadata) = self.archive.entries().iter().find_map(|entry| {
+                let metadata = self.archive.entry_metadata(entry.id);
+                metadata["adler_xor"]["modules"].is_array().then_some(metadata)
+            }) else {
+                return false;
+            };
+            reported_prmi_modules(&metadata)
+                .any(|module| read_bounded(dir, module, 64 * 1024).is_ok_and(|bytes| {
+                    crysirror_resource::checksum::sha256(&bytes) == PRMI_FILTER_SHA256
+                }))
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn prmi_requires_the_matching_reported_archive_companion() {
+        let report = json!({"adler_xor": {"period": 31, "modules": ["Plugin/PRMI.tpm", "plugin/unrelated.tpm"]}});
+        assert_eq!(reported_prmi_modules(&report).collect::<Vec<_>>(), ["Plugin/PRMI.tpm"]);
+        let wrong_family = json!({"adler_xor": {"period": 17, "modules": ["prmi.tpm"]}});
+        assert!(reported_prmi_modules(&wrong_family).next().is_none());
+        assert!(reported_prmi_modules(&json!({})).next().is_none());
     }
 
     pub fn open(dir: &SourcePath, exe: &str, protection: &Protection) -> Result<Opened> {

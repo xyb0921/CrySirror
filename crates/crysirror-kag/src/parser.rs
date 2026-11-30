@@ -875,6 +875,7 @@ pub struct KagParser {
     interrupted: bool,
     ext: Option<ExtState>,
     fuzzy_return: bool,
+    exb: bool,
 }
 
 impl Default for KagParser {
@@ -904,6 +905,7 @@ impl KagParser {
             interrupted: false,
             ext: None,
             fuzzy_return: false,
+            exb: false,
         }
     }
 
@@ -1341,7 +1343,7 @@ impl KagParser {
             }
             RawItem::Label(label) => {
                 let storage = self.current_storage_name()?.to_owned();
-                if self.ext.is_some()
+                if !self.exb && self.ext.is_some()
                     && (!self.condition_stack.is_empty()
                         || self.local_variables_depth() != self.local_scope_base())
                 {
@@ -2188,7 +2190,9 @@ impl KagParser {
             },
         });
         if let Some(ext) = &mut self.ext {
-            ext.local_depth += 1;
+            if !self.exb {
+                ext.local_depth += 1;
+            }
             ext.while_stack.clear();
         }
         Ok(())

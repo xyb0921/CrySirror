@@ -132,6 +132,8 @@ before startup scripts, in filename order.
 | --- | --- | --- |
 | `KAGParser.dll` | KAG scenario parsing, labels, macros and scenario execution. | Game-specific tags still need a matching handler. |
 | `KAGParserEx.dll` | Extended KAG parser and tag-list access. | Supports the tag-list interface used by the scenario parser. |
+| `KAGParserExb.dll` | Exb multiline tags, parameter macros, ordered tag names and native parser checkpoints. | Attribute-name macros and remaining Exb parser parity are tracked in [the KAG ledger](../crates/crysirror-kag/SATD.md#satd-kag-exb-parser). |
+| `prmi.tpm` | The reviewed XP3-only module is registered after the shared archive reader verifies its rotating Adler-XOR profile. | The native Windows module supplies no TJS methods. The launcher checks the reviewed module revision. |
 | `ExtKAGParser.dll` | Extended scenarios with `while`, local dictionaries, multiline commands and parameter macros. Native save restore can relocate a saved return line within ten lines when `fuzzyReturn` is enabled. | Native restore of active while loops, `enableNP` and alternate return-error storage are unavailable. |
 | `ScriptsEx.dll` | Script reflection and structure helpers. | — |
 | `json.dll` | JSON parsing, serialization, loading and saving; Japanese game-script extensions. | Plain values, arrays and dictionaries; callable/cyclic objects are not serializable. |
@@ -228,6 +230,12 @@ game directory. The launch plan resolves `kari.exe` with the wrapper's
 Simplified Chinese argument. Installations shipping the matching local
 Steam API provider can use the scoped startup facade for AppID 4204940.
 Other launchers use their reported startup capabilities.
+
+The inspected Prumai Wars install uses the shared rotating Adler-XOR XP3
+reader. The launcher registers its verified archive-only `prmi.tpm` and
+recognizes the reviewed Simplified Chinese patch for host font selection.
+The release links its bundled `krflash.dll` during startup. See
+[the registration boundary](../crates/crysirror-krkr/SATD.md#satd-krkr-prumai-krflash).
 
 Fonts, save locations, window behaviour and SMB/NFS game paths are described in
 the [desktop guide](DESKTOP_API.md). See [all supported engines](NATIVE_ADAPTERS.md)

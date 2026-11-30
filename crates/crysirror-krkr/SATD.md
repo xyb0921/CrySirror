@@ -1,5 +1,19 @@
 # KiriKiri adapter technical debt
 
+## SATD-krkr-prumai-krflash
+
+Prumai Wars links the bundled krflash module in its startup script. The
+launcher admits registration only for this detected release. The reviewed
+scripts only link the module. Its Flash objects, callbacks and playback are
+unavailable in the KiriKiri adapter.
+
+Close by mapping the native Flash interface to an engine-owned runtime and
+verifying playback and callbacks through a game that uses them.
+
+History
+
+- 2026-11-30. Recorded registration-only startup for the inspected release.
+
 ## SATD-krkr-steam-startup
 
 The Steam facade in src/offline_plugins.rs can model the local API provider
