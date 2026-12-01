@@ -132,6 +132,9 @@ For a storage load, the runtime reserves both buffers during conversion from
 the I/O vector to shared storage and returns the temporary charge immediately.
 The remaining reservation follows the source through rendering and shaping.
 Bitmap faces also retain their separate decoded coverage reservation.
+On 64-bit Windows, Linux and macOS, worker-loaded TTC/OTC collections have a
+64 MiB encoded input limit. Other worker font inputs retain a 32 MiB limit.
+The 256 MiB dynamic font budget includes the full collection and I/O overlap.
 
 ### wgpu subtree rendering
 

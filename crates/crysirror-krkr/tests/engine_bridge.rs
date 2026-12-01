@@ -1415,6 +1415,24 @@ fn native_crossfade_uses_engine_clock_and_exchanges_once() {
 }
 
 #[test]
+fn built_in_scroll_defaults_to_left_and_accepts_stationary_source() {
+    let (_dir, mut runtime) = fixture(r#"
+        var w = new Window(), root = new Layer(w, null);
+        var a = new Layer(w, root), b = new Layer(w, root);
+        var c = new Layer(w, root), d = new Layer(w, root);
+        a.visible = true; c.visible = true;
+        a.beginTransition('scroll', true, b, %[time: 100]);
+        c.beginTransition('scroll', true, d, %[time: 100, from: sttBottom, stay: ststStaySrc]);
+    "#, &[]);
+    runtime.tick(0, InputFrame::default()).unwrap();
+    for (id, edge, stationary) in [(4, "left", None), (8, "bottom", Some("incoming"))] {
+        let transition = runtime.host.engine.layers.crossfade(ClientId(1), id).unwrap();
+        assert_eq!(serde_json::to_value(&transition.effect).unwrap(),
+                   serde_json::json!({"kind":"scroll","from":edge,"stationary":stationary}));
+    }
+}
+
+#[test]
 fn extnagano_zoomfade_uses_the_native_percentage_options() {
     let (_dir, mut runtime) = fixture(r#"
         var w = new Window(), root = new Layer(w, null);

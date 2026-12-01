@@ -310,7 +310,7 @@ impl Renderer {
                 }
                 Some((SubtreeTransitionEffect::Dim { .. }, _)) => 24,
                 Some((SubtreeTransitionEffect::Glitch { .. }, _)) => 0,
-                Some((SubtreeTransitionEffect::ZoomFade { .. }, _)) => 0,
+                Some((SubtreeTransitionEffect::ZoomFade { .. } | SubtreeTransitionEffect::Scroll { .. }, _)) => 0,
                 None => 0,
             })
             .sum();
@@ -571,6 +571,31 @@ impl Renderer {
                             effect_parameter = Some(glitch.tint.map_or(-1., |[r, g, b]| {
                                 (u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)) as f32
                             }));
+                        }
+                        SubtreeTransitionEffect::Scroll { from, stationary } => {
+                            use crysirror_scene::layer::{ScrollEdge, ScrollInput};
+                            // SATD-wgpu-scroll-console-shaders
+                            ensure!(
+                                !cfg!(any(target_os = "vita", target_os = "horizon")),
+                                "scroll requires an updated native composite shader"
+                            );
+                            let (edge, extent) = match from {
+                                ScrollEdge::Left => (0, rect[2]),
+                                ScrollEdge::Top => (1, rect[3]),
+                                ScrollEdge::Right => (2, rect[2]),
+                                ScrollEdge::Bottom => (3, rect[3]),
+                            };
+                            let fixed = match stationary {
+                                None => 0,
+                                Some(ScrollInput::Outgoing) => 1,
+                                Some(ScrollInput::Incoming) => 2,
+                            };
+                            let [elapsed, duration] = frame.timing;
+                            let length = extent.max(1.).round() as u32;
+                            phase = (u128::from(length) * u128::from(elapsed.min(duration))
+                                / u128::from(duration.max(1))) as f32;
+                            effect_parameter = Some((edge + 4 * fixed) as f32);
+                            mode = 6.;
                         }
                         SubtreeTransitionEffect::ZoomFade { .. } => {
                             // SATD-wgpu-zoom-fade-console-shaders

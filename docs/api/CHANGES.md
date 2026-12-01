@@ -1,5 +1,15 @@
 # API change log
 
+## `db7d59868a9ec42f` (2026-11-30) — Directional scroll transitions
+
+- `SubtreeTransitionEffect` accepts `scroll` with an entering edge and an
+  optional stationary input. Rust consumers matching the enum exhaustively
+  need to handle this variant. Existing serialized effects still load.
+- The optional KiriKiri `loose_override_directory` selects a scoped directory
+  for launcher-provided assets. Existing configurations need no changes.
+
+The previous fingerprint was `beed15053fe926c0`.
+
 ## `beed15053fe926c0` (2026-11-28) — Centered zoom fades
 
 - `SubtreeTransitionEffect.zoom_fade` adds outgoing and incoming scales in

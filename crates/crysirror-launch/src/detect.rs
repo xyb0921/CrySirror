@@ -675,6 +675,11 @@ fn krkr(dir: &SourcePath, names: &[String], name: &str, explicit_exe: Option<&st
                             plan.project["clients"][0]["config"]["arguments"]["-langid"] = json!(language);
                             plan.project["clients"][0]["config"]["locale"] = json!("zh-CN");
                         }
+                        if exe.eq_ignore_ascii_case("WagamamaHighSpecOC_ct.exe")
+                            && wagamama_localized_project(dir) {
+                            plan.project["clients"][0]["config"]["loose_override_directory"] = json!("Project");
+                            log::info!("KiriKiri selected the launcher's Project resource directory");
+                        }
                         if let Some(app_id) = offline_steam_app_id {
                             plan.project["clients"][0]["config"]["offline_steam_app_id"] = json!(app_id);
                             log::info!("KiriKiri using the launcher's local Steam API profile");
@@ -998,6 +1003,17 @@ mod krkr_probe {
         0xc9, 0x7a, 0xc5, 0xa3, 0x48, 0xb9, 0x5a, 0xe0,
         0x2f, 0xac, 0x84, 0x40, 0xaa, 0x01, 0xee, 0x58,
     ];
+
+    // This companion opens its translation assets in Project by basename.
+    pub(super) fn wagamama_localized_project(dir: &SourcePath) -> bool {
+        const MODULE_SHA256: [u8; 32] = [
+            0x25,0x83,0x70,0x74,0x3b,0x72,0x32,0x09,0x0e,0x5f,0x8e,0x7e,0x00,0x1b,0x45,0xe3,
+            0xa3,0xc2,0x06,0xc4,0xb2,0xf6,0x59,0x05,0xc3,0x5a,0x11,0xf0,0xee,0x44,0x95,0x8e,
+        ];
+        dir.join("Project/first.ks").is_file()
+            && read_bounded(dir, "WagamamaHighSpecOC.dll", 128 * 1024).is_ok_and(|bytes|
+                crysirror_resource::checksum::sha256(&bytes) == MODULE_SHA256)
+    }
 
     pub(super) fn prumai_krflash_revision(dir: &SourcePath) -> bool {
         const MODULE_SHA256: [u8; 32] = [

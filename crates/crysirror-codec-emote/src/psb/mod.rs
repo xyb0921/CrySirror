@@ -1239,6 +1239,10 @@ fn read_uint_array(r: &mut Reader<'_>) -> Result<Vec<u64>, PsbError> {
     let len = r.read_partial_u64(len_ty - PSB_TYPE_INTEGER_ARRAY_N)?;
 
     let item_ty = r.read_u8()?;
+    // An empty PSB resource table may specify zero bytes per element.
+    if len == 0 && item_ty == PSB_TYPE_INTEGER_ARRAY_N {
+        return Ok(Vec::new());
+    }
     if !(PSB_TYPE_INTEGER_ARRAY_N + 1..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&item_ty) {
         return Err(PsbError::InvalidArrayType(item_ty));
     }
@@ -1352,6 +1356,16 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_resource_tables_can_use_zero_byte_elements() {
+        let data = [0x0d, 0, 0x0c, 0x0d, 1, 0x0d, 7];
+        let mut reader = Reader::new_at(&data, 0).unwrap();
+        assert!(read_uint_array(&mut reader).unwrap().is_empty());
+        assert_eq!(read_uint_array(&mut reader).unwrap(), [7]);
+        let mut invalid = Reader::new_at(&[0x0d, 1, 0x0c], 0).unwrap();
+        assert!(matches!(read_uint_array(&mut invalid), Err(PsbError::InvalidArrayType(0x0c))));
+    }
 
     #[test]
     fn decryptor_matches_reference_sequence_shape() {
