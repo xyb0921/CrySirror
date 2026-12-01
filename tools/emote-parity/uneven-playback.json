@@ -1,0 +1,10 @@
+{
+  "scale": 0.51,
+  "coord": [0, 221],
+  "update_times_ms": [0, 16, 33, 33, 49, 149, 399, 415, 915, 931, 947],
+  "read_variables": ["hair_UD_front", "hair_LR_front", "bust_UD"],
+  "steps": [
+    {"action": 0, "overlays": [0, 10, 8], "frames": 4, "samples": [0, 1, 2, 3, 4], "images": [2, 3, 4]},
+    {"action": 7, "stop_previous": true, "frames": 6, "samples": [0, 1, 2, 3, 4, 5, 6], "images": [1, 2, 3, 4, 5, 6]}
+  ]
+}

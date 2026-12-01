@@ -23,6 +23,7 @@ struct Plan {
     coord: [f32; 2],
     physics_scale: Option<f32>,
     tick_ms: Option<std::num::NonZeroU16>,
+    update_times_ms: Option<Vec<u64>>,
     steps: Vec<Step>,
 }
 
@@ -82,6 +83,17 @@ fn main() -> Result<()> {
     );
     let bytes = fs::read(&args[0])?;
     let plan: Plan = serde_json::from_slice(&fs::read(&args[1])?)?;
+    let recorded = plan.update_times_ms.as_deref();
+    if let Some(times) = recorded {
+        let updates: u64 = plan.steps.iter().map(|step| u64::from(step.frames)).sum();
+        ensure!(
+            plan.tick_ms.is_none() && times.first() == Some(&0)
+                && times.len() as u64 == updates + 1
+                && times.windows(2).all(|pair| pair[1].checked_sub(pair[0])
+                    .is_some_and(|dt| dt <= i32::MAX as u64)),
+            "update_times_ms must start at zero and supply one monotone timestamp per update, without tick_ms"
+        );
+    }
     ensure!(
         plan.scale.is_finite() && plan.scale > 0. && plan.coord.iter().all(|v| v.is_finite()),
         "invalid placement"
@@ -135,6 +147,9 @@ fn main() -> Result<()> {
     let mut overlays = Vec::<String>::new();
     let mut elapsed = 0u64;
     let time_ms = |tick: u64| {
+        if let Some(times) = recorded {
+            return times[tick as usize];
+        }
         plan.tick_ms.map_or_else(|| tick * 1000 / 60, |ms| tick * u64::from(ms.get()))
     };
     puppet.stop_sdk_timeline("")?;

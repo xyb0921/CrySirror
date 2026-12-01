@@ -47,6 +47,25 @@ def image_metrics(native, cs, box):
     }
 
 
+def trace_clock(plan):
+    """Elapsed milliseconds at an absolute update index, including tick zero."""
+    tick_ms = plan.get("tick_ms")
+    times = plan.get("update_times_ms")
+    if times is not None:
+        count = 1 + sum(step["frames"] for step in plan["steps"])
+        if (tick_ms is not None or not isinstance(times, list) or len(times) != count
+                or not times or times[0] != 0 or any(type(t) is not int for t in times)
+                or any(not 0 <= b - a <= 2**31 - 1 for a, b in zip(times, times[1:]))):
+            raise ValueError("update_times_ms must start at zero and supply one monotone "
+                             "integer timestamp per update, without tick_ms")
+        return times.__getitem__
+    if tick_ms is None:
+        return lambda tick: tick * 1000 // 60
+    if type(tick_ms) is not int or not 1 <= tick_ms <= 65535:
+        raise ValueError("tick_ms must be a positive 16-bit integer")
+    return lambda tick: tick * tick_ms
+
+
 def compare(plan, native, cs, box):
     reference, actual = trace(native), trace(cs)
     x, y, right, bottom = box
@@ -55,9 +74,7 @@ def compare(plan, native, cs, box):
     results = []
     expected = set()
     ticks = 0
-    tick_ms = plan.get("tick_ms")
-    if tick_ms is not None and (type(tick_ms) is not int or not 1 <= tick_ms <= 65535):
-        raise ValueError("tick_ms must be a positive 16-bit integer")
+    time_ms = trace_clock(plan)
     for stage, step in enumerate(plan["steps"]):
         frames = step["frames"]
         samples, images = set(step["samples"]), set(step.get("images", []))
@@ -67,7 +84,7 @@ def compare(plan, native, cs, box):
             key = stage, f
             expected.add(key)
             a, b = reference[key], actual[key]
-            ms = (ticks + f) * tick_ms if tick_ms is not None else (ticks + f) * 1000 // 60
+            ms = time_ms(ticks + f)
             if ms != a["elapsed_ms"] or ms != b["elapsed_ms"]:
                 raise ValueError(f"clock mismatch at {key}")
             if not a["values"].keys() <= b["values"].keys():

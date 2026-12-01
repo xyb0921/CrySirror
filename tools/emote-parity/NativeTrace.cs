@@ -119,6 +119,18 @@ internal static class NativeTrace
         if (tickMs.HasValue && (tickMs.Value < 1 || tickMs.Value > UInt16.MaxValue))
             throw new InvalidDataException("tick_ms must be a positive 16-bit integer");
         Func<long, long> timeMs = tick => tickMs.HasValue ? tick * tickMs.Value : tick * 1000 / 60;
+        var schedule = plan["update_times_ms"] as JArray;
+        if (plan["update_times_ms"] != null && plan["update_times_ms"].Type != JTokenType.Null)
+        {
+            long updates = plan["steps"].Sum(step => (long)step["frames"]);
+            if (tickMs.HasValue || schedule == null || schedule.Count != updates + 1
+                || schedule.Count == 0 || schedule.Any(t => t.Type != JTokenType.Integer))
+                throw new InvalidDataException("update_times_ms needs one initial zero and one integer per update, without tick_ms");
+            var times = schedule.Values<long>().ToArray();
+            if (times[0] != 0 || times.Skip(1).Where((t, i) => t < times[i] || t - times[i] > Int32.MaxValue).Any())
+                throw new InvalidDataException("update_times_ms must start at zero and have nonnegative 32-bit intervals");
+            timeMs = tick => times[checked((int)tick)];
+        }
         if (Directory.Exists(args[2])) throw new IOException("Use a new trace directory.");
         var output = Directory.CreateDirectory(args[2]).FullName;
         using (var host = (Form)Reference("CreateHiddenHost"))

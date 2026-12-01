@@ -55,6 +55,17 @@ region for color metrics. Each CS PNG has a JSON mesh, draw order, UV and mask
 snapshot. Comparing two existing trace directories omits the executable and
 model hash attestations that are available with `--model`.
 
+For measured or uneven intervals, supply `update_times_ms` in place of
+`tick_ms`. Start at zero and include one nondecreasing integer timestamp for
+each update across all stages. Adjacent equal timestamps issue an explicit
+zero-duration update. A stage with zero frames can change controls without
+advancing the schedule. Both probes log the cumulative time and the
+comparison checks every requested sample against it. The synthetic
+`uneven-playback.json` includes zero-, 100-, 250- and 500-ms updates during
+an action change. Record how a measured schedule was obtained. Present
+timestamps can be replayed as a cadence experiment. Establishing the
+original animation clock requires evidence of the actual update calls.
+
 `update_zero: true` issues one explicit zero-duration update after the stage's
 commands and before sample zero. Omitting it leaves the last published image
 on screen until the next scheduled update. `sdk-presentation.json` includes

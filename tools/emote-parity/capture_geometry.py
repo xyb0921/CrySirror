@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from compare import compare, digest, trace
+from compare import compare, digest, trace, trace_clock
 from d3d9_geometry import compare_geometry
 
 
@@ -20,12 +20,16 @@ def main():
         getattr(args, key).resolve() for key in ("apitrace", "native", "cs", "model", "plan", "output")
     )
     plan = json.loads(source.read_bytes())
+    trace_clock(plan)
     if not 0 <= args.stage < len(plan["steps"]) or not 0 <= args.frame <= plan["steps"][args.stage]["frames"]:
         cli.error("sample outside the plan")
     plan["steps"] = plan["steps"][:args.stage + 1]
     for step in plan["steps"]:
         step.update(samples=[], images=[])
     plan["steps"][-1].update(frames=args.frame, samples=[args.frame], images=[args.frame])
+    if plan.get("update_times_ms") is not None:
+        updates = sum(step["frames"] for step in plan["steps"])
+        plan["update_times_ms"] = plan["update_times_ms"][:updates + 1]
     dest.mkdir()
     sample_plan = dest / "sample.json"
     sample_plan.write_text(json.dumps(plan, indent=2), encoding="utf-8")
