@@ -527,10 +527,19 @@ fn only_registered_immutable_images_can_publish_and_pending_is_not_cached_blank(
 #[test]
 #[ignore = "requires a real wgpu adapter and a system font; execute explicitly"]
 fn frozen_canvas_text_rasterizes_from_the_shared_font() {
-    let Ok(font) = std::fs::read("/System/Library/Fonts/Supplemental/Arial.ttf") else {
-        eprintln!("no system font; skipped");
-        return;
+    use std::path::PathBuf;
+
+    let path = match std::env::var_os("CRYSIRROR_TEST_FONT") {
+        Some(path) => PathBuf::from(path),
+        None if cfg!(windows) => PathBuf::from(
+            std::env::var_os("WINDIR").expect("set CRYSIRROR_TEST_FONT to a readable TTF font"),
+        ).join("Fonts/arial.ttf"),
+        None if cfg!(target_os = "macos") => "/System/Library/Fonts/Supplemental/Arial.ttf".into(),
+        None => panic!("set CRYSIRROR_TEST_FONT to a readable TTF font"),
     };
+    let font = std::fs::read(&path).unwrap_or_else(|error| {
+        panic!("could not read {} ({error}). Set CRYSIRROR_TEST_FONT to a readable TTF font", path.display())
+    });
     let (_root, mut rt, mut r) = fixture();
     rt.assets.text.add_font("ui", font).unwrap();
     submit(
@@ -631,8 +640,27 @@ fn mesh_coverage_preserves_fractional_edges_and_clears_between_mask_sets() {
     };
     for (continuous, expected) in [(true, [64u8,191,160,64]), (false, [0,255,255,0])] {
         frame.coverage_masks = continuous;
-        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(frame.clone())).unwrap();
+        let published = if continuous {
+            frame.clone()
+        } else {
+            // Previous producers serialized neither field. Check both defaults through
+            // the actual mask, texture resolve and final scene compositor.
+            let mut old = frame.clone();
+            for part in &mut old.parts {
+                for color in &mut part.colors {
+                    color[0] = 0.25;
+                }
+            }
+            let wire = serde_json::to_value(old).unwrap();
+            assert!(wire.get("coverage_masks").is_none() && wire.get("stored_rgb").is_none());
+            serde_json::from_value(wire).unwrap()
+        };
+        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(published)).unwrap();
         let image = capture(&mut rt, &mut renderer);
+        if !continuous {
+            // Linear 0.25 is approximately sRGB byte 137; the inverse stencil covers this pixel.
+            assert!(image.get_pixel(6, 8)[0].abs_diff(137) <= 1);
+        }
         for (x, alpha) in [2,6,10,14].into_iter().zip(expected) {
             let measured = image.get_pixel(x, 8)[3];
             assert!(measured.abs_diff(alpha) <= 1, "coverage={continuous} at {x}: {measured}, expected {alpha}");
@@ -694,6 +722,40 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
             assert!(channels.iter().zip(pixel).all(|(a, b)| a.abs_diff(b) <= 2),
                     "{profile} x={x}: {pixel:?} expected {channels:?}");
         }
+    }
+
+    // The CPU snapshot supports unmasked meshes. Feed both implementations the
+    // same texture and frame, including vertex modulation and a Darken overlap.
+    use crysirror_puppet::cpu_snapshot::{MeshSnapshot, SnapshotTexture};
+    let texture = [104, 180, 216, 255];
+    let asset = "__crysirror/darken-modulation.png";
+    rt.assets.register_generated(ClientId(1), asset, png(texture)).unwrap();
+    for stored_rgb in [false, true] {
+        let probe = PuppetFrame {
+            size: [16., 16.],
+            stored_rgb,
+            textures: vec![asset.into()],
+            parts: vec![
+                quad("base", 1., 14., [1.5, 0.5, 0.75, 1.], PartBlend::Normal),
+                quad("shade", 5., 10., [0.25, 0.75, 1.25, 0.5], PartBlend::Darken),
+            ],
+            ..Default::default()
+        };
+        let cpu = MeshSnapshot::new(probe.clone(), vec![SnapshotTexture {
+            size: [4, 4],
+            rgba: texture.repeat(16).into(),
+        }]).unwrap().render([16, 16], &|| Ok(())).unwrap();
+        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(probe)).unwrap();
+        let gpu = capture(&mut rt, &mut renderer);
+        assert_eq!(cpu.rgba.len(), gpu.as_raw().len());
+        let mut max_delta = [0u8; 4];
+        for (expected, actual) in cpu.rgba.chunks_exact(4).zip(gpu.pixels()) {
+            for channel in 0..4 {
+                max_delta[channel] = max_delta[channel].max(expected[channel].abs_diff(actual[channel]));
+            }
+        }
+        eprintln!("CPU/GPU puppet stored_rgb={stored_rgb} max channel delta {max_delta:?}");
+        assert!(max_delta[..3].iter().all(|delta| *delta <= 2) && max_delta[3] == 0);
     }
 }
 
@@ -772,4 +834,26 @@ fn published_image_capture_keeps_admitted_resource_after_live_release_without_pn
     };
     assert_eq!(image.size(),[4,4]);assert!(image.rgba().chunks_exact(4).all(|p|p==[255,0,0,255]));
     assert_eq!(rt.host.now_ms(),0);
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn same_size_snapshots_remain_independent_after_removal_and_recreation() {
+    let (_root, mut rt, mut renderer) = fixture();
+    let mut commands = Vec::new();
+    for (id, x, color) in [(1, 0, [255, 0, 0, 255]), (2, 8, [0, 0, 255, 255])] {
+        commands.push(json!({"op":"put","layer":{
+            "id":id,"rect":[x,0,8,8],"paint":{"kind":"snapshot","size":[8,8],
+            "layers":[{"id":1,"rect":[0,0,8,8],"paint":{"kind":"solid","color":color}}]}
+        }}));
+    }
+    submit(&mut rt, json!({"layers":commands.clone()}));
+    let frame = capture(&mut rt, &mut renderer);
+    assert_eq!(frame.get_pixel(4, 4).0, [255, 0, 0, 255]);
+    assert_eq!(frame.get_pixel(12, 4).0, [0, 0, 255, 255]);
+
+    submit(&mut rt, json!({"layers":[{"op":"remove","id":1},{"op":"remove","id":2}]}));
+    assert!(capture(&mut rt, &mut renderer).pixels().all(|p| p.0 == [0; 4]));
+    submit(&mut rt, json!({"layers":commands}));
+    assert_eq!(capture(&mut rt, &mut renderer), frame);
 }
