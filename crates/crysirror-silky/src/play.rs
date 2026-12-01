@@ -845,8 +845,17 @@ impl Play {
                     return Ok(());
                 }
                 if back {
-                    self.goto(Screen::Bonus, now)
-                } else if input.buttons_pressed & (buttons::WHEEL_UP | buttons::WHEEL_DOWN) != 0 {
+                    self.goto(Screen::Bonus, now);
+                    return Ok(());
+                }
+                let held = input.buttons_down & buttons::MOUSE_LEFT != 0;
+                if self.viewer.pressed_action.is_some() {
+                    if held && !click {
+                        return Ok(());
+                    }
+                    self.dirty |= self.viewer.release_action();
+                }
+                if input.buttons_pressed & (buttons::WHEEL_UP | buttons::WHEEL_DOWN) != 0 {
                     self.viewer.scroll = if input.buttons_pressed & buttons::WHEEL_UP != 0 {
                         self.viewer.scroll.saturating_sub(1)
                     } else {
@@ -855,8 +864,7 @@ impl Play {
                     self.dirty = true;
                 } else if let Some(a) = title.viewer_controls.iter().find(|a| a.hit(x, y))
                     && (click
-                        || input.buttons_down & buttons::MOUSE_LEFT != 0
-                            && matches!(a.id, 0x400 | 0x600))
+                        || held && matches!(a.id, 0x400 | 0x600))
                 {
                     let [l, t, w, h] = a.rect;
                     let position = if a.id == 0x400 {
@@ -868,6 +876,10 @@ impl Play {
                     };
                     if self.viewer.operate(a.id, position) {
                         self.goto(Screen::Bonus, now)
+                    }
+                    // Input providers may deliver a complete tap in one frame.
+                    if click && !held {
+                        self.viewer.release_action();
                     }
                     self.dirty = true;
                 }

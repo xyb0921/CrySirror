@@ -9,6 +9,7 @@ pub struct Viewer {
     pub face: u8,
     pub blush: bool,
     pub action: Option<usize>,
+    pub(super) pressed_action: Option<usize>,
     pub scroll: usize,
     pub zoom: f32,
     pub hidden: bool,
@@ -25,6 +26,7 @@ impl Default for Viewer {
             face: 0,
             blush: false,
             action: None,
+            pressed_action: None,
             scroll: 0,
             zoom: 0.28,
             hidden: false,
@@ -106,8 +108,10 @@ impl Viewer {
                 self.action = None
             }
             3 if i < 18 => {
-                self.action = Some(self.scroll + i);
-                self.revision = self.revision.wrapping_add(1)
+                // The list highlights this row immediately. The same row starts
+                // playing on mouse-up, even when the pointer has left the list.
+                self.pressed_action = Some(self.scroll + i);
+                return false;
             }
             4 => self.zoom = f32::from(position.min(256)) / 256.,
             5 => return true,
@@ -120,10 +124,42 @@ impl Viewer {
         self.refresh();
         false
     }
+
+    pub(super) fn release_action(&mut self) -> bool {
+        let Some(action) = self.pressed_action.take() else { return false };
+        self.action = Some(action);
+        self.revision = self.revision.wrapping_add(1);
+        self.refresh();
+        true
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pressing_an_action_row_does_not_start_the_timeline() {
+        let mut viewer = Viewer::default();
+        viewer.operate(0x307, 0);
+        assert_eq!(viewer.scene.pose, None);
+        assert_eq!(viewer.revision, 0);
+        assert_eq!(viewer.pressed_action, Some(7));
+        assert!(viewer.release_action());
+        assert_eq!(viewer.scene.pose, Some(7));
+        assert_eq!(viewer.revision, 1);
+        assert!(!viewer.release_action());
+
+        // Pressing a different row keeps the old motion running. Releasing
+        // needs no hit test, and selecting the same row again restarts it.
+        viewer.operate(0x301, 0);
+        assert_eq!(viewer.scene.pose, Some(7));
+        assert_eq!(viewer.pressed_action, Some(1));
+        viewer.release_action();
+        viewer.operate(0x301, 0);
+        viewer.release_action();
+        assert_eq!(viewer.scene.pose, Some(1));
+        assert_eq!(viewer.revision, 3);
+    }
+
     #[test]
     fn zoom_uses_native_integer_scale_and_separate_side_offset() {
         let mut v = Viewer::default();
@@ -148,6 +184,7 @@ mod tests {
         assert_eq!(v.scene.face, Some(1));
         v.operate(0x600, 100);
         v.operate(0x311, 0);
+        v.release_action();
         assert_eq!(v.scene.pose, Some(183));
     }
 }

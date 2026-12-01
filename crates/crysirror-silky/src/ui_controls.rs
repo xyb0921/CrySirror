@@ -273,14 +273,12 @@ impl View {
                     );
                 }
                 3 => {
-                    if v.action == Some(v.scroll + i as usize) {
-                        self.panel(id, a.rect, [212, 63, 112, 215]);
-                    }
+                    let selected = v.pressed_action.or(v.action) == Some(v.scroll + i as usize);
                     self.text(
                         id + 1,
                         [x + 1, y, w, h],
                         19,
-                        WHITE,
+                        if selected { [255, 255, 0, 255] } else { WHITE },
                         &format!("アクション{:03}", v.scroll + i as usize + 1),
                     );
                 }
