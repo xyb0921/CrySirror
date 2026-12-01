@@ -18,6 +18,22 @@ Library 13 selects the music track. Native syscall groups 15, 16 and 18 control 
 
 Library 35 selects the character view and authored scale. The shared Eluna puppet service decodes the E-mote model and plays its indexed main pose and difference expression. The adapter samples the authored mouth curve at 60 Hz against the voice playback cursor. The two observed views are prepared on a bounded worker and cached per session. Backgrounds, portraits and messages are presented as separate shared layers.
 
+The two expression banks have separate face, arm and blush tracks. In the
+opening MES, library 35 supplies both model names. Graphic subcommand 1
+selects the bank and its face and blush, while 14 sets the arm posture in
+each bank. For example, the corridor hand-on-hip posture is arm variant 2,
+index 12 in the first model's difference table. Subcommand 15 starts a
+main timeline and clears any pending idle. Subcommand 13 queues its raw
+idle index. After each SDK update, the adapter queries whether the main
+timeline is still playing before starting that idle. These controls and
+the scaled model pivot are reconstructed when a reading slot is restored.
+
+In the Anne Viewer, pressing an action selects its label. Releasing the
+button starts the originally pressed action, even after dragging outside
+the list. Selecting the same action again restarts it. Both story and
+Viewer feed the Windows SDK's single-precision millisecond conversion
+from the host presentation clock.
+
 Click, Enter or Space completes text and then advances. Ctrl respects the read-only skip preference. The story toolbar supports manual and quick saves, voice repeat, jump to unread, message history with voice playback, auto, both skip modes, settings and folding. The investigation notebook becomes available later in the original game and is disabled during this opening. Read markers and the ten latest quick cursors use separate versioned files in the scoped save root. Reading a later manual slot leaves earlier unread text eligible for a jump stop. The title and story gear open settings. The original manual's chapters 03 to 05 describe these controls.
 
 During a dialogue wait, the portrait advances on the player clock. The reviewed scenes carry an indexed pose and an optional following idle timeline. The mask and icon geometry for the eyes are resolved by the shared E-mote bridge and codec. [Windows portrait and toolbar validation](../../docs/validation/silky-kimaten-portrait-toolbar-2026-11-30.md)

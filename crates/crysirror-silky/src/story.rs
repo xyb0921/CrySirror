@@ -389,6 +389,7 @@ mod tests {
                 portrait_command(&mut code, &[1, 0, 14]);
             } else if i == 2 {
                 portrait_command(&mut code, &[0, 0, 0, 1]);
+                portrait_command(&mut code, &[2, 0, 15]);
             }
         }
         offset(&mut labels, &code);
@@ -416,6 +417,9 @@ mod tests {
         assert_eq!(pages[3].scene.portrait.as_deref(), Some("silky/data/PRIMARY.PSB"));
         assert_eq!(pages[3].scene.face, Some(0));
         assert_eq!(pages[3].scene.overlays, [Some(11), Some(8)]);
+        assert_eq!(pages[2].scene.pose, pages[3].scene.pose);
+        assert_ne!(pages[2].scene.pose_pc, pages[3].scene.pose_pc);
+        assert_eq!(pages[3].scene.pose_pc, pages[4].scene.pose_pc);
     }
     #[test]
     fn compact_kana_does_not_expand_a_double_byte_trail() {
