@@ -27504,7 +27504,7 @@
         },
         {
           "default": null,
-          "doc": "Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. The flags may explicitly normalize an opaque source or an XRGB output target.",
+          "doc": "Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. AlphaOver255 uses normalized tint and accumulates source-over alpha. The flags may explicitly normalize an opaque source or an XRGB output target.",
           "name": "stored_byte",
           "rust_type": "mode: crysirror_image::rgb_lut::ConstantByteBlend, force_source_opaque: bool, force_output_opaque: bool"
         }
@@ -28228,6 +28228,18 @@
         },
         {
           "default": null,
+          "doc": "Filter textures and composite parts in stored RGB channels, as on legacy UNORM targets.",
+          "name": "stored_rgb",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Apply the continuous alpha coverage of clipping meshes. Otherwise use the 0.5 stencil cutoff.",
+          "name": "coverage_masks",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
           "doc": "Texture images, relative to the rig file.",
           "name": "textures",
           "rust_type": "Vec<String>"
@@ -28518,6 +28530,12 @@
           "default": null,
           "doc": "",
           "name": "screen",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Darken covered RGB channels toward their minimum, preserving destination alpha.",
+          "name": "darken",
           "rust_type": ""
         }
       ],
@@ -30548,7 +30566,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "beed15053fe926c0",
+  "fingerprint": "e7752af42e5787e2",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

@@ -43,6 +43,12 @@ pub struct PuppetRig {
     pub version: u32,
     /// Canvas size [w, h] in puppet pixels; frames are expressed in it.
     pub size: [f32; 2],
+    /// Filter textures and composite parts in stored RGB channels, as on legacy UNORM targets.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stored_rgb: bool,
+    /// Apply the continuous alpha coverage of clipping meshes. Otherwise use the 0.5 stencil cutoff.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub coverage_masks: bool,
     /// Texture images, relative to the rig file.
     pub textures: Vec<String>,
     #[serde(default)]
@@ -114,6 +120,8 @@ pub enum PartBlend {
     Subtract,
     Multiply,
     Screen,
+    /// Darken covered RGB channels toward their minimum, preserving destination alpha.
+    Darken,
 }
 
 /// A textured triangle mesh.
@@ -393,6 +401,12 @@ pub struct FramePart {
 /// The output of one evaluation: parts in draw order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PuppetFrame {
+    /// Filter textures and composite parts in stored RGB channels. Defaults to linear light.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stored_rgb: bool,
+    /// Apply the continuous alpha coverage of clipping meshes. Otherwise use the 0.5 stencil cutoff.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub coverage_masks: bool,
     pub size: [f32; 2],
     pub parts: Vec<FramePart>,
     /// Texture paths indexed by `FramePart::texture` (rig-relative from the
@@ -402,6 +416,24 @@ pub struct PuppetFrame {
 }
 
 impl PuppetFrame {
+    /// Map every vertex, including stencil writers, into the destination canvas.
+    /// Positions outside the old canvas remain drawable until the new target clips them.
+    pub fn into_canvas(mut self, size: [f32; 2], affine: [f32; 6]) -> Result<Self> {
+        ensure!(size.iter().all(|v| v.is_finite() && *v > 0. && *v <= 16384.), "invalid puppet canvas size");
+        ensure!(affine.iter().all(|v| v.is_finite()), "invalid puppet canvas transform");
+        for part in &mut self.parts {
+            for point in &mut part.positions {
+                let [x, y] = *point;
+                *point = [
+                    affine[0] * x + affine[2] * y + affine[4],
+                    affine[1] * x + affine[3] * y + affine[5],
+                ];
+            }
+        }
+        self.size = size;
+        Ok(self)
+    }
+
     /// Validate a worker-produced frame before owner publication or rendering.
     pub fn validate(&self) -> Result<()> {
         ensure!(self.size.iter().all(|v| v.is_finite() && *v > 0. && *v <= 16384.), "invalid puppet frame size");

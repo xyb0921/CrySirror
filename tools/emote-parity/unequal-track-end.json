@@ -1,0 +1,19 @@
+{
+  "coord": [0, 221],
+  "scale": 0.51,
+  "steps": [
+    {
+      "action": 53,
+      "overlays": [0, 11, 9],
+      "frames": 30,
+      "samples": [30],
+      "images": [30]
+    },
+    {
+      "overlays": [1, 11, 9],
+      "frames": 51,
+      "samples": [25, 26, 30, 49, 50, 51],
+      "images": [25, 26, 30, 50, 51]
+    }
+  ]
+}

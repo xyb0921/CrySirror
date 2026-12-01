@@ -13,6 +13,28 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn stored_alpha_over_composites_colour_and_coverage_on_the_scene_target() {
+    let (_root, mut rt, mut renderer) = fixture();
+    submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+        "id":1, "rect":[2,2,4,4], "paint":{"kind":"solid","color":[114,30,54,94]},
+        "blend":{"stored_byte":{"mode":"alpha_over255"}}
+    }}]}));
+    renderer.set_engine_frame(rt.host.engine.frame([16,16]).unwrap()).unwrap();
+    for (clear, expected) in [
+        ([0,0,0,0], [42,11,20,94]),
+        ([0,0,0,255], [42,11,20,255]),
+        ([255;4], [203,172,181,255]),
+        ([48,96,160,255], [72,72,121,255]),
+        ([90,51,16,128], [99,43,30,175]),
+    ] {
+        let img = renderer.capture(&rt.host.scene, &mut rt.assets, [16,16], clear).unwrap();
+        assert_eq!(img.get_pixel(3,3).0, expected, "background {clear:?}");
+        assert_eq!(img.get_pixel(1,1).0, clear);
+    }
+}
+
 fn fixture() -> (tempfile::TempDir, Runtime, Renderer) {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("assets")).unwrap();
@@ -618,6 +640,103 @@ fn repeated_portrait_pages_render_each_placement_beyond_the_old_expansion_limit(
 
 #[test]
 #[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn mesh_coverage_preserves_fractional_edges_and_clears_between_mask_sets() {
+    use crysirror_puppet::{FramePart, PartBlend, PuppetFrame};
+
+    let (_dir, mut rt, mut renderer) = fixture();
+    let asset = "__crysirror/coverage-white.png";
+    rt.assets.register_generated(ClientId(1), asset, png([255; 4])).unwrap();
+    submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+        "id":1,"rect":[0,0,16,16],"paint":{"kind":"solid","color":[0,0,0,0]}
+    }}]}));
+    let quad = |id: &str, range: [f32; 2], alpha, masks, invert_mask, visible| FramePart {
+        id: id.into(), texture: 0,
+        positions: vec![[range[0],0.], [range[1],0.], [range[1],16.], [range[0],16.]],
+        uvs: vec![[0.,0.], [1.,0.], [1.,1.], [0.,1.]],
+        indices: vec![0,1,2,0,2,3], colors: vec![[1.,1.,1.,alpha]; 4],
+        blend: PartBlend::Normal, masks, invert_mask, visible,
+    };
+    let mut frame = PuppetFrame {
+        stored_rgb: false, coverage_masks: true, size: [16.; 2], textures: vec![asset.into()],
+        parts: vec![
+            quad("quarter", [0.,16.], 0.25, vec![], false, false),
+            quad("half", [0.,16.], 0.5, vec![], false, false),
+            quad("inside", [0.,4.], 1., vec![0], false, true),
+            quad("outside", [4.,8.], 1., vec![0], true, true),
+            quad("union", [8.,12.], 1., vec![0,1], false, true),
+            quad("fresh", [12.,16.], 1., vec![0], false, true),
+        ],
+    };
+    for (continuous, expected) in [(true, [64u8,191,160,64]), (false, [0,255,255,0])] {
+        frame.coverage_masks = continuous;
+        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(frame.clone())).unwrap();
+        let image = capture(&mut rt, &mut renderer);
+        for (x, alpha) in [2,6,10,14].into_iter().zip(expected) {
+            let measured = image.get_pixel(x, 8)[3];
+            assert!(measured.abs_diff(alpha) <= 1, "coverage={continuous} at {x}: {measured}, expected {alpha}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
+    use crysirror_puppet::{FramePart, PartBlend, PuppetFrame};
+    let (_root, mut rt, mut renderer) = fixture();
+    let asset = "__crysirror/darken-white.png";
+    rt.assets.register_generated(ClientId(1), asset, png([255; 4])).unwrap();
+    submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+        "id":1,"rect":[0,0,16,16],"paint":{"kind":"solid","color":[0,0,0,0]}
+    }}]}));
+    let quad = |id: &str, left, right, color, blend| FramePart {
+        id: id.into(), texture: 0,
+        positions: vec![[left, 2.], [right, 2.], [right, 12.], [left, 12.]],
+        uvs: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+        indices: vec![0, 1, 2, 0, 2, 3], colors: vec![color; 4],
+        blend, masks: vec![], invert_mask: false, visible: true,
+    };
+    let mut mask = quad("mask", 5., 10., [1.; 4], PartBlend::Normal);
+    mask.visible = false;
+    let mut shade = quad("shade", 3., 14., [0.25, 1., 0.5, 0.5], PartBlend::Darken);
+    shade.masks.push(2);
+    let frame = PuppetFrame {
+        stored_rgb: false,
+        coverage_masks: false,
+        size: [16., 16.], textures: vec![asset.into()],
+        parts: vec![
+            quad("initial", -4., 3., [1.; 4], PartBlend::Darken),
+            quad("base", 2., 15., [0.5, 0.25, 0.75, 1.], PartBlend::Normal),
+            mask, shade,
+            quad("second shade", 8., 12., [0., 0.125, 1., 1.], PartBlend::Darken),
+        ],
+    };
+    for (profile, coverage, expected) in [
+        ("default", false, [[188u8, 137, 225], [165, 137, 207], [0, 99, 207], [0, 99, 225]]),
+        ("stored RGB", false, [[128, 64, 191], [96, 64, 159], [0, 32, 159], [0, 32, 191]]),
+        ("stored RGB", true, [[128, 64, 191], [112, 64, 175], [0, 32, 175], [0, 32, 191]]),
+    ] {
+        let mut test_frame = frame.clone();
+        test_frame.stored_rgb = profile == "stored RGB";
+        test_frame.coverage_masks = coverage;
+        if coverage {
+            for color in &mut test_frame.parts[2].colors {
+                color[3] = 0.5;
+            }
+        }
+        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(test_frame)).unwrap();
+        let image = capture(&mut rt, &mut renderer);
+        assert_eq!(image.get_pixel(1, 5).0[3], 0);
+        for (x, channels) in [4, 6, 9, 11].into_iter().zip(expected) {
+            let pixel = image.get_pixel(x, 5).0;
+            assert_eq!(pixel[3], 255);
+            assert!(channels.iter().zip(pixel).all(|(a, b)| a.abs_diff(b) <= 2),
+                    "{profile} x={x}: {pixel:?} expected {channels:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
 fn completed_dynamic_mesh_freezes_geometry_and_uses_shared_renderer_after_source_removal() {
     let (_root, mut rt, mut r)=fixture();
     let asset="__crysirror/frozen-mesh-white.png";
@@ -627,6 +746,8 @@ fn completed_dynamic_mesh_freezes_geometry_and_uses_shared_renderer_after_source
         {"op":"put","layer":{"id":2,"parent":1,"rect":[0,0,16,16],"paint":{"kind":"solid","color":[0,0,0,0]},"order":[0,1]}}
     ]}));
     let frame=crysirror_puppet::PuppetFrame {
+        stored_rgb: false,
+        coverage_masks: false,
         size:[16.,16.],textures:vec![asset.into()],parts:vec![crysirror_puppet::FramePart{
             id:"quad".into(),texture:0,positions:vec![[2.,2.],[10.,2.],[10.,10.],[2.,10.]],
             uvs:vec![[0.,0.],[1.,0.],[1.,1.],[0.,1.]],indices:vec![0,1,2,0,2,3],

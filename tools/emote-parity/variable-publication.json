@@ -1,0 +1,13 @@
+{
+  "scale": 0.51,
+  "coord": [0, 221],
+  "read_variables": ["face_eye_open", "head_LR", "face_eye_LR"],
+  "steps": [
+    {"set": {}, "frames": 3, "samples": [0,1,2,3], "images": [0,1]},
+    {"set": {"face_eye_open": 10}, "frames": 3, "samples": [0,1,2,3], "images": [0,1]},
+    {"set": {"face_eye_open": 0}, "frames": 3, "samples": [0,1,2,3], "images": [0,1]},
+    {"set": {"head_LR": 20, "face_eye_LR": 15}, "frames": 3, "samples": [0,1,2,3], "images": [0,1]},
+    {"set": {"head_LR": -20, "face_eye_LR": -15}, "frames": 3, "samples": [0,1,2,3], "images": [0,1]},
+    {"set": {"face_eye_open": 6}, "frames": 3, "samples": [0,1,2,3], "images": [0,1]}
+  ]
+}

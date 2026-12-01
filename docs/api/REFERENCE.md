@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `beed15053fe926c0`
+API fingerprint: `e7752af42e5787e2`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -7643,7 +7643,7 @@ Used by: `LayerSpec.blend`.
 | `inverse_destination` | — | (INVDESTCOLOR, ZERO): S·(1 - D) on every channel. |
 | `modulate_add` | — | (DESTCOLOR, ONE): S·D + D on every channel. |
 | `destination_in` | — | Keep the destination only under the source alpha: D·Sa, including alpha. Source RGB is ignored; use inside an isolated Canvas for masks. |
-| `stored_byte` | `mode: crysirror_image::rgb_lut::ConstantByteBlend, force_source_opaque: bool, force_output_opaque: bool` | Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. The flags may explicitly normalize an opaque source or an XRGB output target. |
+| `stored_byte` | `mode: crysirror_image::rgb_lut::ConstantByteBlend, force_source_opaque: bool, force_output_opaque: bool` | Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. AlphaOver255 uses normalized tint and accumulates source-over alpha. The flags may explicitly normalize an opaque source or an XRGB output target. |
 
 ### ToneCurve
 
@@ -7854,6 +7854,8 @@ A complete puppet: everything the evaluator needs except texture pixels.
 | `format` | `String` | — | Always `"crysirror-puppet"`. |
 | `version` | `u32` | — | Format version (1). |
 | `size` | `[f32; 2]` | — | Canvas size [w, h] in puppet pixels; frames are expressed in it. |
+| `stored_rgb` | `bool` | — | Filter textures and composite parts in stored RGB channels, as on legacy UNORM targets. |
+| `coverage_masks` | `bool` | — | Apply the continuous alpha coverage of clipping meshes. Otherwise use the 0.5 stencil cutoff. |
 | `textures` | `Vec<String>` | — | Texture images, relative to the rig file. |
 | `parameters` | `Vec<Parameter>` | — | — |
 | `deformers` | `Vec<Deformer>` | — | — |
@@ -7942,6 +7944,7 @@ Used by: `Part.blend`.
 | `subtract` | — | Destination minus source (reverse subtract). |
 | `multiply` | — | — |
 | `screen` | — | — |
+| `darken` | — | Darken covered RGB channels toward their minimum, preserving destination alpha. |
 
 ### Motion
 

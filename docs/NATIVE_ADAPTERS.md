@@ -38,6 +38,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [CatSystem2](#catsystem2) | INT/FWP resources, HG3 graphics, KCS/FES/CST scenarios, dialogue, image effects, E-mote and menus. |
 | [QLIE](#qlie) | FilePack archives, .s scenarios, ABMP animation, DPNG graphics, text/ruby, buttons, transitions, audio, movies and saves. |
 | [Majiro](#majiro) | MJO scenarios, ARC resources, RCT/RC8 graphics, text, choices, sprite animation, music, voice, backlog and saves. |
+| [Silky](../crates/crysirror-silky/README.md) | Kimagure Temptation patched executable, title and 142 messages through the first room-action menu, two voiced E-mote character views, music, sound effects, system and sound settings, the Anne portrait viewer and held skip. Apartment SaveData and later CrySirror reading checkpoints have distinct formats. |
 | [AliceSoft System 4](#alicesoft-system-4) | System40.ini, AIN v5 scenarios, ALD/ALK resources and QNT graphics. |
 | [System-NNN](#system-nnn) | SPT scenarios, Black Cyc archives, DWQ graphics, VAW audio, text, choices and picture effects. |
 | [SugarPot](#sugarpot) | The Tsukumo no Tsuki format: AOS2/SCR resources, ABM/BMP graphics, sprites, text, choices, audio, movies and the H-scene gallery. |

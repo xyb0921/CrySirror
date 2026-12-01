@@ -1,0 +1,10 @@
+{
+  "scale": 0.51,
+  "coord": [0, 221],
+  "read_variables": ["face_eye_open"],
+  "steps": [
+    {"frames": 2, "samples": [2], "images": [2]},
+    {"set": {"face_eye_open": 10}, "frames": 8, "samples": [0, 1, 4, 8], "images": [1, 4, 8]},
+    {"set": {"face_eye_open": 0}, "frames": 12, "samples": [0, 1, 4, 8, 12], "images": [1, 4, 12]}
+  ]
+}

@@ -1,5 +1,29 @@
 # API change log
 
+### Stored-byte scene composition (2026-12-01)
+
+`ConstantByteBlend::AlphaOver255` adds the serialized `alpha_over255`
+choice to stored-byte layer blends. It interpolates stored RGB using source
+alpha and accumulates destination coverage with source-over. Existing
+serialized blends retain their previous meaning. Exhaustive Rust matches
+on `ConstantByteBlend` must handle the new variant. The regenerated
+reflection fingerprint remains `e7752af42e5787e2`; it describes the
+enclosing scene API and does not enumerate this nested Rust enum.
+
+## `e7752af42e5787e2` (2026-12-01) — Puppet mask coverage
+
+- `PuppetRig.coverage_masks` and `PuppetFrame.coverage_masks` select fractional alpha clipping for textured meshes. Existing serialized data uses the original binary stencil cutoff. Rust struct literals that use that behavior set `coverage_masks: false`.
+- Baking and evaluating a rig preserve its mask profile. The desktop GPU renderer supports inside and inverted coverage with ordinary blends and destination-reading Darken. The CPU snapshot compositor continues to report masked inputs as unsupported.
+
+The previous fingerprint was `9690ed4b60d1264c`.
+
+## `9690ed4b60d1264c` (2026-11-30) — Puppet colour composition
+
+- `PartBlend::Darken` reads the covered destination colour and retains its alpha. Exhaustive Rust matches must handle the new variant.
+- `PuppetRig` and `PuppetFrame` accept `stored_rgb` for authored textures and blends in encoded RGB space. Existing serialized rigs and frames default to linear light. Rust struct literals can set `stored_rgb: false` for that default.
+
+The previous fingerprint was `beed15053fe926c0`.
+
 ## `beed15053fe926c0` (2026-11-28) — Centered zoom fades
 
 - `SubtreeTransitionEffect.zoom_fade` adds outgoing and incoming scales in
