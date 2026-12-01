@@ -534,7 +534,6 @@ impl Play {
             self.settings.stand_animation,
             prefetch,
             self.new_speech.is_none(),
-            now,
         )?;
         if model.is_some_and(|p| p.scene.portrait.as_deref() != self.portrait.active()) {
             self.entered = now;

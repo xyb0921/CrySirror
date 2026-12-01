@@ -10,8 +10,16 @@ use std::collections::BTreeMap;
 
 const LAYER: u32 = 90;
 
-fn playback_elapsed(last_ms: u64, now: u64, continuing: bool) -> u64 {
-    if continuing { now.saturating_sub(last_ms) } else { 0 }
+// Bound the native 1.1-tick procedural substeps in a single VM visit. A
+// continuing model retains its playback cursor and consumes the rest later.
+const MAX_PLAYBACK_STEP_MS: u64 = 10_000;
+
+fn playback_sample(last_ms: u64, sampled_ms: u64, continuing: bool) -> (u64, u64) {
+    if !continuing || sampled_ms < last_ms {
+        return (sampled_ms, 0);
+    }
+    let elapsed = (sampled_ms - last_ms).min(MAX_PLAYBACK_STEP_MS);
+    (last_ms + elapsed, elapsed)
 }
 struct Model {
     puppet: ElunaPuppet,
@@ -53,7 +61,6 @@ impl Portrait {
         animate: bool,
         prefetch: Option<&str>,
         continuing_speech: bool,
-        now: u64,
     ) -> Result<()> {
         let wanted = scene.and_then(|scene| scene.portrait.as_deref());
         if self.shown.as_deref() != wanted && self.shown.is_some() {
@@ -132,6 +139,11 @@ impl Portrait {
         };
         let scene = scene.context("portrait scene missing")?;
         let changed = self.shown.is_none();
+        let (now, elapsed) = playback_sample(
+            self.last_ms,
+            host.presentation_time_ms(),
+            !changed && animate && self.animation,
+        );
         let expression = (scene.pose, scene.face);
         let mouth = if continuing_speech
             && let Some(page) = page.filter(|p| !p.mouth.is_empty())
@@ -225,14 +237,13 @@ impl Portrait {
             self.last_ms = now;
             return Ok(());
         }
-        if !updated && !start_idle && now.saturating_sub(self.last_ms) < 16 {
+        if !updated && !start_idle && now >= self.last_ms && elapsed < 16 {
             return Ok(());
         }
         if changed || mouth_changed {
             model.puppet.set_sdk_variable("face_talk", mouth)?;
             self.last_mouth = mouth;
         }
-        let elapsed = playback_elapsed(self.last_ms, now, !changed && animate && self.animation);
         model.puppet.advance_windows_sdk_ms(elapsed)?;
         let mut frame = model.puppet.frame_on_canvas([width as f32, height as f32])?;
         frame.stored_rgb = true;
@@ -255,13 +266,29 @@ impl Portrait {
 
 #[cfg(test)]
 mod tests {
-    use super::playback_elapsed;
+    use super::playback_sample;
 
     #[test]
     fn continuing_portrait_uses_the_whole_native_timer_interval() {
-        assert_eq!(playback_elapsed(1_000, 1_016, true), 16);
-        assert_eq!(playback_elapsed(1_016, 1_266, true), 250);
-        assert_eq!(playback_elapsed(1_016, 1_266, false), 0);
-        assert_eq!(playback_elapsed(1_016, 1_000, true), 0);
+        assert_eq!(playback_sample(1_000, 1_016, true), (1_016, 16));
+        assert_eq!(playback_sample(1_016, 1_266, true), (1_266, 250));
+        assert_eq!(playback_sample(1_016, 1_841, true), (1_841, 825));
+        assert_eq!(playback_sample(1_016, 1_841, false), (1_841, 0));
+        assert_eq!(playback_sample(1_016, 1_000, true), (1_000, 0));
+    }
+
+    #[test]
+    fn a_continuing_model_drains_a_large_interval_without_losing_time() {
+        let target = 66_001;
+        let mut cursor = 1_000;
+        for _ in 0..6 {
+            let (next, elapsed) = playback_sample(cursor, target, true);
+            assert_eq!((next, elapsed), (cursor + 10_000, 10_000));
+            cursor = next;
+        }
+        assert_eq!(playback_sample(cursor, target, true), (target, 5_001));
+        assert_eq!(playback_sample(target, target, true), (target, 0));
+        // A new model or restarted animation starts at the observed time.
+        assert_eq!(playback_sample(cursor, target, false), (target, 0));
     }
 }

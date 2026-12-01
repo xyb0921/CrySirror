@@ -162,6 +162,9 @@ pub struct SharedHost {
     pub window_fullscreen: Option<bool>,
     pub window_geometry: Option<crysirror_core::service::WindowGeometry>,
     pub presentation_fps: Option<u32>,
+    /// Active elapsed time published by the platform for the current simulation frame.
+    /// Fixed-step and headless hosts leave this unset.
+    pub presentation_clock_ms: Option<u64>,
     /// Backend metadata, independent of saved simulation/input state. The
     /// position is absent until the backend actually reports one.
     pub pointer_observation: crysirror_core::service::PointerObservation,
@@ -1842,6 +1845,9 @@ impl HostServices for SharedHost {
     fn now_ms(&self) -> u64 {
         self.clock_ms
     }
+    fn presentation_time_ms(&self) -> u64 {
+        self.presentation_clock_ms.unwrap_or(self.clock_ms)
+    }
     fn submit_engine(
         &mut self,
         client: ClientId,
@@ -2617,6 +2623,7 @@ impl Runtime {
                 window_fullscreen: None,
                 window_geometry: None,
                 presentation_fps: None,
+                presentation_clock_ms: None,
                 pointer_observation: Default::default(),
                 pointer_activity: None,
                 input_observation: None,
@@ -3376,6 +3383,7 @@ impl Runtime {
         self.sessions = staged_sessions;
         self.host.scene = scene;
         self.host.clock_ms = services.clock_ms;
+        self.host.presentation_clock_ms = None;
         engine.ui.reset_input_after_restore();
         engine.input_routes.reset_input_after_restore();
         self.host.engine = engine;
