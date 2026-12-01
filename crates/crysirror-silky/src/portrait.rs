@@ -233,7 +233,7 @@ impl Portrait {
             self.last_mouth = mouth;
         }
         let elapsed = playback_elapsed(self.last_ms, now, !changed && animate && self.animation);
-        model.puppet.advance(elapsed as f32)?;
+        model.puppet.advance_windows_sdk_ms(elapsed)?;
         let mut frame = model.puppet.frame_on_canvas([width as f32, height as f32])?;
         frame.stored_rgb = true;
         frame.coverage_masks = true;

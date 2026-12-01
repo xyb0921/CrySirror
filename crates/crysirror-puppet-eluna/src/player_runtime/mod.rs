@@ -200,8 +200,12 @@ impl EmoteRuntime {
         }
         // Original `EmoteUpdate`: player->Progress(ms * 60 / 1000). Do not use
         // Eluna's RAF-capped helper here; Siglus does not clamp this delta.
+        self.progress_and_publish(ms as f32 * 60.0 / 1000.0)
+    }
+
+    fn progress_and_publish(&mut self, ticks: f32) -> Result<()> {
         self.runtime
-            .progress_ticks(ms as f32 * 60.0 / 1000.0)
+            .progress_ticks(ticks)
             .context("Eluna Emote Progress failed")?;
         let player = &self.runtime.inner;
         self.presented = Some(PresentedPose {

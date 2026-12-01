@@ -19,7 +19,18 @@ pub struct EmoteTimelineSummary {
     pub looping: bool,
 }
 
+fn windows_sdk_ticks(elapsed_ms: u64) -> f32 {
+    // The Windows player multiplies its integer timer delta by a float literal.
+    // Rounding 18 ms one ULP higher would open the eyelid one substep early.
+    elapsed_ms as f32 * 0.06_f32
+}
+
 impl crate::ElunaPuppet {
+    /// Advance the Windows E-mote SDK player by an integer elapsed host interval.
+    pub fn advance_windows_sdk_ms(&mut self, elapsed_ms: u64) -> Result<()> {
+        self.runtime.progress_and_publish(windows_sdk_ticks(elapsed_ms))
+    }
+
     /// Queue an indexed SDK overlay as a parallel track. The player's next
     /// update publishes its controlled outputs and geometry.
     pub fn play_indexed_overlay(&mut self, index: usize) -> Result<String> {
@@ -181,5 +192,23 @@ impl EmoteRuntime {
 
     pub fn decoded_textures(&self) -> &HashMap<u32, EmoteDecodedTexture> {
         &self.decoded_textures
+    }
+}
+
+#[cfg(test)]
+mod windows_sdk_clock_tests {
+    use super::windows_sdk_ticks;
+
+    #[test]
+    fn native_millisecond_rounding_keeps_the_final_eye_hold_substep() {
+        // A 16-tick blink holds the closed pose for 3.2 ticks. Its first three
+        // substeps here end just before the opening boundary on the Windows SDK.
+        let remaining = 3.2_f32
+            - windows_sdk_ticks(17)
+            - windows_sdk_ticks(18)
+            - windows_sdk_ticks(19).min(1.1);
+        assert_eq!(remaining, f32::EPSILON);
+        assert_eq!(windows_sdk_ticks(18).to_bits(), 0x3f8a_3d70);
+        assert_eq!(windows_sdk_ticks(250), 15.0);
     }
 }

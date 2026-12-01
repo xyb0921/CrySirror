@@ -184,13 +184,13 @@ fn main() -> Result<()> {
             puppet.set_sdk_variable(&key, value)?;
         }
         if step.update_zero {
-            puppet.advance(0.)?;
+            puppet.advance_windows_sdk_ms(0)?;
         }
         for frame in 0..=step.frames {
             let tick = elapsed + u64::from(frame);
             let ms = time_ms(tick);
             if frame > 0 {
-                puppet.advance((ms - time_ms(tick - 1)) as f32)?;
+                puppet.advance_windows_sdk_ms(ms - time_ms(tick - 1))?;
             }
             if !step.samples.contains(&frame) {
                 continue;
