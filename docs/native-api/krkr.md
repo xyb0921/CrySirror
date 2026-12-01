@@ -20,6 +20,9 @@ than a finite builtin syscall catalogue.
 | Layers, images, transitions and draw plug-ins | Shared Image/Canvas/Layer/Vector services | Resource/capture completion before native acknowledgement. |
 | `prmi.tpm` (reviewed `xp3dec.dll` build) | Shared XP3 rotating Adler-XOR reader | Native `V2Link` installs the archive extraction callback and exports no TJS members. Detection records the module as registration-only after the matching XP3 profile verifies. |
 | `KAGParserExb.dll` 1.02 | Shared KAG lexer and continuations | Bare parameter macros and Exb line endings. Original save pair arrays carry parameter macro tables and suspended arguments. Exb saves omit ExtKAGParser local and while stacks. Attribute-name macros remain unsupported. |
+| `Storages.clearStorageCaches` (fstat) | KiriKiri storage | Drops cached placed names and archive search routes for the current game. |
+| Launcher-owned loose translation assets | Read-only, scoped KiriKiri storage | The recognized Wagamama High Spec OC translation companion searches its flat `Project` directory by basename. Asset lookup, implicit image extensions and existence checks see replacements; save operations use the dedicated save root. |
+| `System.addFont` | Client-scoped asynchronous font library | Registers each face in a TrueType Collection before resuming the caller. The result is the number of faces, including on a repeat registration of the same source. |
 | Font, text, ruby and message UI | Shared Text and retained UI | KAG/native class layout policy stays separate from generic layout. |
 | `System.confirm(message, caption?)` | Shared modal message dialog | Suspends the calling TJS frame. Yes returns `1`. No or Escape returns `0`. The initial focus is No. |
 | `Window.onKeyDown(key, shift)` with held Ctrl | Native input delivery over the logical Ctrl level | An initial `VK_CONTROL` press carries `ssCtrl`. Continued holds emit `ssRepeat` through the window and focused layer. Repeats are transient, do not refresh `System.getKeyState(key, false)`, and stop on release. The portable frame input uses a 500 ms delay and 32 ms interval, coalescing while a callback is suspended. |
@@ -30,6 +33,7 @@ than a finite builtin syscall catalogue.
 | `Layer.piledCopy` | Shared Canvas subtree capture | A composed copy runs pending paint callbacks in tree order and waits for their image jobs before freezing the scene. `ltPsScreen` uses the retained renderer's alpha-preserving screen blend. |
 | `Layer.stretchCopy`, `Layer.affineCopy` | Shared Canvas transform | A transformed write invalidates the destination's cached CPU image. Save and readback see the current Canvas result. |
 | `VideoOverlay.prepare` after close | Native status facade | Returns without posting a preparation event when the overlay has no open movie. |
+| `Layer.beginTransition("scroll")` | Shared subtree compositor | Copies one endpoint per pixel. The entering edge defaults to left, both images move by default, and `stay` may fix either endpoint. The integer displacement follows the native time ratio. |
 | `Layer.beginTransition("zoomfade")` from `extNagano.dll` | Shared subtree compositor | Equal-sized endpoints, centered nearest-neighbor sampling, integer phase, and exchange on completion. `zoom1` and `zoom2` are percentages. |
 | ExtKAGParser inline script inside a recorded macro | KAG macro expansion | The macro exposes an `eval` tag whose quoted argument retains CR/LF and escaped quotes, following ExtKAGParser 0.1.4.3. |
 | KAGParser macro dictionary and tag fetch | TJS member table and the native KAG parser | A read-only tag fetch shares macro bodies. Explicit dictionary writes and deletes, still visible through the same TJS dictionary object, invalidate the parser's view. |
@@ -70,10 +74,10 @@ The Exb checkpoint layout and multiline grammar follow [KAGParserExb 1.02 source
 | Status | Entries |
 | --- | ---: |
 | Empty handler | 2 |
-| Handled | 911 |
+| Handled | 912 |
 | Parameterized | 1 |
 | Partial | 2 |
-| Unsupported | 110 |
+| Unsupported | 109 |
 
 These tables cover the checked-in catalogues and explicit dispatch branches. An engine-wide upstream denominator is not inferred from these rows.
 
@@ -1005,29 +1009,29 @@ Native API names use the Rust registration receiver when the native class is sel
 
 | ID / API | Purpose | Status | Gap / condition | Source |
 | --- | --- | --- | --- | --- |
-| `storages.changeDirectory` | changeDirectory | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.clearStorageCaches` | clearStorageCaches | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.copyFileNoNormalize` | copyFileNoNormalize | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.createDirectoryNoNormalize` | createDirectoryNoNormalize | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
+| `storages.changeDirectory` | changeDirectory | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.clearStorageCaches` | clearStorageCaches | Handled | — | [storage_plugins.rs:187](../../crates/crysirror-krkr/src/storage_plugins.rs#L187) |
+| `storages.copyFileNoNormalize` | copyFileNoNormalize | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.createDirectoryNoNormalize` | createDirectoryNoNormalize | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
 | `storages.dirlist` | dirlist | Handled | — | [storage_plugins.rs:87](../../crates/crysirror-krkr/src/storage_plugins.rs#L87) |
-| `storages.dirlistEx` | dirlistEx | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.exportFile` | exportFile | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
+| `storages.dirlistEx` | dirlistEx | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.exportFile` | exportFile | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
 | `storages.fstat` | fstat | Handled | — | [storage_plugins.rs:116](../../crates/crysirror-krkr/src/storage_plugins.rs#L116) |
-| `storages.getDisplayName` | getDisplayName | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.getFileAttributes` | getFileAttributes | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.getLastModifiedFileTime` | getLastModifiedFileTime | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.getMD5HashString` | getMD5HashString | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.getTemporaryName` | getTemporaryName | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.getTime` | getTime | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
+| `storages.getDisplayName` | getDisplayName | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.getFileAttributes` | getFileAttributes | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.getLastModifiedFileTime` | getLastModifiedFileTime | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.getMD5HashString` | getMD5HashString | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.getTemporaryName` | getTemporaryName | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.getTime` | getTime | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
 | `storages.isExistentDirectory` | isExistentDirectory | Handled | — | [storage_plugins.rs:104](../../crates/crysirror-krkr/src/storage_plugins.rs#L104) |
-| `storages.removeDirectory` | removeDirectory | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.resetFileAttributes` | resetFileAttributes | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.searchPath` | searchPath | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.selectDirectory` | selectDirectory | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.setFileAttributes` | setFileAttributes | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.setLastModifiedFileTime` | setLastModifiedFileTime | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.setTime` | setTime | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
-| `storages.truncateFile` | truncateFile | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:209](../../crates/crysirror-krkr/src/storage_plugins.rs#L209) |
+| `storages.removeDirectory` | removeDirectory | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.resetFileAttributes` | resetFileAttributes | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.searchPath` | searchPath | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.selectDirectory` | selectDirectory | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.setFileAttributes` | setFileAttributes | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.setLastModifiedFileTime` | setLastModifiedFileTime | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.setTime` | setTime | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
+| `storages.truncateFile` | truncateFile | Unsupported | scoped fstat operation with native completion semantics | [storage_plugins.rs:212](../../crates/crysirror-krkr/src/storage_plugins.rs#L212) |
 
 ## Registered TJS native APIs / storage_plugins / install_save_struct
 

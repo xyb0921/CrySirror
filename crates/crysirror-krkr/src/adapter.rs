@@ -44,6 +44,9 @@ pub struct Config {
     /// Ordered, session-local overrides from a selected KiriKiri launcher.
     #[serde(default)]
     pub launcher_overlay: Option<LauncherOverlay>,
+    /// Optional asset directory containing basename replacements from a local launcher.
+    #[serde(default)]
+    pub loose_override_directory: Option<String>,
     /// Engine-published protected-bootstrap profile (`hxv4_bootstrap_profile`
     /// for `Plugins.linkZ`, or `cxdec_bootstrap_profile` for the startup
     /// `Storages.setupArchiveData` facade) the natives must match.
@@ -103,6 +106,12 @@ impl Config {
                 !exe.is_empty() && exe.len() <= 255 && !exe.contains(['/', '\\', ':', '\0']) && exe != "." && exe != "..",
                 "KiriKiri executable must be a basename"
             );
+        }
+        if let Some(dir) = &self.loose_override_directory {
+            let path = VfsPath::new(Mount::Asset, dir).map_err(|e| anyhow::anyhow!("{e}"))?;
+            ensure!(path.relative() == dir && !dir.contains(['/', '>'])
+                && !dir.eq_ignore_ascii_case("savedata") && !dir.starts_with("__"),
+                "KiriKiri loose override must be a game asset directory");
         }
         if let Some(overlay) = &self.launcher_overlay {
             overlay.validate()?;
@@ -303,6 +312,7 @@ impl KrkrVm {
             rt.set_global_member("__crysirror_arguments", Variant::Object(table));
         }
         let storage = rt.host_mut().storage.as_mut().context("KiriKiri storage unavailable")?;
+        storage.loose_override_directory = self.config.loose_override_directory.as_ref().map(|s| s.to_lowercase());
         if let Some(overlay) = &self.config.launcher_overlay {
             storage.install_launcher_overlay(overlay)?;
         }
@@ -486,6 +496,9 @@ impl KrkrVm {
         let event=if current {"onActivate"}else{"onDeactivate"};
         let rt=self.rt.as_mut().context("KiriKiri runtime absent")?;
         if !current {
+            if let Some(storage) = &mut rt.host_mut().storage {
+                storage.clear_archive_names();
+            }
             // WindowForm::OnDeactive posts ReleaseCapture before subsequent
             // pointer delivery. This does not itself synthesize MouseLeave.
             crate::native_mouse::release(rt);

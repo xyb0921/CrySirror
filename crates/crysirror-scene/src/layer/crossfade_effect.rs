@@ -6,6 +6,24 @@ use super::*;
 pub use crysirror_image::layer_ex::{GlitchFrame, GlitchParams, GlitchTransition};
 /// Maximum per-axis radius supported by the bounded GPU tile filter.
 pub const MAX_TRANSITION_BLUR_RADIUS: u32 = 128;
+/// Edge at which the incoming image enters a scroll transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollEdge {
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+/// Input that remains stationary as the other slides across it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollInput {
+    Outgoing,
+    Incoming,
+}
+
 /// A scoped, renderer-owned transition between two isolated subtree inputs.
 /// Filters use encoded byte-domain pixels, edge replication and bounded radii.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,6 +65,14 @@ pub enum SubtreeTransitionEffect {
         #[serde(default)]
         seed: u64,
     },
+    /// Slide two subtrees across a shared rectangle, copying one input per pixel.
+    Scroll {
+        /// Edge where the incoming image appears.
+        from: ScrollEdge,
+        /// Keep this input fixed; when omitted, both inputs move together.
+        #[serde(default)]
+        stationary: Option<ScrollInput>,
+    },
     /// Centered zoom of the old and new subtrees with a byte-domain dissolve.
     ZoomFade {
         /// Old image's final scale in percent.
@@ -61,6 +87,7 @@ fn default_acceleration() -> f64 {
 impl SubtreeTransitionEffect {
     pub fn validate(&self) -> Result<()> {
         let radius = match self {
+            Self::Scroll { .. } => return Ok(()),
             Self::Blur { before, after, .. } => {
                 ensure!(
                     before
@@ -123,7 +150,7 @@ impl SubtreeTransitionEffect {
                 after.map(|n| (f64::from(n) * (1. - t)).floor() as u32),
             ),
             Self::Dim { blur, .. } => (*blur, [0, 0]),
-            Self::Glitch { .. } | Self::ZoomFade { .. } => ([0, 0], [0, 0]),
+            Self::Glitch { .. } | Self::ZoomFade { .. } | Self::Scroll { .. } => ([0, 0], [0, 0]),
         }
     }
     /// Integer blend phase and inverse endpoint scales for centered sampling.

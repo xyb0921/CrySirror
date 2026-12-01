@@ -67,7 +67,7 @@ fn begin(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Var
     let kaicho=matches!(name.as_str(),"blur"|"dim");
     let glitch = matches!(name.as_str(), "glitch" | "fadeglitch" | "loopglitch");
     let zoom = name == "zoomfade" && rt.host().loaded_plugins.contains("extnagano.dll");
-    if name != "crossfade" && name != "universal" && !kaicho && !glitch && !zoom {
+    if !matches!(name.as_str(), "crossfade" | "universal" | "scroll") && !kaicho && !glitch && !zoom {
         return Err(unsupported(
             &format!("transition {name}"),
             "an engine transition implementation",
@@ -107,6 +107,24 @@ fn begin(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Var
         Some(crate::layer_ex::GlitchStart::Effect { effect, time, .. }) => (Some(effect), Some(time)),
         Some(crate::layer_ex::GlitchStart::Immediate) => (None, None),
         None if kaicho => (Some(crate::kaicho_plugin::effect(rt, &name, options)?), None),
+        None if name == "scroll" => {
+            use crysirror_scene::layer::{ScrollEdge, ScrollInput, SubtreeTransitionEffect};
+            // krkrz fd5c4baa, visual/TransIntf.cpp: tTVPScrollTransHandlerProvider.
+            let from = match rt.resolve_object_member(options, "from")?.to_integer()? {
+                0 => ScrollEdge::Left,
+                1 => ScrollEdge::Top,
+                2 => ScrollEdge::Right,
+                3 => ScrollEdge::Bottom,
+                _ => return Err(TjsError::runtime("invalid scroll direction")),
+            };
+            let stationary = match rt.resolve_object_member(options, "stay")?.to_integer()? {
+                0 => None,
+                1 => Some(ScrollInput::Outgoing),
+                2 => Some(ScrollInput::Incoming),
+                _ => return Err(TjsError::runtime("invalid scroll stay option")),
+            };
+            (Some(SubtreeTransitionEffect::Scroll { from, stationary }), None)
+        }
         None if zoom => {
             // extNagano 4b403e2f, zoomfade.cpp StartTransition.
             let parameter = |rt: &mut Rt, key, default| match rt.resolve_object_member(options, key)? {
@@ -172,7 +190,7 @@ fn begin(rt: &mut Rt, t: Option<ObjectHandle>, args: Vec<Variant>) -> Result<Var
         None => rt.resolve_object_member(options, "time")?.to_integer()?,
     };
     if kaicho && requested_duration<0 {return Err(TjsError::runtime("negative Kaicho transition duration"));}
-    let duration=if kaicho || zoom {requested_duration.max(2)}else{requested_duration};
+    let duration=if kaicho || zoom || name == "scroll" {requested_duration.max(2)}else{requested_duration};
     if !(1..=600_000).contains(&duration) {
         return Err(TjsError::runtime("transition time must be 1..600000 ms"));
     }

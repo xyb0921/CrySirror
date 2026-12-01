@@ -2,9 +2,10 @@
 @group(0) @binding(1) var after: texture_2d<f32>;
 struct Params {
     // x progress; y vague (glitch: packed 0xRRGGBB tint or -1);
-    // z 0=crossfade/1=rule/2=blur/3=dim/4=glitch/5=zoom fade.
+    // z 0=crossfade/1=rule/2=blur/3=dim/4=glitch/5=zoom fade/6=scroll.
     // w=dim phase or glitch block; zoom fade uses y/w as inverse scales.
     a: vec4<f32>,
+    // Scroll uses y for edge + 4 * stationary input, w for integer displacement.
     // Destination root rect in canvas pixels [x, y, w, h].
     rect: vec4<f32>,
 }
@@ -135,7 +136,34 @@ fn zoom_fade(pos: vec2<f32>, a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     }
     return vec4<f32>(linear(pixel.rgb / 255.0), pixel.a / 255.0);
 }
+fn scroll(pos: vec2<f32>) -> vec4<f32> {
+    let pixel = vec2<i32>(floor(pos));
+    let local = pixel - vec2<i32>(params.rect.xy);
+    let size = vec2<i32>(round(params.rect.zw));
+    let config = i32(params.a.y);
+    let edge = config % 4;
+    let fixed = config / 4;
+    let axis = select(vec2<i32>(1, 0), vec2<i32>(0, 1), edge % 2 == 1);
+    let length = dot(axis, size);
+    let step = select(0, i32(params.a.w), params.a.x > 0.0);
+    let sign = select(1, -1, edge >= 2);
+    let coordinate = dot(axis, local);
+    let incoming = select((coordinate < step), (coordinate >= length - step), (sign < 0));
+    var color: vec4<f32>;
+    if any(local < vec2<i32>(0)) || any(local >= size) {
+        color = textureLoad(before, pixel, 0);
+    } else if incoming {
+        let offset = select(sign * (step - length), 0, fixed == 2);
+        color = textureLoad(after, pixel - axis * offset, 0);
+    } else {
+        let offset = select(sign * step, 0, fixed == 1);
+        color = textureLoad(before, pixel - axis * offset, 0);
+    }
+    return vec4<f32>(color.rgb / max(color.a, 0.000001), color.a);
+}
+
 @fragment fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    if (params.a.z > 5.5) { return scroll(pos.xy); }
     var a=textureLoad(before,vec2<i32>(pos.xy),0);
     var b=textureLoad(after,vec2<i32>(pos.xy),0);
     if (params.a.z > 4.5) { return zoom_fade(pos.xy, a, b); }

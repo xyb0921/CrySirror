@@ -994,6 +994,42 @@ fn native_addfont_registers_engine_resource_before_continuation_and_uses_shared_
 }
 
 #[test]
+#[ignore="requires CRYSIRROR_TEST_COLLECTION pointing at a local multi-face TTC"]
+fn native_addfont_registers_all_collection_faces_before_returning_the_count() {
+    use crysirror_core::{service::HostServices, state::ClientId};
+    let source = std::fs::read(std::env::var("CRYSIRROR_TEST_COLLECTION").unwrap()).unwrap();
+    assert_eq!(&source[..4], b"ttcf");
+    let count = u32::from_be_bytes(source[8..12].try_into().unwrap());
+    assert!(count >= 2);
+    let (dir, mut runtime) = fixture(&format!(r#"
+        Plugins.link('addFont.dll');
+        if (System.addFont('test.ttc') != {count}) throw new Exception('initial collection count');
+        if (System.addFont('test.ttc') != {count}) throw new Exception('repeat collection count');
+        Debug.message('collection-complete');
+    "#));
+    std::fs::write(dir.path().join("assets/test.ttc"), source).unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        runtime.tick(1, InputFrame::default()).unwrap();
+        let log = runtime.inspect()["sessions"][0]["native"]["log_tail"].to_string();
+        if log.contains("collection-complete") {
+            let library = runtime.host.font_library(ClientId(1)).unwrap();
+            // Registration publishes faces sequentially; release the most recent
+            // one and verify that all earlier faces remain registered.
+            for index in (0..count).rev() {
+                let info = library.resolve("test.ttc").unwrap().unwrap();
+                assert_eq!(info.face_index, index);
+                library.release_font(info.handle).unwrap();
+            }
+            assert!(library.resolve("test.ttc").unwrap().is_none());
+            return;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "{log}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn live_transition_endpoint_sizes_publish_in_one_engine_layer_batch() {
     use crysirror_core::state::ClientId;
     let (_dir, mut runtime) = fixture(r#"
