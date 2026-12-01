@@ -19,6 +19,7 @@ mod coverage;
 mod pipeline;
 pub use pipeline::PreparationPending;
 mod puppet;
+mod puppet_backdrop;
 mod ray_geometry;
 mod raytrace;
 mod ray_lite;

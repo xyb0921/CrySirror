@@ -1,0 +1,14 @@
+{
+  "scale": 0.51,
+  "coord": [0, 221],
+  "read_variables": ["hair_UD_front", "hair_LR_front", "hair_LR_M_front", "bust_UD", "quake_UD"],
+  "steps": [
+    {
+      "action": 7,
+      "overlays": [0, 10, 8],
+      "frames": 60,
+      "samples": [0, 1, 12, 24, 30, 60],
+      "images": [30, 60]
+    }
+  ]
+}

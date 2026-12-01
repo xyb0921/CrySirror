@@ -60,6 +60,13 @@ pub struct ElunaPuppet {
 }
 
 impl ElunaPuppet {
+    /// Fade the previous action out and the selected action in on the SDK clock.
+    pub fn crossfade_indexed_action(&mut self, previous: Option<&str>, index: usize, ticks: f32, easing: f32) -> Result<String> {
+        let name = self.runtime.indexed_timeline(index, false)
+            .with_context(|| format!("unknown E-mote action index {index}"))?;
+        self.runtime.crossfade_timelines(previous, &name, ticks, easing)?;
+        Ok(name)
+    }
     /// Coalesce parameter geometry updates until `end_parameter_batch`.
     /// Values remain readable immediately; render the puppet after ending the
     /// batch. Batches cannot nest. Checkpoint restores retain this boundary.
@@ -155,6 +162,10 @@ impl ElunaPuppet {
             Some(sampled)
         };
         let scene = sampled.as_ref().unwrap_or(&self.runtime).current_scene();
+        self.frame_from_scene(scene)
+    }
+
+    fn frame_from_scene(&self, scene: &EmoteStaticScene) -> Result<PuppetFrame> {
         let texture_slot: HashMap<u32, u32> = self.textures.iter().enumerate().map(|(i, r)| (*r, i as u32)).collect();
         let mut diag = BridgeDiagnostics::default();
         let usable = |s: &EmoteStaticSprite, diag: &mut BridgeDiagnostics| {
@@ -168,17 +179,17 @@ impl ElunaPuppet {
             }
             true
         };
-        let present: Vec<&EmoteStaticSprite> = scene.sprites.iter().filter(|s| s.visible && s.opacity > 0.).collect();
-        let layer_infos: HashMap<&Vec<u64>, &eluna::EmoteDrawFrameInfo> = scene
+        let layer_infos: HashMap<&[u64], &eluna::EmoteDrawFrameInfo> = scene
             .layer_states
             .iter()
-            .map(|st| (&st.draw_frame_info.native_draw_key, &st.draw_frame_info))
+            .map(|st| (st.draw_frame_info.native_draw_key.as_slice(), &st.draw_frame_info))
             .collect();
         // Each sprite's mask list comes from its own stencil chain.
         let mut parts: Vec<FramePart> = Vec::new();
-        let mut index_of: HashMap<Vec<u64>, usize> = HashMap::new();
+        let mut mask_indices = HashMap::new();
         let mut pending_masks: Vec<(usize, Vec<Vec<u64>>, bool)> = Vec::new();
-        for sprite in &present {
+        let mut required = HashSet::new();
+        for sprite in scene.sprites.iter().filter(|s| s.visible && s.opacity > 0.) {
             let is_mask = matches!(sprite.draw_frame_info.pass, EmoteDrawPass::MaskGeneration | EmoteDrawPass::StencilCompositeMask);
             if !usable(sprite, &mut diag) {
                 continue;
@@ -189,37 +200,76 @@ impl ElunaPuppet {
             }
             let (masks, invert) = if inside.is_empty() { (outside, true) } else { (inside, false) };
             let i = parts.len();
-            index_of.insert(sprite.draw_frame_info.native_draw_key.clone(), i);
+            required.extend(masks.iter().cloned());
             pending_masks.push((i, masks, invert));
             let mut part = sprite_part(sprite, texture_slot[&sprite.texture_resource_index]);
             part.visible = !is_mask;
+            if part.colors.iter().all(|c| c[3] == 1.) {
+                mask_indices.insert(sprite.draw_frame_info.native_draw_key.as_slice(), i);
+            }
             parts.push(part);
         }
-        // Resolve mask references to frame indices; mask-only sources that
-        // were filtered out are dropped.
+        // The stencil replay samples geometry with unmodulated texture alpha.
+        // Reuse opaque colour geometry. Fading or hidden contributors need a
+        // separate mask mesh so the colour draw keeps its authored opacity.
+        for sprite in &scene.sprites {
+            let key = sprite.draw_frame_info.native_draw_key.as_slice();
+            if required.contains(key) && !mask_indices.contains_key(key) && usable(sprite, &mut diag) {
+                let mut mask = sprite_part(sprite, texture_slot[&sprite.texture_resource_index]);
+                mask.id.push_str("/stencil");
+                mask.visible = false;
+                mask.colors.fill([1.; 4]);
+                mask_indices.insert(key, parts.len());
+                parts.push(mask);
+            }
+        }
         for (i, keys, invert) in pending_masks {
-            let masks: Vec<usize> = keys.iter().filter_map(|k| index_of.get(k).copied()).collect();
+            let masks: Vec<usize> = keys.iter().filter_map(|k| mask_indices.get(k.as_slice()).copied()).collect();
             parts[i].invert_mask = invert && !masks.is_empty();
             parts[i].masks = masks;
         }
         self.diagnostics.set(diag);
-        Ok(PuppetFrame { size: self.size, parts, textures: self.texture_names() })
+        Ok(PuppetFrame { stored_rgb: false, coverage_masks: false, size: self.size, parts, textures: self.texture_names() })
     }
+}
+
+fn stencil_parent<'a>(
+    info: &'a eluna::EmoteDrawFrameInfo,
+    layers: &HashMap<&[u64], &'a eluna::EmoteDrawFrameInfo>,
+) -> Option<&'a [u64]> {
+    if let Some(key) = info.stencil_parent_native_key.as_deref() {
+        return Some(key);
+    }
+    // The root of a nested motion inherits its host's mask path while its own
+    // player has no local stencil owner. Resolve through that instance's host.
+    let path = info.parent_mask_path.as_deref()?;
+    for len in (1..info.native_draw_key.len()).rev() {
+        let Some(host) = layers.get(&info.native_draw_key[..len]) else { continue };
+        if host.layer_type == 3
+            && let Some(key) = host.stencil_parent_native_key.as_deref()
+            && let Some(owner) = layers.get(key)
+            && owner.layer_type == 12 && owner.stencil_type & 4 != 0
+            && owner.ready_to_draw && owner.path == path
+        {
+            return Some(key);
+        }
+    }
+    None
 }
 
 /// Stencil chain of `sprite` as in siglus_scene_vm `stencil_groups_for_sprite`:
 /// ancestors with phase 1 (inside) or 2 (outside), expanding composite masks.
 fn stencil_sources(
     scene: &EmoteStaticScene,
-    layer_infos: &HashMap<&Vec<u64>, &eluna::EmoteDrawFrameInfo>,
+    layer_infos: &HashMap<&[u64], &eluna::EmoteDrawFrameInfo>,
     sprite: &EmoteStaticSprite,
 ) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
     let mut inside = Vec::new();
     let mut outside = Vec::new();
-    let mut cursor = sprite.draw_frame_info.stencil_parent_native_key.as_ref();
+    let mut cursor = stencil_parent(&sprite.draw_frame_info, layer_infos);
     let mut visited = HashSet::new();
     while let Some(key) = cursor {
-        if !visited.insert(key.clone()) {
+        if !visited.insert(key) {
             break;
         }
         let Some(info) = layer_infos.get(key).copied() else { break };
@@ -231,7 +281,7 @@ fn stencil_sources(
             };
             if info.stencil_phase == 1 { inside.extend(sources) } else { outside.extend(sources) }
         }
-        cursor = info.stencil_parent_native_key.as_ref();
+        cursor = stencil_parent(info, layer_infos);
     }
     (inside, outside)
 }
@@ -240,13 +290,12 @@ fn part_id(s: &EmoteStaticSprite) -> String {
     let key: Vec<String> = s.draw_frame_info.native_draw_key.iter().map(u64::to_string).collect();
     format!("{}#{}", s.label.as_deref().unwrap_or(&s.motion_name), key.join("."))
 }
-fn corner_color(s: &EmoteStaticSprite, packed: u32) -> [f32; 4] {
+fn corner_color(packed: u32, blend_mode: u32, opacity: f32) -> [f32; 4] {
     let c = |shift: u32| ((packed >> shift) & 0xff) as f32 / 255.;
-    // E-mote MODULATE2X (`bm & 0xF0 == 0x10`, the default blend): the
-    // texture is multiplied by twice the vertex colour, so 0x80 is neutral
-    // (eluna's frame decoder defaults such frames to 0x808080FF).
-    let gain = if s.blend_mode & 0xF0 == 0x10 { 255. / 128. } else { 1. };
-    [c(24) * gain, c(16) * gain, c(8) * gain, (c(0) * s.opacity).clamp(0., 1.)]
+    // The reference shader doubles the normalized vertex RGB. The common
+    // 0x80 vertex byte therefore contributes 256/255; alpha has no gain.
+    let gain = if blend_mode & 0xF0 == 0x10 { 2. } else { 1. };
+    [c(24) * gain, c(16) * gain, c(8) * gain, (c(0) * opacity).clamp(0., 1.)]
 }
 fn bilerp(c: &[[f32; 4]; 4], u: f32, v: f32) -> [f32; 4] {
     let mut out = [0.; 4];
@@ -257,17 +306,6 @@ fn bilerp(c: &[[f32; 4]; 4], u: f32, v: f32) -> [f32; 4] {
     }
     out
 }
-fn transform_point(s: &EmoteStaticSprite, p: [f32; 2]) -> [f32; 2] {
-    let sx = if s.scale_x.is_finite() { s.scale_x } else { 1. };
-    let sy = if s.scale_y.is_finite() { s.scale_y } else { 1. };
-    let a = if s.rotation_degrees.is_finite() { s.rotation_degrees.to_radians() } else { 0. };
-    let (sin, cos) = a.sin_cos();
-    let dx = (p[0] - s.center_x) * sx;
-    let dy = (p[1] - s.center_y) * sy;
-    let local = [s.center_x + dx * cos - dy * sin, s.center_y + dx * sin + dy * cos];
-    let m = s.world_transform;
-    [m[0] * local[0] + m[1] * local[1] + m[4], m[2] * local[0] + m[3] * local[1] + m[5]]
-}
 fn blend(mode: u32) -> PartBlend {
     // siglus_scene_vm native_blend_index / native_blend_state.
     match mode & 0xFF0F {
@@ -275,16 +313,14 @@ fn blend(mode: u32) -> PartBlend {
         2 | 5 => PartBlend::Subtract,
         3 => PartBlend::Multiply,
         4 => PartBlend::Screen,
+        // Buffered mode 0x108 takes the per-channel minimum against the
+        // existing puppet colour and uses texture alpha as its strength.
+        0x108 => PartBlend::Darken,
         _ => PartBlend::Normal,
     }
 }
 fn sprite_part(s: &EmoteStaticSprite, texture: u32) -> FramePart {
-    let corners = [
-        corner_color(s, s.corner_colors[0]),
-        corner_color(s, s.corner_colors[1]),
-        corner_color(s, s.corner_colors[2]),
-        corner_color(s, s.corner_colors[3]),
-    ];
+    let corners = s.corner_colors.map(|color| corner_color(color, s.blend_mode, s.opacity));
     let (dx, dy) = match &s.mesh {
         Some(m) => (m.division_x.max(1) as usize, m.division_y.max(1) as usize),
         None => (1, 1),
@@ -294,14 +330,7 @@ fn sprite_part(s: &EmoteStaticSprite, texture: u32) -> FramePart {
         for ix in 0..=dx {
             let u = ix as f32 / dx as f32;
             let v = iy as f32 / dy as f32;
-            let local = match &s.mesh {
-                Some(m) => {
-                    let p = m.sample(u, v);
-                    [s.left() + p[0] * s.width, s.top() + p[1] * s.height]
-                }
-                None => [s.left() + u * s.width, s.top() + v * s.height],
-            };
-            positions.push(transform_point(s, local));
+            positions.push(s.mesh_vertex(ix, iy));
             uvs.push([s.uv_left + (s.uv_right - s.uv_left) * u, s.uv_top + (s.uv_bottom - s.uv_top) * v]);
             colors.push(bilerp(&corners, u, v));
         }
@@ -402,6 +431,9 @@ impl PuppetSource for ElunaPuppet {
     }
     fn advance(&mut self, dt_ms: f32) -> Result<()> {
         ensure!(dt_ms.is_finite() && dt_ms >= 0., "invalid time step");
+        if dt_ms == 0. {
+            return self.runtime.progress_ms(0);
+        }
         self.pending_ms += dt_ms;
         let whole = self.pending_ms.floor();
         self.pending_ms -= whole;
@@ -441,12 +473,21 @@ pub fn blend_for_native_mode(mode: u32) -> PartBlend {
 mod tests {
     use super::*;
     #[test]
+    fn modulate2x_doubles_normalized_rgb_without_doubling_vertex_alpha() {
+        let color = 0x8040_ff80;
+        let doubled = corner_color(color, 0x10, 0.5);
+        assert_eq!(doubled, [256. / 255., 128. / 255., 2., 64. / 255.]);
+        assert_eq!(corner_color(color, 0, 0.5), [128. / 255., 64. / 255., 1., 64. / 255.]);
+    }
+    #[test]
     fn native_blend_modes_map_to_engine_blends() {
         assert_eq!(blend_for_native_mode(0), PartBlend::Normal);
         assert_eq!(blend_for_native_mode(1), PartBlend::Add);
         assert_eq!(blend_for_native_mode(2), PartBlend::Subtract);
         assert_eq!(blend_for_native_mode(5), PartBlend::Subtract);
         assert_eq!(blend_for_native_mode(3), PartBlend::Multiply);
+        assert_eq!(blend_for_native_mode(0x118), PartBlend::Darken);
+        assert_eq!(blend_for_native_mode(0x108), PartBlend::Darken);
         assert_eq!(blend_for_native_mode(4), PartBlend::Screen);
         // High nibble 0x10 (MODULATE2X) does not change the equation.
         assert_eq!(blend_for_native_mode(0x11), PartBlend::Add);

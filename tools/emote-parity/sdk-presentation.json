@@ -1,0 +1,26 @@
+{
+  "scale": 0.51,
+  "coord": [0, 221],
+  "read_variables": ["face_eye_open", "head_LR", "face_cheek"],
+  "steps": [
+    {"frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 0, "samples": [0], "images": [0]},
+    {"action": 0, "overlays": [0], "frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 2, "samples": [0, 1, 2], "images": [0, 1, 2]},
+    {"coord": [90, 175], "scale": 0.65, "frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 1, "samples": [0, 1], "images": [0, 1]},
+    {"set": {"face_eye_open": 10}, "frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 1, "samples": [0, 1], "images": [0, 1]},
+    {"overlays": [1], "frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 1, "samples": [0, 1], "images": [0, 1]},
+    {"action": 7, "stop_previous": true, "frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 2, "samples": [0, 1, 2], "images": [0, 1, 2]},
+    {"frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 0, "samples": [0], "images": [0]},
+    {"coord": [101, 175], "update_zero": true, "frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 0, "samples": [0], "images": [0]},
+    {"set": {"face_cheek": 1}, "update_zero": true, "frames": 0, "samples": [0], "images": [0]},
+    {"update_zero": true, "frames": 0, "samples": [0], "images": [0]}
+  ]
+}

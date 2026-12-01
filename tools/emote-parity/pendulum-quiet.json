@@ -1,0 +1,12 @@
+{
+  "coord": [0, 221],
+  "scale": 0.51,
+  "read_variables": ["hair_LR_front", "hair_LR_M_front", "hair_UD_front"],
+  "steps": [
+    {"frames": 4, "samples": [1, 4]},
+    {"coord": [0.0051, 221], "frames": 4, "samples": [1, 4]},
+    {"coord": [0.005865, 221], "frames": 4, "samples": [1, 4]},
+    {"coord": [-0.005865, 220.997807], "frames": 4, "samples": [1, 4]},
+    {"coord": [0, 221], "frames": 4, "samples": [1, 4]}
+  ]
+}

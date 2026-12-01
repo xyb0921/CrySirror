@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `856a153d826df6b5`
+API fingerprint: `cc9787d1597f620e`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -3412,6 +3412,7 @@ Variants are tagged by `"kind"`.
 | `cosine` | `radians: f64` | Cosine wave with caller-specified angular distance. |
 | `damped_cosine` | `exponent: f64, radians: f64, absolute: bool, reverse: bool` | Decaying cosine, optionally rectified, or time-reversed. Output may overshoot; preserving it is essential for spring/back animation. |
 | `steps` | `segments: u32` | Right-continuous quantized linear progress. |
+| `log_elapsed` | `duration: u32` | ln(t)/ln(T) over elapsed units t of a duration T > 1 (zero before the first unit). Native effects that take the logarithm of elapsed milliseconds depend on the duration, not only on normalized progress. |
 
 ### ProgressCurve
 
@@ -7683,7 +7684,7 @@ Used by: `LayerSpec.blend`.
 | `inverse_destination` | — | (INVDESTCOLOR, ZERO): S·(1 - D) on every channel. |
 | `modulate_add` | — | (DESTCOLOR, ONE): S·D + D on every channel. |
 | `destination_in` | — | Keep the destination only under the source alpha: D·Sa, including alpha. Source RGB is ignored; use inside an isolated Canvas for masks. |
-| `stored_byte` | `mode: crysirror_image::rgb_lut::ConstantByteBlend, force_source_opaque: bool, force_output_opaque: bool` | Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. The flags may explicitly normalize an opaque source or an XRGB output target. |
+| `stored_byte` | `mode: crysirror_image::rgb_lut::ConstantByteBlend, force_source_opaque: bool, force_output_opaque: bool` | Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. AlphaOver255 uses normalized tint and accumulates source-over alpha. The flags may explicitly normalize an opaque source or an XRGB output target. |
 
 ### ToneCurve
 
@@ -7757,6 +7758,7 @@ Variants are tagged by `"kind"`.
 | `spin_zoom` | `reverse: bool` | The new scene grows from the canvas centre (scale 0→1) while turning one revolution, counter-clockwise or `reverse`d, over the old scene (N-System CDIBOverlap Rotate, DrawRotate 0x42BC50). |
 | `bounce` | `count: u16, vector: [i16; 2], damped: bool, stretch: bool` | The new scene offset along `vector` (px) by a triangle wave of `count` round trips, uncovered pixels keeping the old scene; `damped` scales the offset by 1 − t/2; `stretch` grows the scene by the offset about its centre instead of moving it (N-System Bound, DrawBound 0x42CA60, modes 0/1 and +10). |
 | `door_flip` | `axis: u8, focal: u16` | A perspective page flip over black: the old scene turns away about `axis` (0 vertical, 1 horizontal, 2 the view axis) through a quarter turn, then the new scene turns in; `focal` is the pinhole distance in px (N-System RotDoor, MoveRotDoor 0x42E000). |
+| `centre_reveal` | `axes: [bool; 2], part: bool` | The new scene appears in place inside a centred band that grows to the full canvas along the chosen `axes`; with `part`, the old scene's two halves slide apart with the band's edges instead of staying put (ExHibit TmAsyncDraw effects 18, 19 and 20). |
 | `ordered_dither` | `cell: [u32; 2], diagonal: bool, steps: u32` | Ordered Bayer-4 fade in logical canvas pixels. This is a shared engine effect with an independent code, not an alias for a Siglus wipe type. |
 | `siglus` | `code: i32, options: Vec<i32>, mask: Option<String>` | A raw Siglus wipe type with its option list. Pattern types (5..=199) without `mask` use the original generated masks. |
 
@@ -7894,6 +7896,8 @@ A complete puppet: everything the evaluator needs except texture pixels.
 | `format` | `String` | — | Always `"crysirror-puppet"`. |
 | `version` | `u32` | — | Format version (1). |
 | `size` | `[f32; 2]` | — | Canvas size [w, h] in puppet pixels; frames are expressed in it. |
+| `stored_rgb` | `bool` | — | Filter textures and composite parts in stored RGB channels, as on legacy UNORM targets. |
+| `coverage_masks` | `bool` | — | Apply the continuous alpha coverage of clipping meshes. Otherwise use the 0.5 stencil cutoff. |
 | `textures` | `Vec<String>` | — | Texture images, relative to the rig file. |
 | `parameters` | `Vec<Parameter>` | — | — |
 | `deformers` | `Vec<Deformer>` | — | — |
@@ -7982,6 +7986,7 @@ Used by: `Part.blend`.
 | `subtract` | — | Destination minus source (reverse subtract). |
 | `multiply` | — | — |
 | `screen` | — | — |
+| `darken` | — | Darken covered RGB channels toward their minimum, preserving destination alpha. |
 
 ### Motion
 

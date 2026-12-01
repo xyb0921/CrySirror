@@ -95,7 +95,9 @@ impl MeshSnapshot {
         );
         let mut target = vec![[0f32; 4]; bytes / 4];
         let transfer = crysirror_image::color::srgb8_transfer();
-        let table: [f32; 256] = std::array::from_fn(|i| transfer.decode(i as u8));
+        let table: [f32; 256] = std::array::from_fn(|i| {
+            if self.frame.stored_rgb { i as f32 / 255. } else { transfer.decode(i as u8) }
+        });
         let scale = [
             size[0] as f32 / self.frame.size[0],
             size[1] as f32 / self.frame.size[1],
@@ -225,7 +227,10 @@ impl MeshSnapshot {
                 rgba.extend_from_slice(&[0; 4]);
                 continue;
             }
-            let encode = |v: f32| transfer.encode(v / p[3]);
+            let encode = |v: f32| {
+                let straight = v / p[3];
+                if self.frame.stored_rgb { (straight.clamp(0., 1.) * 255.).round() as u8 } else { transfer.encode(straight) }
+            };
             rgba.extend_from_slice(&[
                 encode(p[0]),
                 encode(p[1]),
@@ -293,6 +298,9 @@ fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend) {
             PartBlend::Subtract => dst[i] - src[i],
             PartBlend::Multiply => src[i] * dst[i] + dst[i] * (1. - a),
             PartBlend::Screen => src[i] * (1. - dst[i]) + dst[i],
+            // Both inputs are premultiplied. Interpolate toward the minimum
+            // straight colour at the existing destination coverage.
+            PartBlend::Darken => dst[i] - (a * dst[i] - dst[3] * src[i]).max(0.),
         };
     }
     if mode == PartBlend::Normal {
@@ -321,6 +329,8 @@ mod tests {
     fn snapshot(parts: Vec<FramePart>) -> MeshSnapshot {
         MeshSnapshot::new(
             PuppetFrame {
+                stored_rgb: false,
+                coverage_masks: false,
                 size: [4., 4.],
                 parts,
                 textures: vec!["white".into()],
@@ -359,6 +369,8 @@ mod tests {
         assert!(
             MeshSnapshot::new(
                 PuppetFrame {
+                    stored_rgb: false,
+                    coverage_masks: false,
                     size: [4., 4.],
                     parts: vec![q],
                     textures: vec!["x".into()]
@@ -393,6 +405,7 @@ mod tests {
             PartBlend::Subtract,
             PartBlend::Multiply,
             PartBlend::Screen,
+            PartBlend::Darken,
         ] {
             for rect in [
                 [-1.25, -0.5, 6.5, 5.75],
@@ -417,6 +430,8 @@ mod tests {
                     q.blend = blend_mode;
                     let s = MeshSnapshot::new(
                         PuppetFrame {
+                            stored_rgb: false,
+                            coverage_masks: false,
                             size: [4., 4.],
                             textures: vec!["white".into(), "pattern".into()],
                             parts: vec![quad([0.2, 0.4, 0.6, 0.75]), q],
@@ -492,6 +507,8 @@ mod tests {
         feedback.colors = vec![[1., 1., 1., 200. / 255.]; 4];
         let snapshot = MeshSnapshot::new(
             PuppetFrame {
+                stored_rgb: false,
+                coverage_masks: false,
                 size: [1024., 640.],
                 parts: vec![back, feedback],
                 textures: vec!["feedback".into()],

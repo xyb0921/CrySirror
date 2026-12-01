@@ -1,5 +1,23 @@
 # API change log
 
+## `cc9787d1597f620e` (2026-12-02) — Puppet colour and clipping profiles
+
+`PuppetRig` and `PuppetFrame` accept `stored_rgb` for filtering and
+compositing in encoded RGB, and `coverage_masks` for fractional clipping.
+Both fields default to false when reading existing data. Rust struct
+literals for the original linear-light and binary-stencil profile set both
+fields to false. Rig baking, live evaluation and frame publication preserve
+the selected profile.
+
+`PartBlend::Darken` darkens covered destination RGB and preserves its alpha.
+`ConstantByteBlend::AlphaOver255` applies normalized source coverage to the
+stored scene colours and accumulates destination alpha. Exhaustive Rust
+matches on either enum must handle the new variant.
+
+Regeneration also picks up the existing upstream ExHibit `centre_reveal`
+transition and `log_elapsed` curve. The previous published fingerprint was
+`856a153d826df6b5`.
+
 ## `856a153d826df6b5` (2026-11-27) — stored-byte rectangle resampling
 
 `ImageEffect.rect_resample_byte255` accepts a source rectangle and an output

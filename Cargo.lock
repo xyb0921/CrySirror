@@ -2612,6 +2612,7 @@ dependencies = [
  "crysirror-script-js",
  "crysirror-siglus",
  "crysirror-siglus-integrated",
+ "crysirror-silky",
  "crysirror-softpal",
  "crysirror-sugarpot",
  "crysirror-system-nnn",
@@ -3265,6 +3266,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-silky"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-puppet",
+ "crysirror-puppet-eluna",
+ "crysirror-resource",
+ "crysirror-runtime",
+ "crysirror-tasks",
+ "encoding_rs",
+ "fastrand",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "crysirror-softpal"
 version = "0.1.0"
 dependencies = [
@@ -3539,6 +3558,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-image",
  "crysirror-puppet",
+ "crysirror-puppet-eluna",
  "crysirror-raytrace",
  "crysirror-runtime",
  "crysirror-scene",

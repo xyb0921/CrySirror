@@ -1,0 +1,10 @@
+{
+  "scale": 1,
+  "coord": [0, 0],
+  "tick_ms": 24,
+  "read_variables": ["bust_LR", "hair_LR_front", "hair_LR_M_front", "hair_UD_front"],
+  "steps": [
+    {"frames": 12, "samples": [0, 12]},
+    {"coord": [20, 0], "frames": 3, "samples": [0, 1, 2, 3]}
+  ]
+}
