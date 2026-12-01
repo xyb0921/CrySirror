@@ -29,6 +29,24 @@ struct Prepared {
     puppet: ElunaPuppet,
     textures: Vec<(u32, u32, Vec<u8>)>,
 }
+
+fn advance_pose(
+    puppet: &mut ElunaPuppet,
+    elapsed_ms: u64,
+    main: &mut Option<String>,
+    pending_idle: &mut Option<usize>,
+) -> Result<()> {
+    puppet.advance_windows_sdk_ms(elapsed_ms)?;
+    // The native standing object queries its current track after Progress.
+    // The new idle command takes effect on a subsequent pose publication.
+    if let Some(idle) = *pending_idle
+        && main.as_deref().is_none_or(|label| !puppet.is_sdk_timeline_playing(label))
+    {
+        *main = Some(puppet.crossfade_indexed_action(main.as_deref(), idle, 24., 1.)?);
+        *pending_idle = None;
+    }
+    Ok(())
+}
 #[derive(Default)]
 pub struct Portrait {
     cache: BTreeMap<String, Model>,
@@ -36,13 +54,15 @@ pub struct Portrait {
     shown: Option<String>,
     last_mouth: f32,
     applied: (Option<usize>, Option<usize>),
-    idle: Option<usize>,
-    pose_end: Option<u64>,
+    applied_pose_pc: Option<usize>,
+    applied_idle: Option<(usize, Option<usize>)>,
+    pending_idle: Option<usize>,
     action_label: Option<String>,
     face_label: Option<String>,
     last_ms: u64,
-    last_view: Option<(u64, [usize; 2], f32)>,
-    overlays: Vec<String>,
+    last_view: Option<(u64, f32)>,
+    applied_overlays: [Option<usize>; 2],
+    overlays: [Option<String>; 2],
     animation: bool,
     texture_slot: u32,
 }
@@ -160,16 +180,22 @@ impl Portrait {
         } else {
             0.
         };
-        let view = viewer.map(|v| (v.revision, v.layers(), v.zoom));
+        let view = viewer.map(|v| (v.revision, v.zoom));
         let [width, height] = super::profile::CANVAS;
         let scale = f32::from(scene.scale) / 100.;
-        let origin_y = viewer.map_or(540., |v| v.model_origin_y());
+        let origin_y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
         let moved = model.puppet.set_placement([0., origin_y - height as f32 * 0.5], scale)?;
         let view_changed = view != self.last_view;
         let replay = viewer.is_some() && view.map(|v| v.0) != self.last_view.map(|v| v.0);
-        let updated = changed || moved
-            || self.applied != expression
-            || self.idle != scene.idle
+        let new_main = changed
+            || self.applied.0 != scene.pose
+            || self.applied_pose_pc != scene.pose_pc
+            || replay;
+        let idle = scene.idle.map(|index| (index, scene.idle_pc));
+        let updated = new_main || moved
+            || self.applied.1 != scene.face
+            || self.applied_overlays != scene.overlays
+            || self.applied_idle != idle
             || view_changed
             || animate != self.animation;
         let mouth_changed = self.last_mouth != mouth;
@@ -177,10 +203,9 @@ impl Portrait {
             model.puppet.stop_sdk_timeline("")?;
             self.action_label = None;
             self.face_label = None;
-            self.overlays.clear();
+            self.overlays = [None, None];
         }
-        if changed || self.applied.0 != scene.pose || replay {
-            self.pose_end = Some(now);
+        if new_main {
             if viewer.is_some()
                 && (scene.pose.is_none()
                     || self.applied.0.is_some_and(super::viewer::Viewer::stops_before_switch))
@@ -190,27 +215,14 @@ impl Portrait {
             }
             if let Some(index) = scene.pose {
                 let label = model.puppet.crossfade_indexed_action(self.action_label.as_deref(), index, 24., 1.)?;
-                let duration = model
-                    .puppet
-                    .motions()
-                    .into_iter()
-                    .find(|m| m.id == label)
-                    .and_then(|m| m.duration_ms)
-                    .unwrap_or(0.);
-                self.pose_end = Some(now.saturating_add(duration.ceil() as u64));
                 self.action_label = Some(label);
             }
         }
-        let start_idle = scene.idle.is_some()
-            && (self.pose_end.is_some_and(|end| now >= end)
-                || self.pose_end.is_none() && self.idle != scene.idle);
-        if start_idle {
-            self.action_label = Some(model.puppet.crossfade_indexed_action(
-                self.action_label.as_deref(), scene.idle.unwrap(), 24., 1.,
-            )?);
-            self.pose_end = None;
+        if new_main || self.applied_idle != idle {
+            self.pending_idle = scene.idle;
         }
-        self.idle = scene.idle;
+        self.applied_pose_pc = scene.pose_pc;
+        self.applied_idle = idle;
         if changed || self.applied.1 != scene.face {
             if let Some(previous) = self.face_label.take() {
                 model.puppet.stop_sdk_timeline(&previous)?;
@@ -219,17 +231,17 @@ impl Portrait {
                 self.face_label = Some(model.puppet.play_indexed_overlay(index)?);
             }
         }
-        if changed || view.map(|v| v.1) != self.last_view.map(|v| v.1) {
-            for label in self.overlays.drain(..) {
-                model.puppet.stop_sdk_timeline(&label)?;
-            }
-            if let Some(v) = viewer {
-                for index in v.layers() {
-                    self.overlays
-                        .push(model.puppet.play_indexed_overlay(index)?);
+        for (slot, requested) in scene.overlays.into_iter().enumerate() {
+            if changed || self.applied_overlays[slot] != requested {
+                if let Some(label) = self.overlays[slot].take() {
+                    model.puppet.stop_sdk_timeline(&label)?;
                 }
+                self.overlays[slot] = requested
+                    .map(|index| model.puppet.play_indexed_overlay(index))
+                    .transpose()?;
             }
         }
+        self.applied_overlays = scene.overlays;
         self.applied = expression;
         // Eye and secondary-motion controllers keep ticking between MES messages,
         // including after a non-looping expression has settled.
@@ -237,14 +249,14 @@ impl Portrait {
             self.last_ms = now;
             return Ok(());
         }
-        if !updated && !start_idle && now >= self.last_ms && elapsed < 16 {
+        if !updated && now >= self.last_ms && elapsed < 16 {
             return Ok(());
         }
         if changed || mouth_changed {
             model.puppet.set_sdk_variable("face_talk", mouth)?;
             self.last_mouth = mouth;
         }
-        model.puppet.advance_windows_sdk_ms(elapsed)?;
+        advance_pose(&mut model.puppet, elapsed, &mut self.action_label, &mut self.pending_idle)?;
         let mut frame = model.puppet.frame_on_canvas([width as f32, height as f32])?;
         frame.stored_rgb = true;
         frame.coverage_masks = true;
@@ -267,6 +279,28 @@ impl Portrait {
 #[cfg(test)]
 mod tests {
     use super::playback_sample;
+
+    #[test]
+    #[ignore = "requires KIMATEN_PORTRAIT_MODELS with the original standing models"]
+    fn corridor_main_keeps_its_idle_queued_while_the_sdk_reports_playing() -> anyhow::Result<()> {
+        use super::{advance_pose, ElunaPuppet, emote_key_from_header};
+        use anyhow::Context;
+        let root = std::env::var_os("KIMATEN_PORTRAIT_MODELS").context("local standing models")?;
+        let bytes = std::fs::read(std::path::Path::new(&root).join("TA00_H0007.PSB"))?;
+        let mut puppet = ElunaPuppet::from_psb(&[&bytes], emote_key_from_header(&bytes))?;
+        let mut main = Some(puppet.crossfade_indexed_action(None, 31, 24., 1.)?);
+        let mut idle = Some(168);
+        for _ in 0..150 {
+            advance_pose(&mut puppet, 40, &mut main, &mut idle)?;
+        }
+        assert_eq!(main.as_deref(), Some("o2_001"));
+        assert_eq!(idle, Some(168));
+        puppet.stop_sdk_timeline("o2_001")?;
+        advance_pose(&mut puppet, 0, &mut main, &mut idle)?;
+        assert_eq!(main.as_deref(), Some("g4_000"));
+        assert_eq!(idle, None);
+        Ok(())
+    }
 
     #[test]
     fn continuing_portrait_uses_the_whole_native_timer_interval() {

@@ -70,10 +70,8 @@ impl Viewer {
     pub fn model_origin_y(&self) -> f32 {
         // The player scales about a moving vertical pivot before applying the
         // front/side view offset. Both native coordinate writes truncate.
-        let scale = f32::from(self.scene.scale) / 100.;
-        let pivot = ((1. - scale) * -50. + scale * 400.).trunc();
         let offset = self.zoom * if self.stance < 3 { 150. } else { 180. };
-        360. + pivot + offset.trunc()
+        self.scene.model_origin_y() + offset.trunc()
     }
     pub fn refresh(&mut self) {
         let side = if self.stance < 3 { "A" } else { "B" };
@@ -88,6 +86,7 @@ impl Viewer {
         } else {
             self.face - 7
         }));
+        self.scene.overlays = self.layers().map(Some);
         self.scene.pose = self.action.map(|a| {
             (0..184)
                 .filter(|i| ![29, 75, 121, 167].contains(i))

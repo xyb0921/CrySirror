@@ -48,6 +48,11 @@ impl crate::ElunaPuppet {
         Ok(())
     }
 
+    /// Query the native player after Progress, including loops and unfinished fades.
+    pub fn is_sdk_timeline_playing(&self, name: &str) -> bool {
+        self.runtime.runtime.inner.is_timeline_playing(name)
+    }
+
     /// Native SetVariable(name, value, 0, 0). Control targets change now;
     /// their output and the drawable scene are published by the next Update.
     /// The PuppetSource editor/baker setter separately supports immediate resampling.

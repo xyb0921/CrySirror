@@ -16,8 +16,40 @@ pub struct Scene {
     pub portrait: Option<String>,
     pub pose: Option<usize>,
     pub idle: Option<usize>,
+    /// MES command PCs distinguish a new request for the same timeline.
+    pub pose_pc: Option<usize>,
+    pub idle_pc: Option<usize>,
     pub face: Option<usize>,
+    /// Parallel SDK tracks for the arm and blush slots on the selected model.
+    pub overlays: [Option<usize>; 2],
     pub scale: u8,
+}
+
+impl Scene {
+    /// Story and Viewer create these standing models about the same scaled pivot.
+    pub fn model_origin_y(&self) -> f32 {
+        let scale = f32::from(self.scale) / 100.;
+        super::profile::CANVAS[1] as f32 * 0.5 + ((1. - scale) * -50. + scale * 400.).trunc()
+    }
+}
+
+struct StandingModels {
+    banks: [String; 2],
+    face: usize,
+    arm: Option<usize>,
+    blush: usize,
+}
+
+impl StandingModels {
+    fn publish(&self, scene: &mut Scene) {
+        let second = self.face >= 8;
+        scene.portrait = Some(self.banks[usize::from(second)].clone());
+        scene.face = Some(if second { self.face - 7 } else { self.face });
+        scene.overlays = [
+            self.arm.map(|arm| arm + if second { 9 } else { 10 }),
+            Some(self.blush + if second { 7 } else { 8 }),
+        ];
+    }
 }
 pub struct Page {
     pub scene: Scene,
@@ -117,7 +149,8 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
         .context("invalid opening instruction range")?;
     let mut pages = Vec::with_capacity(MESSAGES);
     let mut scene = Scene::default();
-    let mut prev = [Instruction::default(); 7];
+    let mut standing: Option<StandingModels> = None;
+    let mut prev = [Instruction::default(); 8];
     let mut next_label = None;
     let mut speaker = None;
     let mut voice = None;
@@ -128,7 +161,7 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
     while !cursor.is_empty() {
         let pc = boundary - cursor.len();
         let ins = instruction(code, pc, &mut cursor)?;
-        let [value, plane, kind, family, selector, expression, call] = prev;
+        let [extra, value, plane, kind, family, selector, expression, call] = prev;
         let [b, c, d] = [selector, expression, call];
         match ins.op {
             0x19 => {
@@ -155,18 +188,29 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
                 scene.music = Some(u8::try_from(c.integer)?);
             }
             0x17 if d.op == 50 && d.integer == 35 && c.op == 51 => {
-                scene.portrait = Some(member(code, c.pc, "data", ".PSB")?);
-                // ... scale, plane, afternoon model, morning model, library 35.
+                // Library 35 passes both expression banks and the plane to library 36.
                 ensure!(
-                    kind.op == 50 && family.op == 50 && family.integer == 0,
+                    kind.op == 50 && family.op == 50 && family.integer == 0 && b.op == 51,
                     "invalid portrait arguments"
                 );
                 scene.scale = u8::try_from(kind.integer)?;
                 scene.pose = None;
                 scene.idle = None;
-                scene.face = None;
+                scene.pose_pc = None;
+                scene.idle_pc = None;
+                let models = StandingModels {
+                    banks: [member(code, c.pc, "data", ".PSB")?, member(code, b.pc, "data", ".PSB")?],
+                    face: 0,
+                    arm: None,
+                    blush: 0,
+                };
+                models.publish(&mut scene);
+                standing = Some(models);
             }
-            0x17 if d.op == 50 && matches!(d.integer, 38 | 39) => scene.portrait = None,
+            0x17 if d.op == 50 && matches!(d.integer, 38 | 39) => {
+                standing = None;
+                scene.portrait = None;
+            }
             0x18 if call.op == 50
                 && call.integer == 29
                 && expression.op == 0x34
@@ -176,15 +220,36 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
                 && family.integer == 10
                 && kind.op == 50
                 && plane.op == 50
-                && plane.integer == 0
                 && value.op == 50 =>
             {
                 match kind.integer {
-                    13 => scene.idle = usize::try_from(value.integer).ok(),
-                    14 => scene.face = usize::try_from(value.integer).ok(),
-                    15 => {
+                    // Kind 1 pushes plane, blush and face before the subcommand.
+                    1 if extra.op == 50 && extra.integer == 0 => {
+                        if let Some(models) = &mut standing {
+                            ensure!((0..14).contains(&plane.integer) && (0..=1).contains(&value.integer),
+                                "unsupported standing face or blush at {pc:#x}");
+                            models.face = plane.integer as usize;
+                            models.blush = value.integer as usize;
+                            models.publish(&mut scene);
+                        }
+                    }
+                    13 if plane.integer == 0 => {
+                        scene.idle = usize::try_from(value.integer).ok();
+                        scene.idle_pc = Some(pc);
+                    }
+                    // Kind 14 writes the arm track in each model's own difference table.
+                    14 if plane.integer == 0 => {
+                        if let Some(models) = &mut standing {
+                            ensure!((0..3).contains(&value.integer), "unsupported standing arm at {pc:#x}");
+                            models.arm = Some(value.integer as usize);
+                            models.publish(&mut scene);
+                        }
+                    }
+                    15 if plane.integer == 0 => {
                         scene.pose = usize::try_from(value.integer).ok();
+                        scene.pose_pc = Some(pc);
                         scene.idle = None;
+                        scene.idle_pc = None;
                     }
                     _ => {}
                 }
@@ -213,7 +278,7 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
             _ => {}
         }
         prev.rotate_left(1);
-        prev[6] = ins;
+        prev[7] = ins;
     }
     ensure!(
         pages.len() == MESSAGES && next_label.is_none(),
@@ -285,6 +350,14 @@ mod tests {
             code.push(50);
             code.extend(n.to_be_bytes());
         };
+        let portrait_command = |code: &mut Vec<u8>, args: &[i32]| {
+            for &arg in args.iter().chain(&[10, 30]) {
+                integer(code, arg);
+            }
+            code.push(0x34);
+            integer(code, 29);
+            code.push(24);
+        };
         code.extend(b"\x33bg.akb\0");
         for i in 0..MESSAGES {
             offset(&mut labels, &code);
@@ -302,21 +375,20 @@ mod tests {
                 integer(&mut code, 7);
                 integer(&mut code, 13);
                 code.push(23);
-                for (kind, index) in [(15, 31), (13, 168)] {
-                    for arg in [index, 0, kind, 10, 30] {
-                        integer(&mut code, arg);
-                    }
-                    code.push(0x34);
-                    integer(&mut code, 29);
-                    code.push(24);
+                integer(&mut code, 50);
+                integer(&mut code, 0);
+                code.extend(b"\x33secondary.psb\0\x33primary.psb\0");
+                integer(&mut code, 35);
+                code.push(23);
+                for (kind, index) in [(14, 2), (15, 31), (13, 168)] {
+                    portrait_command(&mut code, &[index, 0, kind]);
                 }
             } else if i == 1 {
-                for arg in [2, 0, 15, 10, 30] {
-                    integer(&mut code, arg);
-                }
-                code.push(0x34);
-                integer(&mut code, 29);
-                code.push(24);
+                portrait_command(&mut code, &[2, 0, 15]);
+                portrait_command(&mut code, &[0, 1, 9, 1]);
+                portrait_command(&mut code, &[1, 0, 14]);
+            } else if i == 2 {
+                portrait_command(&mut code, &[0, 0, 0, 1]);
             }
         }
         offset(&mut labels, &code);
@@ -326,6 +398,11 @@ mod tests {
         assert_eq!(pages[1].effect.as_deref(), Some("silky/effect/CHIME.WAV"));
         assert_eq!(pages[1].scene.background, "silky/layer/NEXT.AKB");
         assert_eq!(pages[1].scene.music, Some(7));
+        // The native load starts the first face. Subcommand 14 changes arms.
+        assert_eq!(pages[1].scene.face, Some(0));
+        assert_eq!(pages[1].scene.model_origin_y(), 535.);
+        assert_eq!(pages[1].scene.portrait.as_deref(), Some("silky/data/PRIMARY.PSB"));
+        assert_eq!(pages[1].scene.overlays, [Some(12), Some(8)]);
         assert_eq!(
             (pages[1].scene.pose, pages[1].scene.idle),
             (Some(31), Some(168))
@@ -333,6 +410,12 @@ mod tests {
         assert_eq!((pages[2].scene.pose, pages[2].scene.idle), (Some(2), None));
         assert!(pages[2].effect.is_none());
         assert_eq!(pages[2].scene.music, Some(7));
+        assert_eq!(pages[2].scene.portrait.as_deref(), Some("silky/data/SECONDARY.PSB"));
+        assert_eq!(pages[2].scene.face, Some(2));
+        assert_eq!(pages[2].scene.overlays, [Some(10), Some(8)]);
+        assert_eq!(pages[3].scene.portrait.as_deref(), Some("silky/data/PRIMARY.PSB"));
+        assert_eq!(pages[3].scene.face, Some(0));
+        assert_eq!(pages[3].scene.overlays, [Some(11), Some(8)]);
     }
     #[test]
     fn compact_kana_does_not_expand_a_double_byte_trail() {
