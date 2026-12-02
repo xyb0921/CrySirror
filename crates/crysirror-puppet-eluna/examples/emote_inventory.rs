@@ -10,7 +10,11 @@ use eluna::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
-fn count_blends(value: &PsbValue, counts: &mut BTreeMap<i64, usize>) {
+fn count_blends(
+    value: &PsbValue,
+    counts: &mut BTreeMap<i64, usize>,
+    parameters: &mut BTreeMap<i64, Vec<f32>>,
+) {
     match value {
         PsbValue::Object(fields) => {
             for (name, child) in fields {
@@ -18,13 +22,19 @@ fn count_blends(value: &PsbValue, counts: &mut BTreeMap<i64, usize>) {
                     && let PsbValue::Int(mode) = child
                 {
                     *counts.entry(*mode).or_default() += 1;
+                    if let Some(bp) = value.field_f32("bp") {
+                        let values = parameters.entry(*mode).or_default();
+                        if bp.is_finite() && !values.contains(&bp) {
+                            values.push(bp);
+                        }
+                    }
                 }
-                count_blends(child, counts);
+                count_blends(child, counts, parameters);
             }
         }
         PsbValue::List(items) => {
             for item in items {
-                count_blends(item, counts);
+                count_blends(item, counts, parameters);
             }
         }
         _ => {}
@@ -45,7 +55,8 @@ fn inspect(path: &Path) -> Result<Value> {
     let (_, psb) = PsbFile::parse_normalized(&bytes, &options)?;
     let (schema, _) = load_emote_static_scene(&psb)?;
     let mut blends = BTreeMap::new();
-    count_blends(&psb.root, &mut blends);
+    let mut parameters = BTreeMap::new();
+    count_blends(&psb.root, &mut blends, &mut parameters);
     let timelines = collect_emote_timelines(&psb);
     let mains: Vec<_> = timelines
         .iter()
@@ -89,7 +100,8 @@ fn inspect(path: &Path) -> Result<Value> {
         })
         .collect();
     let mut model = json!({"version":psb.version,"resources":psb.resources.len(),"extra_resources":psb.extra_resources.len(),
-        "object":schema.base_object,"spec":schema.spec,"tracks":tracks,"textures":textures,"authored_blends":blends});
+        "object":schema.base_object,"spec":schema.spec,"tracks":tracks,"textures":textures,"authored_blends":blends,
+        "authored_blend_parameters":parameters});
     match sample(&bytes, key, &mains, diff_count) {
         Ok(frames) => model["frame_samples"] = Value::Array(frames),
         Err(e) => model["frame_error"] = Value::String(format!("{e:#}")),

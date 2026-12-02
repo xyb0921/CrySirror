@@ -21,7 +21,7 @@ struct BackdropOut {
 @group(1) @binding(0) var backdrop: texture_2d<f32>;
 // A covered part uses slot 1 for coverage. A destination-reading part uses
 // slot 1 for the colour snapshot, and slot 2 for the independent coverage.
-@group(2) @binding(0) var darken_coverage: texture_2d<f32>;
+@group(2) @binding(0) var destination_coverage: texture_2d<f32>;
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var image_sampler: sampler;
 
@@ -66,16 +66,29 @@ fn mask_factor(value: f32) -> f32 {
 @vertex fn vs_backdrop(i: In, @location(3) origin: vec2<u32>) -> BackdropOut {
     return BackdropOut(vec4<f32>(i.position, 0.0, 1.0), i.uv, i.color, origin);
 }
-@fragment fn fs_darken(i: BackdropOut) -> @location(0) vec4<f32> {
-    let src = part_sample(i.uv) * i.color;
-    let dst = textureLoad(backdrop, vec2<i32>(i.position.xy) - vec2<i32>(i.origin), 0);
-    return vec4<f32>(mix(dst.rgb, min(src.rgb * dst.a, dst.rgb), src.a), dst.a);
+override destination_effect: u32 = 0u;
+fn composite_destination(src: vec4<f32>, dst: vec4<f32>, coverage: f32) -> vec4<f32> {
+    var effected = min(src.rgb * dst.a, dst.rgb);
+    if destination_effect == 1u {
+        effected = min(vec3<f32>(1.0), dst.rgb / max(vec3<f32>(1e-21), 1.0 - src.rgb));
+    } else if destination_effect == 2u || destination_effect == 3u {
+        let selector = select(dst.rgb, src.rgb, destination_effect == 3u);
+        effected = select(2.0 * src.rgb * dst.rgb,
+                          1.0 - 2.0 * (1.0 - src.rgb) * (1.0 - dst.rgb),
+                          selector >= vec3<f32>(0.5));
+    }
+    return vec4<f32>(mix(dst.rgb, effected, src.a * coverage), dst.a);
 }
-@fragment fn fs_darken_covered(i: BackdropOut) -> @location(0) vec4<f32> {
+@fragment fn fs_destination(i: BackdropOut) -> @location(0) vec4<f32> {
     let src = part_sample(i.uv) * i.color;
     let dst = textureLoad(backdrop, vec2<i32>(i.position.xy) - vec2<i32>(i.origin), 0);
-    let coverage = mask_factor(textureLoad(darken_coverage, vec2<i32>(i.position.xy), 0).r);
-    return vec4<f32>(mix(dst.rgb, min(src.rgb * dst.a, dst.rgb), src.a * coverage), dst.a);
+    return composite_destination(src, dst, 1.0);
+}
+@fragment fn fs_destination_covered(i: BackdropOut) -> @location(0) vec4<f32> {
+    let src = part_sample(i.uv) * i.color;
+    let dst = textureLoad(backdrop, vec2<i32>(i.position.xy) - vec2<i32>(i.origin), 0);
+    let coverage = mask_factor(textureLoad(destination_coverage, vec2<i32>(i.position.xy), 0).r);
+    return composite_destination(src, dst, coverage);
 }
 @fragment fn fs_coverage(i: Out) -> @location(0) vec4<f32> {
     let alpha = textureSample(image, image_sampler, i.uv).a * i.color.a;

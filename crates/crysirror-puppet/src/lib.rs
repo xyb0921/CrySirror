@@ -122,6 +122,19 @@ pub enum PartBlend {
     Screen,
     /// Darken covered RGB channels toward their minimum, preserving destination alpha.
     Darken,
+    /// Interpolate the current canvas RGB toward a color dodge, retaining canvas alpha.
+    ColorDodge,
+    /// Multiply or screen depending on the current canvas RGB channel.
+    Overlay,
+    /// Multiply or screen depending on the modulated source RGB channel.
+    HardLight,
+}
+
+impl PartBlend {
+    /// These equations sample the canvas contents immediately preceding the part.
+    pub fn reads_destination(self) -> bool {
+        matches!(self, Self::Darken | Self::ColorDodge | Self::Overlay | Self::HardLight)
+    }
 }
 
 /// A textured triangle mesh.

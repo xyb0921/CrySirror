@@ -47,6 +47,44 @@ struct Step {
 
 const CANVAS: [u32; 2] = [1280, 720];
 
+fn write_source_draws(puppet: &ElunaPuppet, path: &Path) -> Result<()> {
+    let Some(scene) = puppet.presented_scene() else {
+        return Ok(());
+    };
+    let draws: Vec<_> = scene
+        .sprites
+        .iter()
+        .map(|s| {
+            json!({
+                "key":s.draw_frame_info.native_draw_key, "texture":s.texture_resource_index,
+                "uv":[s.uv_left, s.uv_top, s.uv_right, s.uv_bottom],
+                "blend_mode":s.blend_mode, "blend_parameter":s.blend_parameter,
+                "visible":s.visible, "opacity":s.opacity,
+                "pass":format!("{:?}", s.draw_frame_info.pass),
+                "clip":s.draw_frame_info.clip_rect,
+                "stencil_parent":s.draw_frame_info.stencil_parent_native_key,
+                "stencil_phase":s.draw_frame_info.stencil_phase,
+            })
+        })
+        .collect();
+    serde_json::to_writer(
+        BufWriter::new(File::create(path.with_extension("draws.json"))?),
+        &draws,
+    )?;
+    let layers: Vec<_> = scene.layer_states.iter().map(|s| {
+        let l = &s.draw_frame_info;
+        json!({"key":l.native_draw_key,"type":l.layer_type,"path":l.path,
+            "ready":l.ready_to_draw,"parent_mask_path":l.parent_mask_path,
+            "stencil_parent":l.stencil_parent_native_key,"phase":l.stencil_phase,
+            "stencil_type":l.stencil_type,"sources":scene.composite_mask_sources_by_key.get(&l.native_draw_key)})
+    }).collect();
+    serde_json::to_writer(
+        BufWriter::new(File::create(path.with_extension("layers.json"))?),
+        &layers,
+    )?;
+    Ok(())
+}
+
 fn capture(
     renderer: &mut Renderer,
     rt: &mut Runtime,
@@ -87,9 +125,11 @@ fn main() -> Result<()> {
     if let Some(times) = recorded {
         let updates: u64 = plan.steps.iter().map(|step| u64::from(step.frames)).sum();
         ensure!(
-            plan.tick_ms.is_none() && times.first() == Some(&0)
+            plan.tick_ms.is_none()
+                && times.first() == Some(&0)
                 && times.len() as u64 == updates + 1
-                && times.windows(2).all(|pair| pair[1].checked_sub(pair[0])
+                && times.windows(2).all(|pair| pair[1]
+                    .checked_sub(pair[0])
                     .is_some_and(|dt| dt <= i32::MAX as u64)),
             "update_times_ms must start at zero and supply one monotone timestamp per update, without tick_ms"
         );
@@ -150,7 +190,8 @@ fn main() -> Result<()> {
         if let Some(times) = recorded {
             return times[tick as usize];
         }
-        plan.tick_ms.map_or_else(|| tick * 1000 / 60, |ms| tick * u64::from(ms.get()))
+        plan.tick_ms
+            .map_or_else(|| tick * 1000 / 60, |ms| tick * u64::from(ms.get()))
     };
     puppet.stop_sdk_timeline("")?;
     for (stage, step) in plan.steps.into_iter().enumerate() {
@@ -207,6 +248,7 @@ fn main() -> Result<()> {
             )?;
             writeln!(log)?;
             if step.images.contains(&frame) {
+                write_source_draws(&puppet, &out.join(format!("{stage}-{frame}")))?;
                 capture(
                     &mut renderer,
                     &mut rt,

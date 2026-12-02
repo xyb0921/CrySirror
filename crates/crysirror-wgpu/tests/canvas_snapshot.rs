@@ -724,6 +724,46 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
         }
     }
 
+    // The D3D9 destination-reading dodge writes RGB once and retains alpha.
+    // The second overlapping part must observe the first part's masked output.
+    let mut dodge_frame = frame.clone();
+    dodge_frame.stored_rgb = true;
+    dodge_frame.coverage_masks = true;
+    for (index, color, blend) in [
+        (0, [1.; 4], PartBlend::ColorDodge),
+        (1, [0.4, 0.4, 0.4, 1.], PartBlend::Normal),
+        (2, [1., 1., 1., 0.5], PartBlend::Normal),
+        (3, [0., 0.2, 0.8, 0.5], PartBlend::ColorDodge),
+        (4, [0.5, 0., 0., 1.], PartBlend::ColorDodge),
+    ] {
+        let part = &mut dodge_frame.parts[index];
+        part.colors.fill(color);
+        part.blend = blend;
+    }
+    rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(dodge_frame)).unwrap();
+    let gpu = capture(&mut rt, &mut renderer);
+    assert_eq!(gpu.get_pixel(1, 5).0, [0; 4]);
+    for (x, expected) in [(4, [102u8, 102, 102]), (6, [102, 108, 140]),
+                          (9, [204, 108, 140]), (11, [204, 102, 102])] {
+        let actual = gpu.get_pixel(x, 5).0;
+        assert_eq!(actual[3], 255);
+        assert!(expected.into_iter().zip(actual).all(|(e, a)| e.abs_diff(a) <= 2),
+                "color dodge x={x}: {actual:?}, expected {expected:?}");
+    }
+    for (mode, rgb) in [(PartBlend::Overlay, [66u8, 189, 128]),
+                        (PartBlend::HardLight, [112u8, 143, 128])] {
+        let probe = PuppetFrame {
+            size: [16., 16.], stored_rgb: true, textures: vec![asset.into()],
+            parts: vec![quad("base", 1., 14., [0.2, 0.8, 0.5, 1.], PartBlend::Normal),
+                        quad("effect", 2., 12., [0.8, 0.2, 0.5, 0.5], mode)],
+            ..Default::default()
+        };
+        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(probe)).unwrap();
+        let pixel = capture(&mut rt, &mut renderer).get_pixel(6, 5).0;
+        assert_eq!(pixel[3], 255);
+        assert!(rgb.into_iter().zip(pixel).all(|(e, a)| e.abs_diff(a) <= 2), "{mode:?}: {pixel:?}");
+    }
+
     // The CPU snapshot supports unmasked meshes. Feed both implementations the
     // same texture and frame, including vertex modulation and a Darken overlap.
     use crysirror_puppet::cpu_snapshot::{MeshSnapshot, SnapshotTexture};

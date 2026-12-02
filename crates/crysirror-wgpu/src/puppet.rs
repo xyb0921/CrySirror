@@ -64,7 +64,7 @@ fn blend_state(b: PartBlend) -> Option<wgpu::BlendState> {
     let keep_alpha = C { src_factor: F::Zero, dst_factor: F::One, operation: O::Add };
     let over = C { src_factor: F::One, dst_factor: F::OneMinusSrcAlpha, operation: O::Add };
     Some(match b {
-        PartBlend::Darken => return None, // Shader writes the final premultiplied colour.
+        PartBlend::Darken | PartBlend::ColorDodge | PartBlend::Overlay | PartBlend::HardLight => return None, // Shader writes the final premultiplied colour.
         PartBlend::Normal => wgpu::BlendState { color: over, alpha: over },
         PartBlend::Add => wgpu::BlendState { color: C { src_factor: F::One, dst_factor: F::One, operation: O::Add }, alpha: keep_alpha },
         PartBlend::Subtract => wgpu::BlendState {
@@ -121,18 +121,24 @@ impl PuppetRenderer {
             let buffered = [Some(vertex.clone()), Some(region_origin.clone())];
             let covered = matches!(mask, ClipMode::Coverage | ClipMode::InverseCoverage);
             let (vs, fs, layout, buffers) = match (mode, covered) {
-                (Some(PartBlend::Darken), true) => ("vs_backdrop", "fs_darken_covered", &covered_backdrop_layout, buffered.as_slice()),
-                (Some(PartBlend::Darken), false) => ("vs_backdrop", "fs_darken", &backdrop_layout, buffered.as_slice()),
+                (Some(b), true) if b.reads_destination() => ("vs_backdrop", "fs_destination_covered", &covered_backdrop_layout, buffered.as_slice()),
+                (Some(b), false) if b.reads_destination() => ("vs_backdrop", "fs_destination", &backdrop_layout, buffered.as_slice()),
                 (Some(_), true) => ("vs_part", "fs_covered", &backdrop_layout, plain.as_slice()),
                 (Some(_), false) => ("vs_part", "fs_part", &layout, plain.as_slice()),
                 (None, true) => ("vs_part", "fs_coverage", &layout, plain.as_slice()),
                 (None, false) => ("vs_part", "fs_mask", &layout, plain.as_slice()),
             };
+            let destination_effect = match mode {
+                Some(PartBlend::ColorDodge) => 1.,
+                Some(PartBlend::Overlay) => 2.,
+                Some(PartBlend::HardLight) => 3.,
+                _ => 0.,
+            };
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), buffers, compilation_options: Default::default() },
-                fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some(fs), targets: &[Some(target)], compilation_options: wgpu::PipelineCompilationOptions { constants: &[("stored_channels", f64::from(stored)), ("invert_coverage", f64::from(mask == ClipMode::InverseCoverage))], ..Default::default() } }),
+                fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some(fs), targets: &[Some(target)], compilation_options: wgpu::PipelineCompilationOptions { constants: &[("stored_channels", f64::from(stored)), ("invert_coverage", f64::from(mask == ClipMode::InverseCoverage)), ("destination_effect", destination_effect)], ..Default::default() } }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: ds,
                 multisample: Default::default(),
@@ -140,7 +146,7 @@ impl PuppetRenderer {
             })
         };
         let mut parts = HashMap::new();
-        for b in [PartBlend::Normal, PartBlend::Add, PartBlend::Subtract, PartBlend::Multiply, PartBlend::Screen, PartBlend::Darken] {
+        for b in [PartBlend::Normal, PartBlend::Add, PartBlend::Subtract, PartBlend::Multiply, PartBlend::Screen, PartBlend::Darken, PartBlend::ColorDodge, PartBlend::Overlay, PartBlend::HardLight] {
             for (s, compare) in [
                 (ClipMode::None, wgpu::CompareFunction::Always),
                 (ClipMode::Inside, wgpu::CompareFunction::Equal),
@@ -249,7 +255,7 @@ impl PuppetRenderer {
             let ox = (size[0] as f32 - f.size[0] * s) * 0.5;
             let oy = (size[1] as f32 - f.size[1] * s) * 0.5;
             for p in &f.parts {
-                if p.visible && p.blend == PartBlend::Darken
+                if p.visible && p.blend.reads_destination()
                     && let Some(region) = Region::clipped(&p.positions, s, [ox, oy], size)
                 {
                     backdrop_extent = [0, 1].map(|axis| backdrop_extent[axis].max(region.extent[axis]));
@@ -378,7 +384,7 @@ impl PuppetRenderer {
                     continue;
                 }
                 let mut instance = 0;
-                if p.blend == PartBlend::Darken {
+                if p.blend.reads_destination() {
                     let Some(&(slot, (part, _))) = regions.peek() else {
                         next_part += 1;
                         continue;
@@ -422,13 +428,13 @@ impl PuppetRenderer {
                 };
                 pass.set_pipeline(&self.parts[&(p.blend, mode, stored_channels)]);
                 pass.set_bind_group(0, tex, &[]);
-                if p.blend == PartBlend::Darken {
+                if p.blend.reads_destination() {
                     pass.set_bind_group(1, &self.backdrop.as_ref().unwrap().bind, &[]);
                     pass.set_vertex_buffer(1, origin_buffer.as_ref().unwrap().slice(..));
                     regions.next();
                 }
                 if use_coverage && !p.masks.is_empty() {
-                    let slot = if p.blend == PartBlend::Darken { 2 } else { 1 };
+                    let slot = if p.blend.reads_destination() { 2 } else { 1 };
                     pass.set_bind_group(slot, &self.coverage.as_ref().unwrap().1, &[]);
                 }
                 pass.draw_indexed(ranges[next_part].clone(), 0, instance..instance + 1);

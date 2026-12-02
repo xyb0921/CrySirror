@@ -1616,19 +1616,15 @@ fn resolve_composite_mask_owners(
             };
             match source.draw_frame_info.layer_type {
                 0 => {
-                    // Native second pass tests source LayerInfo+728. For a
-                    // type-0 layer this is set only when the ordinary drawable
-                    // was active and had geometry (LayerInfo+132). A visible
-                    // emitted sprite is the portable equivalent.
-                    if sprite_by_key
-                        .get(&source.draw_frame_info.native_draw_key)
-                        .is_some_and(|sprite| sprite.visible && sprite.opacity > 0.0)
-                        && !resolved.contains(&source.path)
+                    // The native stencil pass replays emitted geometry with
+                    // texture alpha even when the source color draw is transparent.
+                    if sprite_by_key.contains_key(&source.draw_frame_info.native_draw_key)
+                        && !resolved_keys.contains(&source.draw_frame_info.native_draw_key)
                     {
-                        resolved.push(source.path.clone());
-                        if !resolved_keys.contains(&source.draw_frame_info.native_draw_key) {
-                            resolved_keys.push(source.draw_frame_info.native_draw_key.clone());
+                        if !resolved.contains(&source.path) {
+                            resolved.push(source.path.clone());
                         }
+                        resolved_keys.push(source.draw_frame_info.native_draw_key.clone());
                     }
                 }
                 3 => {
@@ -7881,6 +7877,18 @@ mod tests {
         apply_ready_to_draw_specialized_pass(&mut states, 0, 2, &mut sprites, 0);
         assert_eq!(states[1].draw_frame_info.stencil_parent_path.as_deref(), Some("mask"));
         assert_eq!(states[1].draw_frame_info.stencil_parent_native_key, Some(vec![7]));
+    }
+
+    #[test]
+    fn invisible_type0_geometry_contributes_to_a_referenced_stencil() {
+        let owner = test_runtime_layer_state("stencil", "0", &[0], "stencil", 12, 5);
+        let source = test_runtime_layer_state("crop", "1", &[1], "crop", 0, 0);
+        let mut mask = test_runtime_sprite("crop", &[1], "crop");
+        mask.visible = false;
+        mask.opacity = 0.0;
+        let refs = BTreeMap::from([("stencil".to_owned(), vec!["crop".to_owned()])]);
+        let (_, sources, _) = resolve_composite_mask_owners(&[mask], &[owner, source], &refs);
+        assert_eq!(sources.get(&vec![0]), Some(&vec![vec![1]]));
     }
 
     #[test]

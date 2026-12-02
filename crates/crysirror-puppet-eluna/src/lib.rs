@@ -316,6 +316,9 @@ fn blend(mode: u32) -> PartBlend {
         // Buffered mode 0x108 takes the per-channel minimum against the
         // existing puppet colour and uses texture alpha as its strength.
         0x108 => PartBlend::Darken,
+        0x102 => PartBlend::Overlay,
+        0x103 => PartBlend::HardLight,
+        0x105 => PartBlend::ColorDodge,
         _ => PartBlend::Normal,
     }
 }
@@ -488,6 +491,10 @@ mod tests {
         assert_eq!(blend_for_native_mode(3), PartBlend::Multiply);
         assert_eq!(blend_for_native_mode(0x118), PartBlend::Darken);
         assert_eq!(blend_for_native_mode(0x108), PartBlend::Darken);
+        assert_eq!(blend_for_native_mode(0x105), PartBlend::ColorDodge);
+        assert_eq!(blend_for_native_mode(0x115), PartBlend::ColorDodge);
+        assert_eq!(blend_for_native_mode(0x112), PartBlend::Overlay);
+        assert_eq!(blend_for_native_mode(0x113), PartBlend::HardLight);
         assert_eq!(blend_for_native_mode(4), PartBlend::Screen);
         // High nibble 0x10 (MODULATE2X) does not change the equation.
         assert_eq!(blend_for_native_mode(0x11), PartBlend::Add);

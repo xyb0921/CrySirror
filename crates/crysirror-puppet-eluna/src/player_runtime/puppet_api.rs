@@ -99,6 +99,11 @@ impl crate::ElunaPuppet {
             [scale, 0., 0., scale, size[0] * 0.5 + x, size[1] * 0.5 + y])
     }
 
+    /// Immutable scene behind the last published SDK frame, for native draw diagnostics.
+    pub fn presented_scene(&self) -> Option<&EmoteStaticScene> {
+        self.runtime.presented.as_ref().map(|pose| pose.scene.as_ref())
+    }
+
     /// Active timelines and their current SDK blend weights, including fades.
     pub fn playing_timeline_weights(&self) -> BTreeMap<String, f32> {
         let player = &self.runtime.runtime.inner;

@@ -291,6 +291,9 @@ fn sample_xy(t: &SnapshotTexture, x: f32, y: f32, table: &[f32; 256]) -> [f32; 4
 #[inline]
 fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend) {
     let a = src[3];
+    if a == 0. {
+        return;
+    }
     for i in 0..3 {
         dst[i] = match mode {
             PartBlend::Normal => src[i] + dst[i] * (1. - a),
@@ -301,6 +304,22 @@ fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend) {
             // Both inputs are premultiplied. Interpolate toward the minimum
             // straight colour at the existing destination coverage.
             PartBlend::Darken => dst[i] - (a * dst[i] - dst[3] * src[i]).max(0.),
+            PartBlend::Overlay | PartBlend::HardLight => {
+                let source = src[i] / a;
+                let dest = dst[i];
+                let selector = if mode == PartBlend::Overlay { dest } else { source };
+                let effected = if selector >= 0.5 {
+                    1. - 2. * (1. - source) * (1. - dest)
+                } else {
+                    2. * source * dest
+                };
+                dest + a * (effected - dest)
+            }
+            PartBlend::ColorDodge => {
+                let source = src[i] / a;
+                let dodged = (dst[i] / (1. - source).max(1e-21)).min(1.);
+                dst[i] + a * (dodged - dst[i])
+            }
         };
     }
     if mode == PartBlend::Normal {
@@ -312,6 +331,31 @@ fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend) {
 mod tests {
     use super::*;
     use crate::FramePart;
+    #[test]
+    fn color_dodge_reads_stored_destination_and_keeps_alpha() {
+        let mut dst = [0.4, 0.4, 0.4, 0.5];
+        blend(&mut dst, [0., 0.1, 0.4, 0.5], PartBlend::ColorDodge);
+        for (channel, expected) in dst.into_iter().zip([0.4, 0.45, 0.7, 0.5]) {
+            assert!((channel - expected).abs() < 1e-6);
+        }
+        let mut clear = [0.; 4];
+        blend(&mut clear, [1.; 4], PartBlend::ColorDodge);
+        assert_eq!(clear, [0.; 4]);
+    }
+    #[test]
+    fn overlay_and_hard_light_choose_the_branch_per_channel_before_alpha() {
+        let src = [0.4, 0.1, 0.25, 0.5];
+        for (mode, expected) in [
+            (PartBlend::Overlay, [0.26, 0.74, 0.5]),
+            (PartBlend::HardLight, [0.44, 0.56, 0.5]),
+        ] {
+            let mut dst = [0.2, 0.8, 0.5, 0.9];
+            blend(&mut dst, src, mode);
+            assert_eq!(dst[3], 0.9);
+            for (v,e) in dst.into_iter().zip(expected) { assert!((v-e).abs() < 1e-6); }
+        }
+    }
+
     fn quad(color: [f32; 4]) -> FramePart {
         FramePart {
             id: "quad".into(),
@@ -406,6 +450,9 @@ mod tests {
             PartBlend::Multiply,
             PartBlend::Screen,
             PartBlend::Darken,
+            PartBlend::ColorDodge,
+            PartBlend::Overlay,
+            PartBlend::HardLight,
         ] {
             for rect in [
                 [-1.25, -0.5, 6.5, 5.75],

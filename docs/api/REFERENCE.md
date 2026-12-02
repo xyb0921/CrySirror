@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `cc9787d1597f620e`
+API fingerprint: `1711e2ae7b3c5bcf`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -7987,6 +7987,9 @@ Used by: `Part.blend`.
 | `multiply` | — | — |
 | `screen` | — | — |
 | `darken` | — | Darken covered RGB channels toward their minimum, preserving destination alpha. |
+| `color_dodge` | — | Interpolate the current canvas RGB toward a color dodge, retaining canvas alpha. |
+| `overlay` | — | Multiply or screen depending on the current canvas RGB channel. |
+| `hard_light` | — | Multiply or screen depending on the modulated source RGB channel. |
 
 ### Motion
 

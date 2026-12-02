@@ -1,5 +1,12 @@
 # API change log
 
+## `1711e2ae7b3c5bcf` (2026-12-02) — Destination-reading puppet blends
+
+`PartBlend` accepts `color_dodge`, `overlay` and `hard_light`. They apply
+source alpha and mask coverage once and retain destination alpha. Existing
+serialized modes keep their names and equations. Rust consumers that match
+all blend variants must handle these three operations.
+
 ## `cc9787d1597f620e` (2026-12-02) — Puppet colour and clipping profiles
 
 `PuppetRig` and `PuppetFrame` accept `stored_rgb` for filtering and

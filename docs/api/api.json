@@ -28694,6 +28694,24 @@
           "doc": "Darken covered RGB channels toward their minimum, preserving destination alpha.",
           "name": "darken",
           "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Interpolate the current canvas RGB toward a color dodge, retaining canvas alpha.",
+          "name": "color_dodge",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Multiply or screen depending on the current canvas RGB channel.",
+          "name": "overlay",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Multiply or screen depending on the modulated source RGB channel.",
+          "name": "hard_light",
+          "rust_type": ""
         }
       ],
       "name": "PartBlend",
@@ -30729,7 +30747,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "cc9787d1597f620e",
+  "fingerprint": "1711e2ae7b3c5bcf",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {
