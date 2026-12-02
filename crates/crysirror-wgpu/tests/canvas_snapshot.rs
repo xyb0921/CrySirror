@@ -842,6 +842,15 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
         eprintln!("CPU/GPU puppet stored_rgb={stored_rgb} max channel delta {max_delta:?}");
         assert!(max_delta[..3].iter().all(|delta| *delta <= 2) && max_delta[3] == 0);
     }
+    let active = renderer.profile_report().unwrap()["puppets"].clone();
+    for key in ["referenced_sources", "output_textures", "layer_color_targets", "layer_stencil_targets",
+                "coverage_targets", "destination_copies"] {
+        assert_eq!(active[key], 1, "{key}: {active}");
+    }
+    submit(&mut rt, json!({"layers":[{"op":"remove","id":1}]}));
+    capture(&mut rt, &mut renderer);
+    let removed = renderer.profile_report().unwrap()["puppets"].clone();
+    assert!(removed.as_object().unwrap().values().all(|n| n.as_u64() == Some(0)), "{removed}");
 }
 
 #[test]

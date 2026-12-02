@@ -206,6 +206,15 @@ impl PuppetRenderer {
         if self.targets.is_empty() { self.backdrop = None; self.coverage = None; }
     }
 
+    pub(super) fn resource_counts(&self) -> serde_json::Value {
+        serde_json::json!({
+            "layer_color_targets": self.targets.len(),
+            "layer_stencil_targets": self.targets.len(),
+            "coverage_targets": usize::from(self.coverage.is_some()),
+            "destination_copies": usize::from(self.backdrop.is_some()),
+        })
+    }
+
     /// Renders `frame` fitted (aspect preserved, centred) into `output`.
     /// `bind(i)` is the bind group of the frame's texture `i`.
     #[allow(clippy::too_many_arguments)]

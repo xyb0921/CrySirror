@@ -115,11 +115,12 @@ fn capture(
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let export_atlases = args.get(3).is_some_and(|arg| arg == "--textures");
     ensure!(
-        args.len() == 3 || (args.len() == 4 && export_atlases),
-        "usage: emote_trace MODEL.psb PLAN.json NEW_OUTPUT_DIR [--textures]"
+        args.len() >= 3 && args[3..].iter().all(|arg| arg == "--textures" || arg == "--profile-animation"),
+        "usage: emote_trace MODEL.psb PLAN.json NEW_OUTPUT_DIR [--textures] [--profile-animation]"
     );
+    let export_atlases = args[3..].iter().any(|arg| arg == "--textures");
+    let profile_animation = args[3..].iter().any(|arg| arg == "--profile-animation");
     let bytes = fs::read(&args[0])?;
     let plan: Plan = serde_json::from_slice(&fs::read(&args[1])?)?;
     let recorded = plan.update_times_ms.as_deref();
@@ -234,8 +235,15 @@ fn main() -> Result<()> {
             let tick = elapsed + u64::from(frame);
             let ms = time_ms(tick);
             if frame > 0 {
+                let _span = profile_animation.then(|| rt.profiler.span(tick, "emote.sdk_update"));
                 puppet.advance_windows_sdk_ms(ms - time_ms(tick - 1))?;
             }
+            let profiled_frame = if profile_animation && frame > 0 {
+                let _span = rt.profiler.span(tick, "emote.canvas_mesh");
+                Some(puppet.frame_on_canvas(size)?)
+            } else {
+                None
+            };
             if !step.samples.contains(&frame) {
                 continue;
             }
@@ -255,7 +263,10 @@ fn main() -> Result<()> {
                 capture(
                     &mut renderer,
                     &mut rt,
-                    puppet.frame_on_canvas(size)?,
+                    match profiled_frame {
+                        Some(mesh) => mesh,
+                        None => puppet.frame_on_canvas(size)?,
+                    },
                     plan.background_rgba,
                     &out.join(format!("{stage}-{frame}.png")),
                 )?;
@@ -264,5 +275,8 @@ fn main() -> Result<()> {
         elapsed += u64::from(step.frames);
     }
     log.flush()?;
+    if profile_animation {
+        fs::write(out.join("animation-profile.json"), serde_json::to_vec_pretty(&rt.profiler.snapshot())?)?;
+    }
     Ok(())
 }
