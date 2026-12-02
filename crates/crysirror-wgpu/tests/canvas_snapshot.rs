@@ -690,6 +690,7 @@ fn mesh_coverage_preserves_fractional_edges_and_clears_between_mask_sets() {
 fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
     use crysirror_puppet::{FramePart, PartBlend, PuppetFrame};
     let (_root, mut rt, mut renderer) = fixture();
+    renderer.set_intermediate_gpu_profiling(true);
     let asset = "__crysirror/darken-white.png";
     rt.assets.register_generated(ClientId(1), asset, png([255; 4])).unwrap();
     submit(&mut rt, json!({"layers":[{"op":"put","layer":{
@@ -846,6 +847,13 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
     for key in ["referenced_sources", "output_textures", "layer_color_targets", "layer_stencil_targets",
                 "coverage_targets", "destination_copies"] {
         assert_eq!(active[key], 1, "{key}: {active}");
+    }
+    let timing = renderer.profile_report_offline().unwrap();
+    if timing["gpu_timestamps_enabled"] == true {
+        let stages = timing["timings"]["stages"].as_array().unwrap();
+        for name in ["gpu:puppet", "gpu:frame"] {
+            assert!(stages.iter().any(|s| s["name"] == name && s["mean_us"].as_f64().unwrap_or(0.) > 0.), "{name}");
+        }
     }
     submit(&mut rt, json!({"layers":[{"op":"remove","id":1}]}));
     capture(&mut rt, &mut renderer);

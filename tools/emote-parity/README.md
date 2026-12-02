@@ -5,7 +5,9 @@ and the construction of the canvas mesh on every positive-time frame.
 `animation-profile.json` contains CPU durations from the bounded engine
 profiler. These spans exclude presentation and capture readback. For actual
 window timing use the desktop player's `play --profile FILE` option.
-Its renderer report includes GPU timestamp durations and a `puppets` object
+With this option the renderer samples `gpu:puppet` for the intermediate
+puppet submission and `gpu:frame` for the final composition submission.
+Both reuse the bounded query pool. The renderer report includes a `puppets` object
 with referenced sources, output textures, color and stencil targets, mask
 targets and destination copies. The counts describe engine-owned resources;
 driver reservations can remain after the last puppet has exited.

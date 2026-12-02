@@ -608,6 +608,7 @@ impl App {
             caps.alpha_modes
         );
         let mut renderer = Renderer::new(gpu, format);
+        renderer.set_intermediate_gpu_profiling(self.options.profile_path.is_some());
         self.core.rt().set_canvas_image_presenter(true);
         if std::env::var_os("CRYSIRROR_CPU_FRAME_HISTORY").is_none() {
             self.core.rt().host.mesh_frame_history = Some(renderer.mesh_frame_history_provider());
