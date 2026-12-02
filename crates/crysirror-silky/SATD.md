@@ -126,3 +126,17 @@ restart and a backward clock. Original-window timing, remaining portrait
 differences and the later MES controllers remain open. The
 [R19 baseline record](../../docs/validation/silky-kimaten-r19-2026-12-01.md)
 identifies the playable checkpoints and the scope of the repeated tests.
+
+### R20 independent integration and standing portraits, 2026-12-02
+
+The [integration regression](../../docs/validation/silky-kimaten-r20-a.md)
+and [standing-portrait comparison](../../docs/validation/silky-kimaten-r20-b.md)
+cover the installed Windows profile, original and integrated Viewer sequences,
+story posture, active long frames, voice-driven mouth curves and both sides
+of the mouse-release wait. Both differential probes can consume the same
+measured schedule. Unmodified models retain independent random blink onsets.
+The reports quantify the warm process-output phase relative to source-driven
+visuals and the separate delay observed on first use of the audio device.
+
+The general MES interpreter, later room interactions, animated CG, Scene,
+Music and complete interchange of later original saves remain separate work.
