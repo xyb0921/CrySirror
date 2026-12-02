@@ -46,9 +46,28 @@ grid. A 1280-pixel canvas and density 52 produce 25-pixel cells at player
 scales 0.5, 1 and 1.5. A separate 640-pixel target produces 13-pixel cells.
 Isolated driver probes at densities 64, 78, 80 and 100 yield 20, 17, 16
 and 13 pixels respectively. This matches the ceiling of target width
-divided by density. Draw readback at three densities selects texel
+divided by density. Initial readbacks at three densities selected texel
 `cell_start + floor(cell_width/2)` before source and mask coverage. One
-cropped destination in the first case was 175 × 175.
+cropped destination in the first case was 175 × 175. Further readback
+identified a point-sampling exception in odd-sized cells.
+
+For HG010800_0 at update zero, draw 328 copied the preceding canvas rectangle
+(900,350)–(1200,600) byte for byte into a 300 × 250 destination texture.
+Draw 360 evaluated a 12 × 10 grid. Replaying its pixel shader on the same RTX
+4060 with a diagnostic texture encoding integer texel coordinates selected
+local texel (213,162) for the cell (1100,500)–(1125,525). The integer-center
+implementation selects (212,162). The prior canvas RGB values were
+(254,186,185) and (255,208,207) respectively. All 625 pixels after draw 360
+equal the former RGB. The geometry matched within 0.00006 pixels.
+
+Across the entire draw, 33,841 pixels changed. With the shader-selected
+texels, every output was within one RGB level of the line segment between
+its prior color and the sampled color, allowing independent source/mask
+coverage. The fixed center left 1,461 pixels outside that tolerance. In a
+separate numeric ramp with 84 grid/width combinations, 53 of 1,521 sampled
+axis positions selected the adjacent texel. The differing cell is explained
+for this draw. Interpolation weights and every large residual in the corpus
+have not been independently validated by that test.
 
 The WGPU regression deliberately draws a two-column-wide part whose grid
 centers lie outside its geometry. Both CPU and GPU reproduce those
