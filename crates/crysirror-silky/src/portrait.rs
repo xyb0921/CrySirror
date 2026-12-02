@@ -69,6 +69,12 @@ pub struct Portrait {
     cg_face_pc: Option<usize>,
 }
 impl Portrait {
+    pub(crate) fn set_opacity(&self, host: &mut dyn HostServices, client: ClientId, opacity: u8) -> Result<()> {
+        host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[{
+            "op":"set_opacity", "id":LAYER, "opacity":opacity
+        }]}))?)?;
+        Ok(())
+    }
     pub fn active(&self) -> Option<&str> {
         self.shown.as_deref()
     }

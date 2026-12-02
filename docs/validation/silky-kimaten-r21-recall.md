@@ -102,14 +102,14 @@ The following are decoded page counts, not complete scene-window acceptance.
 
 | Recall | Readable prefix | Outstanding behavior |
 | --- | ---: | --- |
-| 01 | 276 | Later transition |
+| 01 | 417 | Complete dialogue projection; full window route not yet exercised |
 | 02 | 81 | Dialogue branch |
-| 03 | 197 | Standing prologue and first dynamic CG reached through normal play. Later transition at 0x15da3 |
+| 03 | 241 | Complete dialogue projection; standing prologue and first dynamic CG reached through normal play |
 | 04 | 181 | All message labels parsed; full ending, audio and timing remain under review |
 | 05 | 229 | All message labels parsed; continuous window behavior unverified |
 | 06 | 0 | No dynamic CG call |
-| 07 | 188 | Later transition |
-| 08 | 124 | Later transition |
+| 07 | 210 | Complete dialogue projection; full window route not yet exercised |
+| 08 | 349 | First CG hide, static fallback and subsequent dynamic model verified in the installed script |
 
 Group 48 selector 3 queues a hide operation and an opacity ramp. In the
 reviewed executable, 0x442140 sets the endpoints to 255 and 0. The controller
@@ -117,9 +117,21 @@ at 0x4ce440 initializes the step index to 1, applies the enabled display
 effect speed policy and clamps the step count to at least 1. Each call at
 0x4ce080 uses signed integer interpolation and advances the index by one.
 At completion 0x4ce1c0 writes the final visibility and opacity before the
-CG manager releases hidden objects. Script value 32 denotes steps. Timing
-against original Present calls, skip input and adjoining background changes
-still needs a paired window recording.
+CG manager releases hidden objects. Script value 32 denotes updates. During
+ordinary automatic reading, the original window reached selector 3 directly
+after message 123. All 31 intermediate readings matched the signed integer
+sequence: 248, 240, …, 16, 8. The first-to-last intermediate interval was
+532 ms, followed by zero and removal on the next update. Window frames and
+independently decoded gallery stills show HG011500_22 behind the fade, then
+HG011500_32 after it. Forced skip retired the object immediately. Source
+updates and DXGI/D3D9 Present calls have different cadences.
+
+The CS controller now keeps the outgoing model and its authored backdrop
+for the hide steps. Message advance and the next voice wait for completion.
+The real-GPU replays in `tools/emote-parity/recall_transition.py` cover steps
+7 and 22, the next static message, forced skip, disabled CG and the final
+hide before returning to the menu. Native incoming transitions also keep
+the previous CG opaque until the new object has finished fading in.
 
 The third recall starts with a standing actor. Native library 7 (definition
 at body PC 0x443 of the verified startup library) appends the bank suffix

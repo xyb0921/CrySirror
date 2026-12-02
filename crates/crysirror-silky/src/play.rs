@@ -118,6 +118,8 @@ pub struct Play {
     pub(crate) recall_pages: Vec<super::story::Page>,
     pub(crate) recall_at: usize,
     recall_boundary: Option<usize>,
+    recall_dismissals: BTreeMap<usize, crate::dynamic_cg::Dismissal>,
+    pub(crate) recall_ramp: Option<crate::dynamic_cg::OpacityRamp>,
     pub(crate) remember_recall_exit: bool,
     pub screen: Screen,
     pub sound: super::sound::Sound,
@@ -163,6 +165,8 @@ impl Default for Play {
             recall_pages: Vec::new(),
             recall_at: 0,
             recall_boundary: None,
+            recall_dismissals: BTreeMap::new(),
+            recall_ramp: None,
             remember_recall_exit: false,
             screen: Screen::Title,
             sound: Default::default(),
@@ -210,10 +214,32 @@ impl Play {
     pub(crate) fn enter_recall(&mut self, segment: crate::dynamic_cg::Segment, message: usize, now: u64) {
         self.recall_pages = segment.pages;
         self.recall_boundary = segment.boundary;
+        self.recall_dismissals = segment.dismissals;
+        self.recall_ramp = None;
         self.recall_at = message;
         self.visible = 0;
         self.goto(Screen::Recall, now);
         self.new_speech = Some(false);
+    }
+
+    fn next_recall_message(&mut self, host: &mut dyn HostServices, client: ClientId, now: u64) -> Result<()> {
+        if self.recall_at + 1 == self.recall_pages.len() {
+            self.sound.silence_speech(host, client)?;
+            self.sound.bgm(host, client, None)?;
+            self.recall_pages.clear();
+            self.goto(Screen::RecallMenu, now);
+            if let Some(pc) = self.recall_boundary.take() {
+                self.note = format!("Recall playback reached an unsupported MES branch at {pc:#x}.");
+            }
+        } else {
+            self.recall_at += 1;
+            self.visible = 0;
+            self.entered = now;
+            self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
+            self.new_speech = Some(false);
+            self.dirty = true;
+        }
+        Ok(())
     }
     fn store_settings(
         &mut self,
@@ -298,6 +324,10 @@ impl Play {
         !self.quick.is_empty() || self.slots.iter().any(|s| matches!(s, Slot::At(_)))
     }
     fn goto(&mut self, s: Screen, now: u64) {
+        if self.screen == Screen::Recall && s != Screen::Recall {
+            self.recall_ramp = None;
+            self.recall_dismissals.clear();
+        }
         if s != Screen::Story {
             self.forward = Forward::Manual;
         }
@@ -884,6 +914,17 @@ impl Play {
                 }
             }
             Screen::Recall => {
+                let skipping = ctrl && !self.settings.read_only_skip || self.forward == Forward::All;
+                if let Some(ramp) = &mut self.recall_ramp {
+                    if ramp.step == ramp.steps {
+                        self.recall_ramp = None;
+                        self.next_recall_message(host, client, now)?;
+                    } else {
+                        let opacity = ramp.advance(skipping);
+                        self.portrait.set_opacity(host, client, opacity)?;
+                    }
+                    return Ok(());
+                }
                 let page = &self.recall_pages[self.recall_at];
                 let length = page.text.chars().count();
                 let hover = ui::button_at(x,y,self.collapsed);
@@ -899,30 +940,23 @@ impl Play {
                 } else if (click || enter) && self.visible < length {
                     self.visible = length;
                     self.dirty = true;
-                } else if click || enter || (ctrl && !self.settings.read_only_skip || self.forward == Forward::All) && now >= self.next_skip
+                } else if click || enter || skipping && now >= self.next_skip
                     || self.forward == Forward::Auto && self.visible == length
                         && now.saturating_sub(self.entered) >= length as u64 * (1+u64::from(100-self.settings.speed)/2)
                             + 2000 - u64::from(self.settings.auto_speed)*20
                         && !self.sound.voice_busy(host,client)? {
-                    if self.recall_at+1 == self.recall_pages.len() {
-                        self.sound.silence_speech(host,client)?;
-                        self.sound.bgm(host,client,None)?;
-                        self.recall_pages.clear();
-                        self.goto(Screen::RecallMenu,now);
-                        if let Some(pc)=self.recall_boundary.take() {
-                            self.note=format!("Recall playback reached an unsupported MES transition at {pc:#x}.");
-                        }
-                    } else {
-                        if self.voice_repeat {
-                            self.sound.voice(host, client, None, false)?;
-                            self.voice_repeat = false;
-                        }
-                        self.recall_at += 1;
+                    if self.voice_repeat {
+                        self.sound.voice(host, client, None, false)?;
+                        self.voice_repeat = false;
+                    }
+                    if !skipping && self.settings.cg_animation && self.portrait.active().is_some()
+                        && let Some(exit) = self.recall_dismissals.get(&(self.recall_at + 1))
+                    {
+                        self.recall_ramp = Some(crate::dynamic_cg::OpacityRamp::new(exit.pc, 255, 0, exit.steps));
                         self.visible = 0;
-                        self.entered = now;
-                        self.next_skip = now.saturating_add(220 - 2*u64::from(self.settings.skip_speed));
-                        self.new_speech = Some(false);
                         self.dirty = true;
+                    } else {
+                        self.next_recall_message(host, client, now)?;
                     }
                 } else {
                     let count = self.settings.visible(&page.text, now.saturating_sub(self.entered));

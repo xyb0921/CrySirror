@@ -248,11 +248,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         Screen::Card(i) => v.pic(20, FULL, &opening.cards[i]),
         Screen::Story | Screen::Recall => {
             let page = if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
-            if p.screen == Screen::Recall && p.settings.cg_animation && page.scene.cg_load_pc.is_some() {
-                v.layer(20, FULL, json!({"kind":"solid","color":[0,0,0,255]}), None);
-            } else {
-                v.pic(20, FULL, &page.scene.background);
-            }
+            v.pic(20, FULL, &page.scene.background);
             if p.message_hidden {
                 return v.0;
             }

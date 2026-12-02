@@ -262,6 +262,35 @@ pub fn initial_placement(puppet: &ElunaPuppet) -> Result<[f32; 2]> {
 pub(crate) struct Segment {
     pub pages: Vec<crate::story::Page>,
     pub boundary: Option<usize>,
+    /// Selector 3 completes before the following dialogue (or the module end).
+    pub dismissals: std::collections::BTreeMap<usize, Dismissal>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct Dismissal {
+    pub pc: usize,
+    pub steps: u32,
+}
+
+#[derive(Serialize)]
+pub(crate) struct OpacityRamp {
+    pub source_pc: usize,
+    pub from: u8,
+    pub to: u8,
+    pub steps: u32,
+    pub step: u32,
+}
+
+impl OpacityRamp {
+    pub fn new(source_pc: usize, from: u8, to: u8, steps: u32) -> Self {
+        Self { source_pc, from, to, steps: steps.max(1), step: 0 }
+    }
+
+    pub fn advance(&mut self, skip: bool) -> u8 {
+        self.step = if skip { self.steps } else { self.step.saturating_add(1).min(self.steps) };
+        let start = i64::from(self.from);
+        (start + (i64::from(self.to) - start) * i64::from(self.step) / i64::from(self.steps)) as u8
+    }
 }
 
 impl Segment {
@@ -273,8 +302,7 @@ impl Segment {
     }
 }
 
-/// Read the dialogue-bounded dynamic CG portion of a recollection. Stop at a
-/// transition whose original object lifetime has not been recovered.
+/// Project the dialogue and CG commands up to the first unsupported script branch.
 pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment> {
     use crate::profile::member;
     use crate::story::{Page, Scene, decode};
@@ -291,6 +319,7 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
     let mut next_call = sites.iter().peekable();
     let mut cursor = code;
     let mut pages = Vec::new();
+    let mut dismissals = std::collections::BTreeMap::new();
     let mut scene = Scene {
         scale: 100,
         ..Scene::default()
@@ -330,9 +359,14 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
                     scene.cg_face_pc = Some(pc);
                 }
                 CgCommand::Present => {}
-                CgCommand::Transition(_) => {
-                    boundary = Some(pc);
-                    break;
+                CgCommand::Transition(ticks) => {
+                    if scene.cg_load_pc.is_some() {
+                        dismissals.insert(pages.len(), Dismissal { pc, steps: (*ticks).max(1) as u32 });
+                        scene = Scene {
+                            background: scene.background, music: scene.music, scale: 100,
+                            ..Scene::default()
+                        };
+                    }
                 }
             }
         }
@@ -406,12 +440,24 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
     } else if boundary.is_none() {
         boundary = Some(code.len());
     }
-    Ok(Segment { pages, boundary })
+    Ok(Segment { pages, boundary, dismissals })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_opacity_ramps_use_signed_integer_steps_and_can_finish_on_skip() {
+        let mut hide = OpacityRamp::new(10, 255, 0, 32);
+        let mut show = OpacityRamp::new(20, 0, 255, 32);
+        let fading: Vec<_> = (0..32).map(|_| hide.advance(false)).collect();
+        assert_eq!(&fading[..4], &[248, 240, 232, 224]);
+        assert_eq!(&fading[28..], &[24, 16, 8, 0]);
+        assert_eq!(show.advance(false), 7);
+        assert_eq!(show.advance(true), 255);
+        assert_eq!(show.step, 32);
+        assert_eq!(OpacityRamp::new(30, 255, 0, 0).advance(false), 0);
+    }
     #[test]
     fn cg_data_family_reads_only_the_native_top_level_setting() -> Result<()> {
         let before = b"<Config><00><E-mote><DATA>1</DATA></E-mote></00></Config><!-- <E-mote><DATA>1</DATA></E-mote> -->";
@@ -502,6 +548,23 @@ mod tests {
                 Err(error) => return Err(error),
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the installed recall module in KIMATEN_SCENE_SCRIPTS"]
+    fn cg_hide_reaches_the_authored_still_and_following_model() -> Result<()> {
+        let root = std::env::var_os("KIMATEN_SCENE_SCRIPTS").context("local recall scripts")?;
+        let bytes = std::fs::read(std::path::Path::new(&root).join("KI_SCENE_08.MES"))?;
+        let segment = opening_cg_pages(&bytes, false)?;
+        assert!(segment.pages.len() > 146);
+        let first = segment.dismissals.get(&124).context("missing first CG hide")?;
+        assert_eq!((first.pc, first.steps), (0xa5d2, 32));
+        assert!(segment.pages[123].scene.portrait.as_deref().unwrap().ends_with("HG011500_2.PSB"));
+        assert!(segment.pages[124].scene.cg_load_pc.is_none());
+        assert!(segment.pages[124].scene.portrait.is_none());
+        assert!(segment.pages[124].scene.background.ends_with("HG011500_32.AKB"));
+        assert!(segment.pages[129].scene.portrait.as_deref().unwrap().ends_with("HG011500_4.PSB"));
         Ok(())
     }
 
