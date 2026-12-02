@@ -11,7 +11,7 @@ use crate::{
     load_emote_static_scene, EmoteSceneBounds, EmoteSchemaError, EmoteStaticScene,
     EmoteStereovisionControl, PsbFile, PsbValue,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 // Native bust and pendulum controllers subdivide the input delta at 1.1
@@ -94,8 +94,6 @@ pub struct EmoteTimeline {
 struct ActiveTimelineState {
     mode: TimelinePlayMode,
     elapsed_ticks: f32,
-    /// The difference controller restarted with no fraction of this update left to sample.
-    exact_loop_restart: bool,
     /// Native TimelineVariable keeps one current frame cursor per variable.
     frame_indices: Vec<usize>,
     /// Current value of the blend transition, including immediate writes.
@@ -751,25 +749,13 @@ impl ElunaPlayer {
         self.evaluated_variable_values_for_screen(self.stereovision_screen_index)
     }
 
-    /// Parameters available to this draw. At an exact weighted loop restart
-    /// an eased, positive-duration key at zero progress has no numeric pose
-    /// yet. Layer frames and raw mesh combinators select distinct endpoints.
-    /// The transition itself retains its previous value for the next Update.
+    /// Draw inputs retain the native endpoint choice when a weighted transition
+    /// has a negative, fractional-power sample on the wrap update. Numeric
+    /// SDK queries remain finite while the pose also carries its missing samples.
     pub fn drawable_variable_values(&self) -> crate::emote::EmoteDrawVariables {
-        let mut restarted = std::collections::BTreeSet::new();
-        for (name, track) in &self.active_timeline_states {
-            if !track.exact_loop_restart || !track.mode.is_difference() { continue; }
-            if let Some(variables) = self.timeline_diff_variables.get(name) {
-                for (key, state) in variables {
-                    if state.target.as_ref().is_some_and(|target| {
-                        target.elapsed_ticks == 0. && target.duration_ticks > 0. && target.easing != 0.
-                    }) {
-                        restarted.insert(key.clone());
-                    }
-                }
-            }
-        }
-        crate::emote::EmoteDrawVariables {values:self.evaluated_variable_values(), restarted}
+        let mut restarted = BTreeSet::new();
+        let values = self.screen_variable_values(self.stereovision_screen_index, Some(&mut restarted));
+        crate::emote::EmoteDrawVariables { values, restarted }
     }
 
     /// Evaluate the variable reference image for one physical stereovision
@@ -780,7 +766,15 @@ impl ElunaPlayer {
         &self,
         screen_index: usize,
     ) -> BTreeMap<String, f32> {
-        let mut values = self.evaluated_variable_states();
+        self.screen_variable_values(screen_index, None)
+    }
+
+    fn screen_variable_values(
+        &self,
+        screen_index: usize,
+        restarted: Option<&mut BTreeSet<String>>,
+    ) -> BTreeMap<String, f32> {
+        let mut values = self.evaluated_variable_states(restarted);
         if self.stereovision_enabled {
             apply_stereovision_screen_projection(
                 &self.runtime_pipeline,
@@ -798,7 +792,7 @@ impl ElunaPlayer {
             .collect()
     }
 
-    fn evaluated_variable_states(&self) -> BTreeMap<String, EmoteVariableState> {
+    fn evaluated_variable_states(&self, mut restarted: Option<&mut BTreeSet<String>>) -> BTreeMap<String, EmoteVariableState> {
         // Native sub_10268A30 order is:
         //   Timeline -> Difference -> Eye/Eyebrow/Mouth/Selector/Transition/
         //   Loop/Wind -> Mirror/Clamp -> Bust/Hair/Parts physics.
@@ -839,13 +833,19 @@ impl ElunaPlayer {
                     target: None,
                 });
                 base.value += diff_state.value * blend;
+                if let Some(missing) = restarted.as_deref_mut()
+                    && diff_state.target.as_ref().is_some_and(|target| target.elapsed_ticks < 0.
+                        && native_easing_exponent(target.easing).fract() != 0.)
+                {
+                    missing.insert(name.clone());
+                }
             }
         }
 
         // Native exits the controller loop through sub_10276500, whose tail
         // calls ClampControl. These passes happen before the physics groups.
         let pipeline = self.pipeline_with_active_mirror();
-        apply_post_control_variable_passes(&pipeline, &mut values);
+        apply_post_control_variable_passes(&pipeline, &mut values, restarted.as_deref_mut());
 
         // Finally publish the solver outputs produced after Mirror/Clamp. This
         // is especially important for mirrored characters: the native bust /
@@ -854,6 +854,7 @@ impl ElunaPlayer {
         for name in self.pre_physics_output_values.keys() {
             if let Some(final_state) = final_variables.get(name) {
                 values.insert(name.clone(), final_state.clone());
+                if let Some(missing) = restarted.as_deref_mut() { missing.remove(name); }
             }
         }
         values
@@ -1348,7 +1349,6 @@ impl ElunaPlayer {
                 ActiveTimelineState {
                     mode,
                     elapsed_ticks: local_time,
-                    exact_loop_restart: false,
                     frame_indices: vec![usize::MAX; timeline.variables.len()],
                     blend_ratio: 1.0,
                     published_blend_ratio: 1.0,
@@ -1916,7 +1916,6 @@ impl ElunaPlayer {
         }
         let target_time = time_ticks.max(0.0);
         state.elapsed_ticks = target_time;
-        state.exact_loop_restart = false;
         let mode = state.mode;
         for (var_index, variable) in timeline.variables.iter().enumerate() {
             if variable.frames.is_empty() {
@@ -2021,7 +2020,6 @@ impl ElunaPlayer {
 
             let mut remaining = delta_ticks;
             let mut transition_ticks = delta_ticks;
-            let mut exact_loop_restart = false;
             let mut current = self
                 .active_timeline_states
                 .get(&name)
@@ -2064,19 +2062,18 @@ impl ElunaPlayer {
                         // non-inclusive boundary mode, seek loopBegin, then
                         // consume the residual delta.
                         self.advance_active_timeline_to(&name, loop_end, false);
-                        // The cursor is an SDK float. Round its proposed time
-                        // before subtracting the end, including on exact wraps.
-                        let tail = target - loop_end;
+                        // Crossing compares the rounded target above. Carry the
+                        // unused delta by subtracting the distance actually
+                        // traveled; (current + remaining) - loop_end can lose
+                        // the sign or round across a key in the new iteration.
+                        let tail = remaining - (loop_end - current);
                         if current == loop_begin && tail >= remaining {
                             break; // A sub-ULP loop cannot consume this delta.
                         }
-                        remaining = tail;
-                        // The native difference-transition step follows the seek.
-                        // It consumes only the unspent tail of this update.
                         if authored_loop {
-                            transition_ticks = remaining;
-                            exact_loop_restart = remaining == 0.;
+                            transition_ticks = tail;
                         }
+                        remaining = tail;
                         current = loop_begin;
                         self.seek_active_timeline(&name, loop_begin);
                     }
@@ -2099,7 +2096,6 @@ impl ElunaPlayer {
                 .unwrap_or(false);
             if difference_mode {
                 if let Some(state) = self.active_timeline_states.get_mut(&name) {
-                    state.exact_loop_restart = exact_loop_restart;
                     state.published_blend_ratio = advance_timeline_blend(state, transition_ticks);
                 }
                 self.progress_difference_timeline_targets_for(&name, transition_ticks);
@@ -2334,7 +2330,7 @@ impl ElunaPlayer {
     }
 
     fn progress_difference_timeline_targets_for(&mut self, timeline_name: &str, delta_ticks: f32) {
-        if !delta_ticks.is_finite() || delta_ticks <= 0.0 {
+        if !delta_ticks.is_finite() || delta_ticks == 0.0 {
             return;
         }
         let Some(variables) = self.timeline_diff_variables.get_mut(timeline_name) else {
@@ -2349,11 +2345,12 @@ impl ElunaPlayer {
             let t = if target.duration_ticks <= 0.0 {
                 1.0
             } else {
-                (target.elapsed_ticks / target.duration_ticks).clamp(0.0, 1.0)
+                target.elapsed_ticks / target.duration_ticks
             };
-            let eased = native_control_easing(t, target.easing);
-            state.value = target.start_value
-                + (target.target_value - target.start_value) * eased;
+            let eased = t.powf(native_easing_exponent(target.easing));
+            if eased.is_finite() {
+                state.value = target.start_value + (target.target_value - target.start_value) * eased;
+            }
             if t < 1.0 {
                 state.target = Some(target);
             }
@@ -2660,7 +2657,6 @@ impl EmotePlayerControl for ElunaPlayer {
             ActiveTimelineState {
                 mode,
                 elapsed_ticks: 0.0,
-                exact_loop_restart: false,
                 frame_indices: vec![usize::MAX; variable_count],
                 blend_ratio: 1.0,
                 published_blend_ratio: 1.0,
@@ -3964,18 +3960,22 @@ fn evaluate_clamp_control(
     control: &ClampControl,
     pipeline: &EmoteRuntimePipeline,
     variables: &mut BTreeMap<String, EmoteVariableState>,
+    restarted: Option<&mut BTreeSet<String>>,
 ) {
     if !control.enabled {
         return;
     }
-    let lr = variables
-        .get(&control.var_lr)
-        .map(|state| state.value)
-        .unwrap_or(0.0);
-    let ud = variables
-        .get(&control.var_ud)
-        .map(|state| state.value)
-        .unwrap_or(0.0);
+    let input = |name: &str| {
+        if restarted.as_ref().is_some_and(|set| set.contains(name)) {
+            // The native clamp operates on the projected inputs. An undefined
+            // axis can affect its partner during the square-to-disc conversion.
+            f32::NAN
+        } else {
+            variables.get(name).map_or(0., |state| state.value)
+        }
+    };
+    let lr = input(&control.var_lr);
+    let ud = input(&control.var_ud);
     let span = control.max - control.min;
     if !span.is_finite() || span.abs() <= f32::EPSILON {
         return;
@@ -4026,6 +4026,11 @@ fn evaluate_clamp_control(
     // before writing it.  var_ud is never sign-flipped here.
     if variable_is_mirrored(pipeline, &control.var_lr) {
         next_lr = -next_lr;
+    }
+    if let Some(missing) = restarted {
+        for (name, value) in [(&control.var_lr, next_lr), (&control.var_ud, next_ud)] {
+            if value.is_nan() { missing.insert(name.clone()); }
+        }
     }
     set_evaluated_variable(variables, &control.var_lr, next_lr);
     set_evaluated_variable(variables, &control.var_ud, next_ud);
@@ -4910,13 +4915,14 @@ fn evaluate_mirror_control(
 fn apply_post_control_variable_passes(
     pipeline: &EmoteRuntimePipeline,
     variables: &mut BTreeMap<String, EmoteVariableState>,
+    mut restarted: Option<&mut BTreeSet<String>>,
 ) {
     // Exact native order: sub_10268A30 exits its fixed controller loop and
     // calls sub_10276500.  sub_10276500 performs Mirror and its tail-call is
     // sub_10275CC0 (ClampControl).
     evaluate_mirror_control(pipeline, variables);
     for control in &pipeline.clamp_controls {
-        evaluate_clamp_control(control, pipeline, variables);
+        evaluate_clamp_control(control, pipeline, variables, restarted.as_deref_mut());
     }
 }
 
@@ -6171,7 +6177,7 @@ mod reverse_parity_tests {
             },
         );
         let mut evaluated = logical.clone();
-        apply_post_control_variable_passes(&pipeline, &mut evaluated);
+        apply_post_control_variable_passes(&pipeline, &mut evaluated, None);
         assert_eq!(logical["char/face_lr_main"].value, 3.0);
         assert_eq!(evaluated["char/face_lr_main"].value, -3.0);
         assert_eq!(evaluated["char/face_ud_main"].value, 4.0);
@@ -6575,31 +6581,78 @@ mod reverse_parity_tests {
     }
 
     #[test]
-    fn a_zero_tail_only_marks_a_weighted_eased_positive_duration_restart() {
-        for (mode, easing, next, marked) in [
-            (TimelinePlayMode::PARALLEL_DIFFERENCE, -0.5, 4., true),
-            (TimelinePlayMode::PARALLEL_DIFFERENCE, 0.5, 4., true),
-            (TimelinePlayMode::PARALLEL_DIFFERENCE, 0., 4., false),
-            (TimelinePlayMode::PARALLEL_DIFFERENCE, -0.5, 1., false),
-            (TimelinePlayMode::PARALLEL, -0.5, 4., false),
+    fn a_loop_tail_just_below_the_first_key_does_not_issue_it_early() {
+        let timeline = EmoteTimeline {
+            name: "main".into(), path: None, loop_begin_ticks: 0., loop_end_ticks: 44.,
+            last_time_ticks: 53., duration_ticks: 53., is_difference: false,
+            variables: vec![EmoteTimelineVariable { name: "pose".into(), frames: vec![
+                EmoteTimelineFrame { time_ticks: 0., value: 0., easing: 0., hold: false },
+                EmoteTimelineFrame { time_ticks: 1., value: 1., easing: 0., hold: false },
+                EmoteTimelineFrame { time_ticks: 4., value: 0., easing: 0., hold: true },
+            ] }],
+        };
+        let info = EmoteVariableInfo { name: "pose".into(), default_value: 0.,
+            min_value: None, max_value: None, frames: Vec::new() };
+        let mut player = ElunaPlayer::from_scene_variables_timelines_runtime(
+            empty_test_scene(), vec![info], vec![timeline], EmoteRuntimePipeline::default());
+        player.play_timeline("main", TimelinePlayMode::PARALLEL_DIFFERENCE);
+        for frame in 1..=45 {
+            let ms = frame * 1000 / 60 - (frame - 1) * 1000 / 60;
+            player.progress_ticks(ms as f32 * 0.06);
+        }
+        assert_eq!(player.active_timeline_states["main"].frame_indices, [0]);
+        player.progress_ticks(0.96);
+        assert_eq!(player.active_timeline_states["main"].frame_indices, [1]);
+    }
+
+    #[test]
+    fn weighted_loop_draw_uses_the_signed_residual_before_axis_clamping() {
+        let weighted = TimelinePlayMode::PARALLEL_DIFFERENCE;
+        for (mode, penultimate_ms, easing, first_end, lr_target, clamp, mark_ud, mark_lr) in [
+            (weighted, 602, -0.5, 8., -15., true, true, true),
+            (weighted, 602, -0.5, 8., 0., true, true, false),
+            (weighted, 602, -0.5, 8., -15., false, true, false),
+            (weighted, 602, 1., 8., -15., true, false, false),
+            (weighted, 602, -0.5, 1., -15., true, false, false),
+            (weighted, 614, -0.5, 8., -15., true, false, false),
+            (weighted, 601, -0.5, 8., -15., true, false, false),
+            (TimelinePlayMode::PARALLEL, 602, -0.5, 8., -15., true, false, false),
         ] {
-            let variable = EmoteTimelineVariable { name:"pose".into(), frames:vec![
-                EmoteTimelineFrame {time_ticks:0., value:0., easing, hold:false},
-                EmoteTimelineFrame {time_ticks:next, value:0., easing:0., hold:false},
-            ]};
-            let timeline = EmoteTimeline { name:"main".into(),path:None,loop_begin_ticks:0.,loop_end_ticks:6.,
-                last_time_ticks:6.,duration_ticks:6.,variables:vec![variable],is_difference:false };
-            let info = EmoteVariableInfo {name:"pose".into(),default_value:0.,min_value:Some(-30.),
-                max_value:Some(30.),frames:Vec::new()};
-            let mut player=ElunaPlayer::from_scene_variables_timelines_runtime(empty_test_scene(),vec![info],
-                vec![timeline],EmoteRuntimePipeline::default());
-            player.play_timeline("main",mode);
-            player.progress_ticks(5.);
+            let channel = |name: &str, first, easing, next| EmoteTimelineVariable {
+                name: name.into(),
+                frames: vec![
+                    EmoteTimelineFrame { time_ticks: 0., value: first, easing, hold: false },
+                    EmoteTimelineFrame { time_ticks: next, value: 0., easing: 0., hold: false },
+                    EmoteTimelineFrame { time_ticks: 22., value: 0., easing: 0., hold: true },
+                ],
+            };
+            let timeline = EmoteTimeline {
+                name: "main".into(), path: None, loop_begin_ticks: 0., loop_end_ticks: 39.,
+                last_time_ticks: 39., duration_ticks: 39., is_difference: false,
+                variables: vec![channel("ud", 0., easing, first_end), channel("lr", lr_target, 0., 8.)],
+            };
+            let info = |name: &str| EmoteVariableInfo {
+                name: name.into(), default_value: 0., min_value: Some(-30.), max_value: Some(30.),
+                frames: Vec::new(),
+            };
+            let pipeline = EmoteRuntimePipeline {
+                clamp_controls: vec![ClampControl {label: "axes".into(), enabled: clamp, kind: 0,
+                    var_lr: "lr".into(), var_ud: "ud".into(), min: -30., max: 30.}],
+                ..Default::default()
+            };
+            let mut player = ElunaPlayer::from_scene_variables_timelines_runtime(
+                empty_test_scene(), vec![info("ud"), info("lr")], vec![timeline], pipeline,
+            );
+            player.play_timeline("main", mode);
+            for _ in 0..12 { player.progress_ticks(3.); }
+            player.progress_ticks((penultimate_ms - 600) as f32 * 0.06);
             assert!(player.drawable_variable_values().restarted.is_empty());
+            player.progress_ticks((650 - penultimate_ms) as f32 * 0.06);
+            let pose = player.drawable_variable_values();
+            assert_eq!((pose.restarted.contains("ud"), pose.restarted.contains("lr")),
+                (mark_ud, mark_lr), "ms={penultimate_ms} easing={easing} lr={lr_target} clamp={clamp}");
+            assert!(player.evaluated_variable_values().values().all(|v| v.is_finite()));
             player.progress_ticks(1.);
-            assert_eq!(player.drawable_variable_values().restarted.contains("pose"),marked);
-            assert_eq!(player.variable_value("pose"),Some(0.));
-            player.progress_ticks(0.25);
             assert!(player.drawable_variable_values().restarted.is_empty());
         }
     }

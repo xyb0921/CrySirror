@@ -106,26 +106,48 @@ domain. Other alternate model and loop samples require independent review.
 
 ## Weighted loop restart
 
-The full resource sweep samples entry, the two sides of the first loop
-boundary and a subsequent main/difference switch. In HG010300_0 the native
-driver draws a distinct pose at the exact update that wraps from tick 51
-to zero. Ordinary unweighted playback does not show this behavior.
+The resource sweep samples entry, both sides of the first loop boundary and
+a main/difference switch. At tick 51, HG010300_0 had a transient pose with
+RGB MAE 31.06. A single-variable fixture moved the event to tick 39 by
+changing the authored loop end. Direct, unweighted playback did not produce
+the same pose.
 
-A local single-variable driver fixture reproduces the same event at tick
-39 after changing the authored loop end. Without playing the timeline the
-same clock does not induce the event. Positive and negative easing with a
-positive target duration reproduce it. A linear key, or a zero-duration
-initial key, does not. Changing the two authored values, including making
-both zero, does not remove it.
+The driver tests the rounded sum of the current cursor and the update delta
+for a crossing. It then subtracts the distance to the boundary from the
+original delta. Two updates can therefore end at the same millisecond and
+produce different signed residuals. The three schedules below sample the
+original driver at 650 ms after twelve 50 ms steps.
 
-The frame list and raw mesh combinator sample different endpoints for this
-one draw. Independently controlling head and body variables distinguishes
-the last mesh lattice from the first layer frame. The implementation carries
-this state through draw evaluation without altering numeric SDK queries or
-the following transition. At tick 51 HG010300_0 drops from RGB MAE 31.06
-to 0.27; HG011000_0 drops from 20.64 to 0.38. A remaining combined body UD
-and LR case in HG010700_2 still differs substantially at tick 60, despite
-agreement when either track variable is tested by itself.
+| Previous update (ms) | Last interval (ms) | Residual (ticks) | Eased pose |
+| ---: | ---: | ---: | --- |
+| 602 | 48 | -0.0000011921 | Endpoint |
+| 614 | 36 | 0 | Numeric |
+| 601 | 49 | +0.0000011921 | Numeric |
+
+A negative residual with a fractional power has no real-valued result.
+The native parameterized frame list then selects its first frame; the raw
+mesh combinator selects its last lattice. Linear keys can extrapolate by a
+small signed amount. Integral powers remained numeric in driver probes.
+At a type-0 square-to-disc clamp, a noncentral second axis participates
+in the undefined sample. Centered input bypasses that conversion. The
+engine carries the endpoint choice in the draw state and keeps public
+numeric queries finite.
+
+In HG010700_2, disabling only the body clamp in a private copy removed the
+large tick-60 discrepancy. The original pair's native draw was byte-identical
+to directly setting both axes to +30 with that clamp disabled. With the
+correct order of operations on the unmodified original, the 60th update
+has RGB MAE 0.194 (standard) and 0.223 (alternate), down from 10.985 and
+10.020. A separate native cursor witness tested a key one tick after wrapping:
+at 750 ms the default 60 Hz integer-ms schedule had not reached the key;
+a schedule of 50 ms steps had. This fixes HG010800_1 at update 45 (RGB
+MAE 3.007 to 0.299).
+
+All 72 original resources were rechecked across 648 samples after the fix;
+the highest single full-canvas RGB MAE is 0.402. Local maxima, facial
+controller queries, actual device audio and continuous game-window timing
+have separate checks. The 52 fixed-clock R20 standing frames remained
+byte-identical to the R20 player in the same four recorded plans.
 
 ## Empty inclusion masks and A8 material
 
