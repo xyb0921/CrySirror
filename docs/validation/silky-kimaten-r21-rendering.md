@@ -80,3 +80,26 @@ has MAE 0.476, maximum 204 and 4004 pixels with a channel difference over
 measured samples. The worst matched geometry discrepancy is still 38.57
 pixels. A correct solver output alone does not establish correct motion
 deformation or final rendering.
+
+## Deformation and atlas coordinates
+
+In an isolated fixed-clock experiment, all twelve hair controller outputs
+were set to zero and then driven one at a time to 10. Only `hair_LR`
+produced the large geometry discrepancy. Both players reported the same
+value. The affected child combinator's five 32-float samples use absolute
+Bezier coordinates, including an identity neutral sample. Adding a unit
+grid on child routing had interpreted the other samples as displacements.
+The corrected decoder recognizes the absolute neutral lattice. A synthetic
+test includes both absolute and displacement encodings.
+
+The single-variable maximum error fell from 228 to 6. On the **unmodified**
+HG010500_0, the 500 ms maximum fell from 204 to 6, RGB MAE 0.2920, no
+pixels above 16 and exact coverage. These measurements cover that sample.
+
+The alternate HG010200_0 atlas stores a 1280 × 720 icon with resolution
+0.5. Native draws use 640 × 360 atlas texels but retain its 1280 × 720
+model-space extent. Before separating those spaces, CS covered only
+190944 pixels versus the native driver's 843520 at 500 ms. After the
+correction the alpha masks coincide, RGB MAE is 0.3321 and maximum RGB
+error is 13. The same separation applies to a texture-backed deformation
+domain. Other alternate model and loop samples require independent review.

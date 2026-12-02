@@ -3159,8 +3159,8 @@ fn build_sprite(
 ) -> Option<EmoteStaticSprite> {
     let texture = textures.get(texture_name)?;
     let icon = texture.icons.get(icon_name)?;
-    let width = icon.resolved_width();
-    let height = icon.resolved_height();
+    let width = icon.width;
+    let height = icon.height;
 
     // The authored origin locates the sampled rectangle relative to its layer.
     // Dynamic mesh samples deform that rectangle in normalized coordinates.
@@ -3201,8 +3201,8 @@ fn build_sprite(
         world_transform: ctx.transform.as_array(),
         uv_left: icon.left / texture.width as f32,
         uv_top: icon.top / texture.height as f32,
-        uv_right: (icon.left + width) / texture.width as f32,
-        uv_bottom: (icon.top + height) / texture.height as f32,
+        uv_right: (icon.left + icon.resolved_width()) / texture.width as f32,
+        uv_bottom: (icon.top + icon.resolved_height()) / texture.height as f32,
         mesh: ctx.mesh_patch,
         nested_vertices: None,
         draw_frame_info: draw_frame_info(label, &ctx),
@@ -5520,8 +5520,8 @@ fn append_child_shape_patch(
         patch.domain = Some([
             state.ox - icon.origin_x,
             state.oy - icon.origin_y,
-            icon.resolved_width(),
-            icon.resolved_height(),
+            icon.width,
+            icon.height,
         ]);
     }
     append_drawable_patch(ctx, Some(patch));
@@ -7370,7 +7370,7 @@ fn evaluate_one_combinator(
         PsbValue::ExtraResource(index) => psb.extra_resource_bytes(psb_data, *index as usize)?,
         _ => psb.resource_bytes(psb_data, reference.as_u32()? as usize)?,
     };
-    let meshes = decode_raw_mesh_list(raw, mesh_count, is_delta)?;
+    let meshes = decode_raw_mesh_list(raw, mesh_count, is_delta, usize::try_from(neutral_index).ok())?;
     if meshes.is_empty() {
         return None;
     }
@@ -7418,8 +7418,9 @@ fn mesh_patch_from_values(
     patch
 }
 
-fn decode_raw_mesh_list(raw: &[u8], mesh_count: usize, is_delta: bool) -> Option<Vec<[f32; 32]>> {
+fn decode_raw_mesh_list(raw: &[u8], mesh_count: usize, is_delta: bool, neutral: Option<usize>) -> Option<Vec<[f32; 32]>> {
     let total = mesh_count.checked_mul(32)?;
+    if raw.len() < total.checked_mul(4)? { return None; }
     let mut values = vec![0.0f32; total];
     if raw.len() >= total * 8 {
         for (i, chunk) in raw.chunks_exact(8).take(total).enumerate() {
@@ -7433,7 +7434,16 @@ fn decode_raw_mesh_list(raw: &[u8], mesh_count: usize, is_delta: bool) -> Option
         return None;
     }
 
-    if is_delta {
+    // A raw absolute mesh can also be routed to the child deformation chain
+    // when its controller differs from the layer's own parameter. Its authored
+    // neutral lattice already contains the unit grid. Adding that grid again
+    // displaces every non-neutral sample before the child patch is applied.
+    let absolute_neutral = neutral.filter(|&i| i < mesh_count).is_some_and(|i| {
+        values[i*32..(i+1)*32].chunks_exact(2).enumerate().all(|(j,p)| {
+            (p[0] - (j%4) as f32/3.).abs() < 1e-6 && (p[1] - (j/4) as f32/3.).abs() < 1e-6
+        })
+    });
+    if is_delta && !absolute_neutral {
         for mesh_index in 0..mesh_count {
             for row in 0..4 {
                 for col in 0..4 {
@@ -7459,6 +7469,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn child_mesh_routing_preserves_the_authored_absolute_or_delta_lattice() {
+        let unit: [f32; 32] = std::array::from_fn(|i| {
+            if i%2 == 0 { ((i/2)%4) as f32/3. } else { (i/8) as f32/3. }
+        });
+        for absolute in [false, true] {
+            let neutral = if absolute { unit } else { [0.; 32] };
+            let mut bent = neutral;
+            bent[12] += 0.25;
+            let bytes: Vec<_> = [neutral,bent].into_iter().flatten().flat_map(f32::to_le_bytes).collect();
+            let meshes = decode_raw_mesh_list(&bytes, 2, true, Some(0)).unwrap();
+            assert_eq!(meshes[0], unit);
+            let mut expected = unit;
+            expected[12] += 0.25;
+            assert_eq!(meshes[1], expected);
+        }
+    }
+
+    #[test]
     fn animated_mesh_preserves_off_center_icon_pivot() {
         let icon = EmoteTextureIcon { texture_name:"atlas".into(), name:"iris".into(),
             left:0., top:0., width:54., height:70., origin_x:25., origin_y:50.,
@@ -7471,6 +7499,19 @@ mod tests {
             1.,1.,0.,true,255.,0x10,0.,[0x808080ff;4],true,ctx).unwrap();
         assert_eq!((sprite.left(),sprite.top()),(-20.,-42.));
         assert_eq!((sprite.uv_right,sprite.uv_bottom),(54./128.,70./128.));
+    }
+
+    #[test]
+    fn half_density_atlas_uses_full_model_bounds_and_half_the_atlas_extent() {
+        let icon = EmoteTextureIcon { texture_name:"atlas".into(), name:"crop".into(),
+            left:4., top:8., width:80., height:60., origin_x:40., origin_y:30., resolution:0.5, attr:None };
+        let atlas = EmoteTextureSource { name:"atlas".into(), resource_index:0, width:128, height:128,
+            format:None, compress:None, bit_count:None, icons:BTreeMap::from([("crop".into(),icon)]) };
+        let textures = BTreeMap::from([("atlas".into(),atlas)]);
+        let s = build_sprite(&textures,"atlas","crop",None,"motion",[0.;3],0.,0.,
+            1.,1.,0.,true,255.,0x10,0.,[0x808080ff;4],true,TravelContext::default()).unwrap();
+        assert_eq!((s.width,s.height,s.left(),s.top()),(80.,60.,-40.,-30.));
+        assert_eq!((s.uv_right,s.uv_bottom),(44./128.,38./128.));
     }
 
     #[test]
@@ -7502,10 +7543,11 @@ mod tests {
         append_child_shape_patch(&mut ctx, Some(mesh), &textures, &state);
         let child = build_sprite(&textures, "atlas", "crop", None, "motion", [0.; 3],
             0., 0., 1., 1., 0., true, 255., 0x10, 0., [0x808080ff; 4], true, ctx).unwrap();
-        // The parent starts at x=-26 and is 80 units high. Map the child's
+        // The parent starts at x=-26 and is 40 model units high. Its
+        // double-density atlas affects UVs only. Map the child's
         // top-left (-12,-14) in this domain before evaluating its ancestors.
         let [x, y] = child.mesh_vertex(0, 0);
-        assert!((x + 19.).abs() < 0.0001 && (y - 2.).abs() < 0.0001, "{x}, {y}");
+        assert!((x + 19.).abs() < 0.0001 && (y + 6.).abs() < 0.0001, "{x}, {y}");
     }
 
     #[test]
