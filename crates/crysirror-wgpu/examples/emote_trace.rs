@@ -92,11 +92,20 @@ fn capture(
     mut frame: PuppetFrame,
     background: [u8; 4],
     target: &Path,
+    through_part: Option<usize>,
 ) -> Result<()> {
     frame.stored_rgb = true;
     frame.coverage_masks = true;
     for path in &mut frame.textures {
         path.push_str(".png");
+    }
+    if let Some(index) = through_part {
+        ensure!(index < frame.parts.len(), "diagnostic part index outside sampled frame");
+        // Later slots can still provide a mask for an earlier color draw.
+        // Retain their geometry and indices when hiding their color passes.
+        for part in &mut frame.parts[index + 1..] {
+            part.visible = false;
+        }
     }
     let mut mesh_log = BufWriter::new(File::create(target.with_extension("json"))?);
     serde_json::to_writer(&mut mesh_log, &frame)?;
@@ -115,12 +124,22 @@ fn capture(
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    ensure!(
-        args.len() >= 3 && args[3..].iter().all(|arg| arg == "--textures" || arg == "--profile-animation"),
-        "usage: emote_trace MODEL.psb PLAN.json NEW_OUTPUT_DIR [--textures] [--profile-animation]"
-    );
-    let export_atlases = args[3..].iter().any(|arg| arg == "--textures");
-    let profile_animation = args[3..].iter().any(|arg| arg == "--profile-animation");
+    ensure!(args.len() >= 3, "usage: emote_trace MODEL.psb PLAN.json NEW_OUTPUT_DIR [--textures] [--profile-animation] [--through-part=INDEX]");
+    let mut export_atlases = false;
+    let mut profile_animation = false;
+    let mut through_part = None;
+    for arg in &args[3..] {
+        let arg = arg.to_str().context("invalid trace option")?;
+        match arg {
+            "--textures" => export_atlases = true,
+            "--profile-animation" => profile_animation = true,
+            _ => {
+                let index = arg.strip_prefix("--through-part=").context("unknown trace option")?;
+                ensure!(through_part.is_none(), "duplicate diagnostic part index");
+                through_part = Some(index.parse::<usize>().context("invalid diagnostic part index")?);
+            }
+        }
+    }
     let bytes = fs::read(&args[0])?;
     let plan: Plan = serde_json::from_slice(&fs::read(&args[1])?)?;
     let recorded = plan.update_times_ms.as_deref();
@@ -153,6 +172,9 @@ fn main() -> Result<()> {
     }
     let out = Path::new(&args[2]);
     fs::create_dir(out).context("trace output must be a new directory")?;
+    if let Some(index) = through_part {
+        fs::write(out.join("draw-prefix.json"), serde_json::to_vec(&json!({"last_color_part":index}))?)?;
+    }
     let tmp = tempfile::tempdir()?;
     let assets = tmp.path().join("assets");
     fs::create_dir(&assets)?;
@@ -269,6 +291,7 @@ fn main() -> Result<()> {
                     },
                     plan.background_rgba,
                     &out.join(format!("{stage}-{frame}.png")),
+                    through_part,
                 )?;
             }
         }

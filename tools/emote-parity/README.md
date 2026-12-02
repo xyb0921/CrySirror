@@ -173,6 +173,13 @@ compares complete close/hold/reopen curves at matching update intervals and
 reports each host's independent onset frames. This requires a single stage
 sampled on every update.
 
+To locate the first draw that changes a pixel, run the same plan in a new
+directory with `emote_trace MODEL PLAN OUTPUT --through-part=INDEX`. The
+zero-based index includes that part's color pass. Later parts keep their mesh
+and mask indices so an earlier draw can still reference a mask contributor.
+The output carries a `draw-prefix.json` marker. Compare these samples with
+native render-target snapshots before and after the corresponding draw call.
+
 `coverage_matrix.py STRUCTURAL_LOG ACTION_CSV RIG_CSV VIEWER_ACTION_JSON
 VIEWER_RIG_JSON OUTPUT.csv` joins the structural inventory with the separately
 sampled original-window and driver results. Empty comparison columns indicate
