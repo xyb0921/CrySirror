@@ -38,7 +38,32 @@ first still is `silky/layer/HG010800_00.AKB`.
   reservation. Further runs must distinguish allocation reuse from live
   textures and measure GPU duration and synchronization with device audio.
 
-## Script coverage
+## Fourth recall voice control on Windows
+
+The original dispatches the voice and then supplies a numeric curve through
+group 40, subcommand 16. For the first two voiced messages the game loaded
+44 and 224 samples respectively. During 1,003 and 2,259 observations the
+curve stayed pending, with its playback flag clear and elapsed time zero.
+Replaying the second voice produced the same inactive curve. Process-only
+audio capture independently matched both decoded clips (10 ms envelope
+correlations 0.991 and 0.997). These two messages provide evidence for
+audio playback with an inactive curve. Other messages still need observation.
+
+The voice button repeats the current message until toggled off or the
+reader advances. On the second clip, the original's successive waveform
+starts were 3,750–3,760 ms apart. The stage player's intervals were
+3,718–3,720 ms for the same 3,719 ms source. The cause of the repeat gap
+remains open. Timing starts relative to the original curve load and to a
+desktop click have different origins and cannot establish device latency.
+
+Run `python tools/emote-parity/recall_voice.py PLAYER GAME FLAG000 NEW_OUTPUT`
+with the fourth recall unlocked in a local system record. Each case copies
+the supplied record into a separate data directory and checks normal play
+after enabling repeat, disabling it, or advancing a message. The replay
+validates player state. Audible output was checked separately in both live
+windows using per-process loopback.
+
+## Script bounds by scene
 
 The adapter projects original, dialogue-bounded resource and timeline
 commands. It reports the boundary where playback cannot yet continue.

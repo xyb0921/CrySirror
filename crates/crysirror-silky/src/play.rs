@@ -543,7 +543,7 @@ impl Play {
             }
             _ => {}
         }
-        if last_screen == Screen::Story && self.screen != Screen::Story && self.voice_repeat {
+        if matches!(last_screen, Screen::Story | Screen::Recall) && self.screen != last_screen && self.voice_repeat {
             self.sound.voice(host, client, None, false)?;
             self.voice_repeat = false;
         }
@@ -883,14 +883,8 @@ impl Play {
                     self.remember_recall_exit = false;
                     self.request(SystemAction::EndRecall, 7);
                 } else if click && let Some(button) = hover {
-                    match button {
-                        ui::Button::Voice => self.sound.voice(host,client,page.voice.as_deref(),false)?,
-                        ui::Button::Fold => self.collapsed = !self.collapsed,
-                        ui::Button::Auto | ui::Button::All => {
-                            let mode = if button == ui::Button::Auto { Forward::Auto } else { Forward::All };
-                            self.forward = if self.forward == mode { Forward::Manual } else { mode };
-                        }
-                        _ => {}
+                    if button.enabled(self, title) {
+                        self.toolbar(button, title, host, client, pool, now)?;
                     }
                     self.dirty = true;
                 } else if (click || enter) && self.visible < length {
@@ -910,6 +904,10 @@ impl Play {
                             self.note=format!("Recall playback reached an unsupported MES transition at {pc:#x}.");
                         }
                     } else {
+                        if self.voice_repeat {
+                            self.sound.voice(host, client, None, false)?;
+                            self.voice_repeat = false;
+                        }
                         self.recall_at += 1;
                         self.visible = 0;
                         self.entered = now;
@@ -1154,10 +1152,12 @@ impl Play {
             Button::Voice => {
                 self.forward = Forward::Manual;
                 self.voice_repeat = !self.voice_repeat;
-                let path = self
-                    .voice_repeat
-                    .then(|| title.opening.pages[self.page].voice.as_deref())
-                    .flatten();
+                let page = if self.screen == Screen::Recall {
+                    &self.recall_pages[self.recall_at]
+                } else {
+                    &title.opening.pages[self.page]
+                };
+                let path = self.voice_repeat.then_some(page.voice.as_deref()).flatten();
                 self.sound.voice(host, client, path, self.voice_repeat)?;
             }
             Button::Jump => {
