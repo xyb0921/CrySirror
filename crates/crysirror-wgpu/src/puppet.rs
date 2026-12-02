@@ -32,6 +32,15 @@ struct Vertex {
     color: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BackdropInstance {
+    origin: [u32; 2],
+    extent: [u32; 2],
+    cell: u32,
+    grid: [f32; 4],
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ClipMode {
     None,
@@ -108,9 +117,9 @@ impl PuppetRenderer {
             immediate_size: 0,
         });
         let region_origin = wgpu::VertexBufferLayout {
-            array_stride: 20,
+            array_stride: std::mem::size_of::<BackdropInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![3 => Uint32x4, 4 => Uint32],
+            attributes: &wgpu::vertex_attr_array![3 => Uint32x4, 4 => Uint32, 5 => Float32x4],
         };
         let vertex = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
@@ -274,13 +283,15 @@ impl PuppetRenderer {
             let ox = (size[0] as f32 - f.size[0] * s) * 0.5;
             let oy = (size[1] as f32 - f.size[1] * s) * 0.5;
             for p in &f.parts {
+                let cell = p.blend.pixel_cell(size[0]).unwrap_or(1);
                 if p.visible && p.blend.reads_destination()
-                    && let Some(region) = Region::clipped(&p.positions, s, [ox, oy], size)
+                    && let Some(region) = Region::clipped(&p.positions, [s; 2], [ox, oy], size, cell, stored_channels)
                 {
-                    let cell = p.blend.pixel_cell(size[0]).unwrap_or(1);
-                    let region = region.aligned_to_grid(cell, size);
                     backdrop_extent = [0, 1].map(|axis| backdrop_extent[axis].max(region.extent[axis]));
-                    origins.push([region.origin[0], region.origin[1], region.extent[0], region.extent[1], cell]);
+                    origins.push(BackdropInstance {
+                        origin: region.origin, extent: region.extent, cell,
+                        grid: region.grid_coefficients(cell),
+                    });
                     regions.push((ranges.len(), region));
                 }
                 let base = vertices.len() as u32;

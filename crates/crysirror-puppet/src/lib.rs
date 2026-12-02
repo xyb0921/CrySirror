@@ -23,6 +23,9 @@ pub use bake::{bake, BakeOptions, BakeReport, BakedTexture};
 pub use eval::{Puppet, PuppetState};
 pub use source::{MotionInfo, ParameterInfo, PlayOptions, PuppetSource};
 
+mod backdrop;
+pub use backdrop::BackdropRegion;
+
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;

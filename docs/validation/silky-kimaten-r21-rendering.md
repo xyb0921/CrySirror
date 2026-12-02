@@ -69,6 +69,71 @@ axis positions selected the adjacent texel. The differing cell is explained
 for this draw. Interpolation weights and every large residual in the corpus
 have not been independently validated by that test.
 
+The same 1,521 selections are reproduced by computing the clipped-grid
+reciprocal and center offset in float32, applying a multiply-add, truncating
+the normalized repeat coordinate to 21 fractional bits, then multiplying by
+the actual texture extent. An independent point-sampling shader with no
+mosaic arithmetic tested that rule on 20,504 held-out 2D coordinates across
+eight texture sizes, including powers of two and partial cells. The inputs
+included exact texel boundaries, neighboring float32 values and coordinates
+above one. All 41,008 selected axes matched on the measured NVIDIA D3D9
+device. Other devices' native sampler precision was not measured.
+
+The largest pre-fix corpus discrepancy (176 levels, HG010300_3 after a
+main/overlay switch) occurred in a partial cell at the right canvas edge.
+The original copied a 180 × 300 rectangle starting at (1100,375). The local
+tap (187,137) falls beyond its right edge. At pixel (1275,510), the prior
+color was (243,195,174). Point sampling with wrap selects (74,36,24);
+clamping selects (255,248,237). The completed native draw group 696–706
+produced (103,63,50) after coverage, and that value reached the final frame.
+The clamped CS frame had (253,238,226) there. Repeat addresses are relative
+to the clipped copy including its grid-aligned origin.
+
+The stored-channel implementation uses the same clipped bounds and float32
+grid coefficients in CPU snapshots and WGPU. Passing the coefficients as
+draw data is significant: recomputing the reciprocals in the fragment
+shader selected the wrong side of an interior boundary on Vulkan. A
+generated red coordinate stripe at x=213 on a blue 300 × 250 canvas
+independently exercises that case. A second test places the source stripe
+at the start of an offset crop and samples it from the final partial cell.
+Linear rendering retains its previous clamp behavior.
+
+At update zero of HG010700_2, the original preceding canvas had green
+value zero at (748,449). Draw 953 preserved zero there. The former WGPU
+color dodge made it 94 even though the displayed preceding green byte was
+zero. A synthetic white dodge over red and green values of 0.25/255 and
+0.75/255 reproduced the issue on both CPU and GPU. Sampling the stored
+destination in UNORM8 precision before division restored (0,255,0) on
+both paths. On the real model the green channel is zero again. At the
+three diagnosed frames the maximum RGB channel error changed from 22 to
+6 (HG010800_0), 176 to 6 (HG010300_3) and 94 to 7 (HG010700_2).
+
+At update 52 of HG010300_3 the remaining 25-pixel-wide region traced to
+the bounds of the copied texture. Both backends had the same RGB values at
+both possible tap positions. With logical mesh minimum y=400.4532, the
+native copy began at 375 and the previous CS copy at 400. They selected
+(1212,588) and (1212,587), whose green bytes were 152 and 168. Moving a
+flat model and a deformed model through the boundary in the native driver
+showed the copy origin changing only above 400.5. The upper extent changed
+only above 625.5. The native path now computes the bounds in pixel-center
+coordinates before aligning to cells. The linear path keeps its existing
+logical bounds.
+
+Across all 648 full-canvas samples this reduced the number of pixels with
+any RGB channel error above 16 from 174,535 to 22. No sample has more
+than two such pixels. The largest single-channel difference is 117.
+All measured alpha errors are identical to the preceding comparison,
+with zero missing or extra covered pixels. All sampled public variables,
+actions and weights still agree with the native driver.
+
+The 117-level single-pixel discrepancy at (21,244), update 51 of
+HG010300_0, first appears at the outer edge of a normal mesh. At the pixel
+center the ideal distance to the edge is 0.00131 pixels. All three
+matched triangle vertices differ by at most 0.000136 pixels. Rounding
+the two sets of vertices to a 1/256-pixel raster grid reproduces the exact
+coverage split: the native triangle excludes the sample and the CS triangle
+includes it. Source and destination colors match up to that draw.
+
 The WGPU regression deliberately draws a two-column-wide part whose grid
 centers lie outside its geometry. Both CPU and GPU reproduce those
 backdrop samples. On the two unmodified CG models the first-frame maximum

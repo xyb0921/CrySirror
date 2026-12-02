@@ -2,43 +2,7 @@
 //! A destination-reading mesh part only needs the pixels under its clipped bounds.
 use wgpu::{Extent3d, Origin3d, TextureUsages};
 
-pub(super) struct Region {
-    pub origin: [u32; 2],
-    pub extent: [u32; 2],
-}
-
-impl Region {
-    /// Include every selected cell center, even if the textured part covers
-    /// only a sliver of a cell. All regions share the render target origin.
-    pub fn aligned_to_grid(self, cell: u32, target: [u32; 2]) -> Self {
-        let origin = self.origin.map(|p| p / cell * cell);
-        let end = [0, 1].map(|i| {
-            ((self.origin[i] + self.extent[i]).div_ceil(cell) * cell).min(target[i])
-        });
-        Self { origin, extent: [end[0] - origin[0], end[1] - origin[1]] }
-    }
-
-    pub fn clipped(
-        positions: &[[f32; 2]],
-        scale: f32,
-        offset: [f32; 2],
-        size: [u32; 2],
-    ) -> Option<Self> {
-        let mut lo = size.map(|n| n as f32);
-        let mut hi = [0.0f32; 2];
-        for pos in positions {
-            for axis in 0..2 {
-                let coord = pos[axis] * scale + offset[axis];
-                lo[axis] = lo[axis].min(coord);
-                hi[axis] = hi[axis].max(coord);
-            }
-        }
-        let origin = lo.map(|n| n.max(0.0).floor() as u32);
-        let end = [0, 1].map(|i| (hi[i].ceil() as u32).min(size[i]));
-        let extent = [0, 1].map(|i| end[i].saturating_sub(origin[i]));
-        (extent[0] > 0 && extent[1] > 0).then_some(Self { origin, extent })
-    }
-}
+pub(super) use crysirror_puppet::BackdropRegion as Region;
 
 pub(super) struct Backdrop {
     texture: wgpu::Texture,

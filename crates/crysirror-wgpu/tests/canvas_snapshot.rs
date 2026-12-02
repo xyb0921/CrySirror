@@ -687,6 +687,40 @@ fn mesh_coverage_preserves_fractional_edges_and_clears_between_mask_sets() {
 
 #[test]
 #[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn native_stored_grid_selects_the_adjacent_texel_at_a_normalized_boundary() {
+    use crysirror_puppet::{FramePart, PartBlend, PuppetFrame};
+    let (_root, mut rt, mut renderer) = fixture();
+    let canvas = [300, 250];
+    let asset = "__crysirror/grid-white.png";
+    rt.assets.register_generated(ClientId(1), asset, png([255; 4])).unwrap();
+    submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+        "id":1,"rect":[0,0,300,250],"paint":{"kind":"solid","color":[0,0,0,0]}
+    }}]}));
+    let quad = |id: &str, left, right, color, blend| FramePart {
+        id: id.into(), texture: 0,
+        positions: vec![[left, 0.], [right, 0.], [right, 250.], [left, 250.]],
+        uvs: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+        indices: vec![0, 1, 2, 0, 2, 3], colors: vec![color; 4],
+        blend, masks: vec![], invert_mask: false, visible: true,
+    };
+    let frame = PuppetFrame {
+        size: [300., 250.], stored_rgb: true, textures: vec![asset.into()],
+        parts: vec![
+            quad("background", 0., 300., [0., 0., 1., 1.], PartBlend::Normal),
+            quad("coordinate stripe", 213., 214., [1., 0., 0., 1.], PartBlend::Normal),
+            quad("grid", 0., 300., [1.; 4], PartBlend::Pixelate { columns: 12.try_into().unwrap() }),
+        ], ..Default::default()
+    };
+    rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(frame)).unwrap();
+    renderer.set_engine_frame(rt.host.engine.frame(canvas).unwrap()).unwrap();
+    let image = renderer.capture(&rt.host.scene, &mut rt.assets, canvas, [0; 4]).unwrap();
+    for (x, expected) in [(199, [0,0,255,255]), (200, [255,0,0,255]), (224, [255,0,0,255]), (225, [0,0,255,255])] {
+        assert_eq!(image.get_pixel(x, 155).0, expected, "grid column at x={x}");
+    }
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
 fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
     use crysirror_puppet::{FramePart, PartBlend, PuppetFrame};
     let (_root, mut rt, mut renderer) = fixture();
@@ -767,6 +801,44 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
         assert_eq!(actual[3], 255);
         assert!(expected.into_iter().zip(actual).all(|(e, a)| e.abs_diff(a) <= 2),
                 "color dodge x={x}: {actual:?}, expected {expected:?}");
+    }
+    // The native dodge shader reads an 8-bit destination copy. An HDR
+    // accumulator can hold values that disappear when sampled in byte space.
+    let sub_byte = PuppetFrame {
+        size: [16., 16.], stored_rgb: true, textures: vec![asset.into()],
+        parts: vec![
+            quad("sub-byte base", 0., 16., [0.25 / 255., 0.75 / 255., 0., 1.], PartBlend::Normal),
+            quad("dodge white", 0., 16., [1.; 4], PartBlend::ColorDodge),
+        ], ..Default::default()
+    };
+    let cpu = crysirror_puppet::cpu_snapshot::MeshSnapshot::new(sub_byte.clone(),
+        vec![crysirror_puppet::cpu_snapshot::SnapshotTexture {
+            size: [1, 1], rgba: vec![255; 4].into(),
+        }]).unwrap().render([16, 16], &|| Ok(())).unwrap();
+    rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(sub_byte)).unwrap();
+    let gpu = capture(&mut rt, &mut renderer);
+    let i = 4 * (5 * 16 + 4);
+    assert_eq!((&cpu.rgba[i..i+4], gpu.get_pixel(4, 5).0), (&[0, 255, 0, 255][..], [0, 255, 0, 255]));
+    // A three-pixel cell starting at x=15 reaches past the 16-pixel
+    // canvas. The native repeat sampler wraps within the copy [9,16).
+    let mut clipped_grid = PuppetFrame {
+        size: [16., 16.], textures: vec![asset.into()],
+        parts: vec![
+            quad("blue base", 0., 16., [0., 0., 1., 1.], PartBlend::Normal),
+            quad("crop origin", 9., 10., [1., 0., 0., 1.], PartBlend::Normal),
+            quad("clipped grid", 11., 18., [1.; 4], PartBlend::Pixelate { columns: 7.try_into().unwrap() }),
+        ], ..Default::default()
+    };
+    for (stored, expected) in [(false, [0, 0, 255, 255]), (true, [255, 0, 0, 255])] {
+        clipped_grid.stored_rgb = stored;
+        let cpu = crysirror_puppet::cpu_snapshot::MeshSnapshot::new(clipped_grid.clone(),
+            vec![crysirror_puppet::cpu_snapshot::SnapshotTexture {
+                size: [1, 1], rgba: vec![255; 4].into(),
+            }]).unwrap().render([16, 16], &|| Ok(())).unwrap();
+        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(clipped_grid.clone())).unwrap();
+        let gpu = capture(&mut rt, &mut renderer);
+        let i = 4 * (5 * 16 + 15);
+        assert_eq!((&cpu.rgba[i..i+4], gpu.get_pixel(15, 5).0), (&expected[..], expected));
     }
     for (mode, rgb) in [(PartBlend::Overlay, [66u8, 189, 128]),
                         (PartBlend::HardLight, [112u8, 143, 128])] {

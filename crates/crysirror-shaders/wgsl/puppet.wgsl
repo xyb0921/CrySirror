@@ -18,6 +18,7 @@ struct BackdropOut {
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) region: vec4<u32>,
     @location(3) @interpolate(flat) cell: u32,
+    @location(4) @interpolate(flat) grid: vec4<f32>,
 };
 @group(1) @binding(0) var backdrop: texture_2d<f32>;
 // A covered part uses slot 1 for coverage. A destination-reading part uses
@@ -64,14 +65,28 @@ fn mask_factor(value: f32) -> f32 {
     let alpha = c.a * mask_factor(textureLoad(backdrop, vec2<i32>(i.position.xy), 0).r);
     return vec4<f32>(c.rgb * alpha, alpha);
 }
-@vertex fn vs_backdrop(i: In, @location(3) region: vec4<u32>, @location(4) cell: u32) -> BackdropOut {
-    return BackdropOut(vec4<f32>(i.position, 0.0, 1.0), i.uv, i.color, region, cell);
+@vertex fn vs_backdrop(i: In, @location(3) region: vec4<u32>, @location(4) cell: u32,
+                       @location(5) grid: vec4<f32>) -> BackdropOut {
+    return BackdropOut(vec4<f32>(i.position, 0.0, 1.0), i.uv, i.color, region, cell, grid);
 }
 override destination_effect: u32 = 0u;
+fn stored_grid_tap(index: vec2<u32>, grid: vec4<f32>, extent: vec2<u32>) -> vec2<u32> {
+    let uv = fma(vec2<f32>(index), grid.xy, grid.zw);
+    let fixed_uv = vec2<u32>(fract(uv) * 2097152.0);
+    // Split the product so even a 4096-pixel target fits u32.
+    return (((fixed_uv >> vec2<u32>(10u)) * extent) +
+            (((fixed_uv & vec2<u32>(1023u)) * extent) >> vec2<u32>(10u))) >> vec2<u32>(11u);
+}
 fn composite_destination(i: BackdropOut, src: vec4<f32>, dst: vec4<f32>, coverage: f32) -> vec4<f32> {
+    var base = dst.rgb;
     var effected = min(src.rgb * dst.a, dst.rgb);
     if destination_effect == 1u {
-        effected = min(vec3<f32>(1.0), dst.rgb / max(vec3<f32>(1e-21), 1.0 - src.rgb));
+        // A stored-channel dodge reads a UNORM8 destination texture. A
+        // sub-byte residue from an HDR accumulator must not become white.
+        if stored_channels {
+            base = round(clamp(base, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;
+        }
+        effected = min(vec3<f32>(1.0), base / max(vec3<f32>(1e-21), 1.0 - src.rgb));
     } else if destination_effect == 2u || destination_effect == 3u {
         let selector = select(dst.rgb, src.rgb, destination_effect == 3u);
         effected = select(2.0 * src.rgb * dst.rgb,
@@ -79,19 +94,32 @@ fn composite_destination(i: BackdropOut, src: vec4<f32>, dst: vec4<f32>, coverag
                           selector >= vec3<f32>(0.5));
     } else if destination_effect == 4u {
         let local = vec2<u32>(i.position.xy) - i.region.xy;
-        let center = min(local / i.cell * i.cell + i.cell / 2u, i.region.zw - 1u);
+        let tap = local / i.cell * i.cell + i.cell / 2u;
+        // Native destination UVs repeat inside the clipped copy. The pooled
+        // backdrop allocation may extend beyond it.
+        var center = min(tap, i.region.zw - 1u);
+        if stored_channels && i.cell > 1u {
+            center = stored_grid_tap(local / i.cell, i.grid, i.region.zw);
+        }
         effected = textureLoad(backdrop, vec2<i32>(center), 0).rgb;
     }
-    return vec4<f32>(mix(dst.rgb, effected, src.a * coverage), dst.a);
+    return vec4<f32>(mix(base, effected, src.a * coverage), dst.a);
+}
+fn backdrop_color(i: BackdropOut) -> vec4<f32> {
+    let pixel = vec2<u32>(i.position.xy);
+    if any(pixel < i.region.xy) || any(pixel >= i.region.xy + i.region.zw) {
+        discard;
+    }
+    return textureLoad(backdrop, vec2<i32>(pixel - i.region.xy), 0);
 }
 @fragment fn fs_destination(i: BackdropOut) -> @location(0) vec4<f32> {
     let src = part_sample(i.uv) * i.color;
-    let dst = textureLoad(backdrop, vec2<i32>(i.position.xy) - vec2<i32>(i.region.xy), 0);
+    let dst = backdrop_color(i);
     return composite_destination(i, src, dst, 1.0);
 }
 @fragment fn fs_destination_covered(i: BackdropOut) -> @location(0) vec4<f32> {
     let src = part_sample(i.uv) * i.color;
-    let dst = textureLoad(backdrop, vec2<i32>(i.position.xy) - vec2<i32>(i.region.xy), 0);
+    let dst = backdrop_color(i);
     let coverage = mask_factor(textureLoad(destination_coverage, vec2<i32>(i.position.xy), 0).r);
     return composite_destination(i, src, dst, coverage);
 }
