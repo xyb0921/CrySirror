@@ -103,3 +103,26 @@ model-space extent. Before separating those spaces, CS covered only
 correction the alpha masks coincide, RGB MAE is 0.3321 and maximum RGB
 error is 13. The same separation applies to a texture-backed deformation
 domain. Other alternate model and loop samples require independent review.
+
+## Weighted loop restart
+
+The full resource sweep samples entry, the two sides of the first loop
+boundary and a subsequent main/difference switch. In HG010300_0 the native
+driver draws a distinct pose at the exact update that wraps from tick 51
+to zero. Ordinary unweighted playback does not show this behavior.
+
+A local single-variable driver fixture reproduces the same event at tick
+39 after changing the authored loop end. Without playing the timeline the
+same clock does not induce the event. Positive and negative easing with a
+positive target duration reproduce it. A linear key, or a zero-duration
+initial key, does not. Changing the two authored values, including making
+both zero, does not remove it.
+
+The frame list and raw mesh combinator sample different endpoints for this
+one draw. Independently controlling head and body variables distinguishes
+the last mesh lattice from the first layer frame. The implementation carries
+this state through draw evaluation without altering numeric SDK queries or
+the following transition. At tick 51 HG010300_0 drops from RGB MAE 31.06
+to 0.27; HG011000_0 drops from 20.64 to 0.38. A remaining combined body UD
+and LR case in HG010700_2 still differs substantially at tick 60, despite
+agreement when either track variable is tested by itself.

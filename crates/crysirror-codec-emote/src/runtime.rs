@@ -94,6 +94,8 @@ pub struct EmoteTimeline {
 struct ActiveTimelineState {
     mode: TimelinePlayMode,
     elapsed_ticks: f32,
+    /// The difference controller restarted with no fraction of this update left to sample.
+    exact_loop_restart: bool,
     /// Native TimelineVariable keeps one current frame cursor per variable.
     frame_indices: Vec<usize>,
     /// Current value of the blend transition, including immediate writes.
@@ -749,6 +751,27 @@ impl ElunaPlayer {
         self.evaluated_variable_values_for_screen(self.stereovision_screen_index)
     }
 
+    /// Parameters available to this draw. At an exact weighted loop restart
+    /// an eased, positive-duration key at zero progress has no numeric pose
+    /// yet. Layer frames and raw mesh combinators select distinct endpoints.
+    /// The transition itself retains its previous value for the next Update.
+    pub fn drawable_variable_values(&self) -> crate::emote::EmoteDrawVariables {
+        let mut restarted = std::collections::BTreeSet::new();
+        for (name, track) in &self.active_timeline_states {
+            if !track.exact_loop_restart || !track.mode.is_difference() { continue; }
+            if let Some(variables) = self.timeline_diff_variables.get(name) {
+                for (key, state) in variables {
+                    if state.target.as_ref().is_some_and(|target| {
+                        target.elapsed_ticks == 0. && target.duration_ticks > 0. && target.easing != 0.
+                    }) {
+                        restarted.insert(key.clone());
+                    }
+                }
+            }
+        }
+        crate::emote::EmoteDrawVariables {values:self.evaluated_variable_values(), restarted}
+    }
+
     /// Evaluate the variable reference image for one physical stereovision
     /// screen.  Native sub_10277100 stores one resolved reference image per
     /// screen; exposing that image explicitly lets a host render the screens
@@ -1325,6 +1348,7 @@ impl ElunaPlayer {
                 ActiveTimelineState {
                     mode,
                     elapsed_ticks: local_time,
+                    exact_loop_restart: false,
                     frame_indices: vec![usize::MAX; timeline.variables.len()],
                     blend_ratio: 1.0,
                     published_blend_ratio: 1.0,
@@ -1892,6 +1916,7 @@ impl ElunaPlayer {
         }
         let target_time = time_ticks.max(0.0);
         state.elapsed_ticks = target_time;
+        state.exact_loop_restart = false;
         let mode = state.mode;
         for (var_index, variable) in timeline.variables.iter().enumerate() {
             if variable.frames.is_empty() {
@@ -1996,6 +2021,7 @@ impl ElunaPlayer {
 
             let mut remaining = delta_ticks;
             let mut transition_ticks = delta_ticks;
+            let mut exact_loop_restart = false;
             let mut current = self
                 .active_timeline_states
                 .get(&name)
@@ -2049,6 +2075,7 @@ impl ElunaPlayer {
                         // It consumes only the unspent tail of this update.
                         if authored_loop {
                             transition_ticks = remaining;
+                            exact_loop_restart = remaining == 0.;
                         }
                         current = loop_begin;
                         self.seek_active_timeline(&name, loop_begin);
@@ -2072,6 +2099,7 @@ impl ElunaPlayer {
                 .unwrap_or(false);
             if difference_mode {
                 if let Some(state) = self.active_timeline_states.get_mut(&name) {
+                    state.exact_loop_restart = exact_loop_restart;
                     state.published_blend_ratio = advance_timeline_blend(state, transition_ticks);
                 }
                 self.progress_difference_timeline_targets_for(&name, transition_ticks);
@@ -2632,6 +2660,7 @@ impl EmotePlayerControl for ElunaPlayer {
             ActiveTimelineState {
                 mode,
                 elapsed_ticks: 0.0,
+                exact_loop_restart: false,
                 frame_indices: vec![usize::MAX; variable_count],
                 blend_ratio: 1.0,
                 published_blend_ratio: 1.0,
@@ -6543,6 +6572,36 @@ mod reverse_parity_tests {
         merge_timeline_variable_info(&variable, &mut out);
         assert_eq!(out["pose"].default_value, 1.25);
         assert_eq!(out["pose"].max_value, Some(9.0));
+    }
+
+    #[test]
+    fn a_zero_tail_only_marks_a_weighted_eased_positive_duration_restart() {
+        for (mode, easing, next, marked) in [
+            (TimelinePlayMode::PARALLEL_DIFFERENCE, -0.5, 4., true),
+            (TimelinePlayMode::PARALLEL_DIFFERENCE, 0.5, 4., true),
+            (TimelinePlayMode::PARALLEL_DIFFERENCE, 0., 4., false),
+            (TimelinePlayMode::PARALLEL_DIFFERENCE, -0.5, 1., false),
+            (TimelinePlayMode::PARALLEL, -0.5, 4., false),
+        ] {
+            let variable = EmoteTimelineVariable { name:"pose".into(), frames:vec![
+                EmoteTimelineFrame {time_ticks:0., value:0., easing, hold:false},
+                EmoteTimelineFrame {time_ticks:next, value:0., easing:0., hold:false},
+            ]};
+            let timeline = EmoteTimeline { name:"main".into(),path:None,loop_begin_ticks:0.,loop_end_ticks:6.,
+                last_time_ticks:6.,duration_ticks:6.,variables:vec![variable],is_difference:false };
+            let info = EmoteVariableInfo {name:"pose".into(),default_value:0.,min_value:Some(-30.),
+                max_value:Some(30.),frames:Vec::new()};
+            let mut player=ElunaPlayer::from_scene_variables_timelines_runtime(empty_test_scene(),vec![info],
+                vec![timeline],EmoteRuntimePipeline::default());
+            player.play_timeline("main",mode);
+            player.progress_ticks(5.);
+            assert!(player.drawable_variable_values().restarted.is_empty());
+            player.progress_ticks(1.);
+            assert_eq!(player.drawable_variable_values().restarted.contains("pose"),marked);
+            assert_eq!(player.variable_value("pose"),Some(0.));
+            player.progress_ticks(0.25);
+            assert!(player.drawable_variable_values().restarted.is_empty());
+        }
     }
 
     #[test]

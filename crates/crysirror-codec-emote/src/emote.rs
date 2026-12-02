@@ -16,6 +16,31 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(debug_assertions)]
 static MISSING_PARAMETER_VARIABLES: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
 
+/// Drawable inputs after timeline and procedural evaluation. A loop restart
+/// can temporarily have no numeric interpolation for an eased parameter.
+pub struct EmoteDrawVariables {
+    pub(crate) values: BTreeMap<String, f32>,
+    pub(crate) restarted: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy)]
+enum DrawSample { Value(f32), Restart }
+
+trait PoseVariables {
+    fn sample(&self, name: &str) -> Option<DrawSample>;
+}
+impl PoseVariables for BTreeMap<String, f32> {
+    fn sample(&self, name: &str) -> Option<DrawSample> {
+        self.get(name).copied().map(DrawSample::Value)
+    }
+}
+impl PoseVariables for EmoteDrawVariables {
+    fn sample(&self, name: &str) -> Option<DrawSample> {
+        if self.restarted.contains(name) { Some(DrawSample::Restart) }
+        else { self.values.sample(name) }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmoteModelSchema {
     pub base_object: String,
@@ -1122,22 +1147,7 @@ impl EmoteModelSchema {
         variables: &BTreeMap<String, f32>,
         previous_scene: &EmoteStaticScene,
     ) -> Result<EmoteStaticScene, EmoteSchemaError> {
-        let previous_positions: BTreeMap<String, [f32; 3]> = previous_scene
-            .layer_states
-            .iter()
-            .map(|layer| (layer.path.clone(), layer.raw_position))
-            .collect();
-        self.build_motion_scene_internal(
-            psb,
-            Some(psb_data),
-            motion_name,
-            time_ticks,
-            variables,
-            Some(&previous_positions),
-            Some(&previous_scene.frame_runtime_states),
-            Some(previous_scene),
-            None,
-        )
+        self.build_previous_pose(psb, psb_data, motion_name, time_ticks, variables, previous_scene, None)
     }
 
     pub fn build_motion_scene_at_with_resources_variables_previous_scene_and_ground_hook(
@@ -1147,6 +1157,34 @@ impl EmoteModelSchema {
         motion_name: &str,
         time_ticks: f32,
         variables: &BTreeMap<String, f32>,
+        previous_scene: &EmoteStaticScene,
+        ground_correction_hook: Option<EmoteGroundCorrectionHook>,
+    ) -> Result<EmoteStaticScene, EmoteSchemaError> {
+        self.build_previous_pose(psb, psb_data, motion_name, time_ticks, variables, previous_scene, ground_correction_hook)
+    }
+
+    /// Publish a player pose, including the distinct native layer and mesh
+    /// samples at an exact restart of a weighted timeline.
+    pub fn build_draw_pose(
+        &self,
+        psb: &PsbFile,
+        psb_data: &[u8],
+        motion_name: &str,
+        time_ticks: f32,
+        variables: &EmoteDrawVariables,
+        previous_scene: &EmoteStaticScene,
+        ground_correction_hook: Option<EmoteGroundCorrectionHook>,
+    ) -> Result<EmoteStaticScene, EmoteSchemaError> {
+        self.build_previous_pose(psb, psb_data, motion_name, time_ticks, variables, previous_scene, ground_correction_hook)
+    }
+
+    fn build_previous_pose(
+        &self,
+        psb: &PsbFile,
+        psb_data: &[u8],
+        motion_name: &str,
+        time_ticks: f32,
+        variables: &dyn PoseVariables,
         previous_scene: &EmoteStaticScene,
         ground_correction_hook: Option<EmoteGroundCorrectionHook>,
     ) -> Result<EmoteStaticScene, EmoteSchemaError> {
@@ -1174,7 +1212,7 @@ impl EmoteModelSchema {
         psb_data: Option<&[u8]>,
         motion_name: &str,
         time_ticks: f32,
-        variables: &BTreeMap<String, f32>,
+        variables: &dyn PoseVariables,
         previous_positions: Option<&BTreeMap<String, [f32; 3]>>,
         previous_frame_states: Option<&BTreeMap<String, DynamicFrameState>>,
         previous_scene: Option<&EmoteStaticScene>,
@@ -3721,7 +3759,7 @@ impl Default for DynamicFrameState {
 // eyelid drawing at successive blink positions). Its ordinary child layers
 // and draw priority table all sample that same motion time.
 fn sampled_motion_time(
-    motion: &PsbValue, time_ticks: f32, parameters: Option<&[PsbValue]>, variables: &BTreeMap<String, f32>,
+    motion: &PsbValue, time_ticks: f32, parameters: Option<&[PsbValue]>, variables: &dyn PoseVariables,
 ) -> f32 {
     if motion.field("parameterize").and_then(|p| resolve_parameterize(p, parameters)).is_some()
         && let Some(sample) = layer_parameter_eval(motion, parameters, variables, &[], time_ticks)
@@ -4714,7 +4752,7 @@ struct LayerParameterEval {
 fn layer_parameter_eval(
     layer: &PsbValue,
     parameter_table: Option<&[PsbValue]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     _frame_list: &[PsbValue],
     fallback_time_ticks: f32,
 ) -> Option<LayerParameterEval> {
@@ -4739,7 +4777,11 @@ fn layer_parameter_eval(
             });
         };
 
-        let Some(value) = variables.get(id).copied() else {
+        let input = variables.sample(id);
+        if matches!(input, Some(DrawSample::Restart)) {
+            return Some(LayerParameterEval { id: Some(id.to_owned()), value: None, local_time_ticks: 0. });
+        }
+        let Some(DrawSample::Value(value)) = input else {
             #[cfg(debug_assertions)]
             {
                 let seen = MISSING_PARAMETER_VARIABLES.get_or_init(|| Mutex::new(BTreeSet::new()));
@@ -4848,7 +4890,7 @@ fn evaluate_mesh_combinator_split(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     division_x: u32,
     division_y: u32,
 ) -> Option<MeshCombinatorEval> {
@@ -4948,7 +4990,7 @@ fn travel_layer_at(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     textures: &BTreeMap<String, EmoteTextureSource>,
     motion_name: &str,
     time_ticks: f32,
@@ -6772,7 +6814,7 @@ fn apply_particle_specialized_pass(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     textures: &BTreeMap<String, EmoteTextureSource>,
     delta_ticks: f32,
     previous_positions: Option<&BTreeMap<String, [f32; 3]>>,
@@ -7047,7 +7089,7 @@ fn resolve_pending_nested_motions(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     textures: &BTreeMap<String, EmoteTextureSource>,
     previous_positions: Option<&BTreeMap<String, [f32; 3]>>,
     previous_frame_states: Option<&BTreeMap<String, DynamicFrameState>>,
@@ -7143,7 +7185,7 @@ fn recurse_motion_at(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     textures: &BTreeMap<String, EmoteTextureSource>,
     time_ticks: f32,
     mut ctx: TravelContext,
@@ -7343,11 +7385,31 @@ fn parse_bezier_patch(bp: &PsbValue, division_x: u32, division_y: u32) -> Option
     }
 }
 
+fn combinator_index(input: Option<DrawSample>, begin: f32, end: f32, mesh_count: usize) -> f32 {
+    let value = match input {
+        Some(DrawSample::Value(v)) => v,
+        // The native mesh combinator selects the last lattice sample here;
+        // a parameterized frame list selects its first frame at this same instant.
+        Some(DrawSample::Restart) => end,
+        None if begin <= 0.0 && end >= 0.0 => 0.,
+        None => (begin + end) * 0.5,
+    };
+    if mesh_count <= 1
+        || !begin.is_finite()
+        || !end.is_finite()
+        || (end - begin).abs() <= f32::EPSILON
+    {
+        0.0
+    } else {
+        ((value - begin) / (end - begin)).clamp(0.0, 1.0) * (mesh_count as f32 - 1.0)
+    }
+}
+
 fn evaluate_one_combinator(
     combinator: &PsbValue,
     psb: &PsbFile,
     psb_data: &[u8],
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     division_x: u32,
     division_y: u32,
     is_delta: bool,
@@ -7357,13 +7419,6 @@ fn evaluate_one_combinator(
     let mesh_count = variable.field_i64("meshCount")?.max(1) as usize;
     let begin = variable.field_f32("rangeBegin").unwrap_or(0.0);
     let end = variable.field_f32("rangeEnd").unwrap_or(1.0);
-    let value = variables.get(key).copied().unwrap_or_else(|| {
-        if begin <= 0.0 && end >= 0.0 {
-            0.0
-        } else {
-            (begin + end) * 0.5
-        }
-    });
     let neutral_index = combinator.field_i64("neutralIndex").unwrap_or(-1);
     let reference = combinator.field("rawMeshList")?;
     let raw = match reference {
@@ -7375,15 +7430,7 @@ fn evaluate_one_combinator(
         return None;
     }
 
-    let pos = if mesh_count <= 1
-        || !begin.is_finite()
-        || !end.is_finite()
-        || (end - begin).abs() <= f32::EPSILON
-    {
-        0.0
-    } else {
-        ((value - begin) / (end - begin)).clamp(0.0, 1.0) * (mesh_count as f32 - 1.0)
-    };
+    let pos = combinator_index(variables.sample(key), begin, end, mesh_count);
     let i0 = pos.floor() as usize;
     let i1 = pos.ceil() as usize;
     let t = pos - i0 as f32;
@@ -8523,6 +8570,25 @@ mod tests {
         assert_eq!(eval.id, None);
         assert_eq!(eval.value, None);
         assert!((eval.local_time_ticks - 37.5).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_restarting_eased_input_selects_the_first_frame_and_last_combinator_lattice() {
+        let layer = PsbValue::Object(vec![("parameterize".into(),PsbValue::Int(0))]);
+        let parameter = PsbValue::Object(vec![
+            ("id".into(),PsbValue::String("pose".into())),
+            ("rangeBegin".into(),PsbValue::Int(-30)),
+            ("rangeEnd".into(),PsbValue::Int(30)),
+            ("division".into(),PsbValue::Int(60)),
+        ]);
+        let variables = EmoteDrawVariables {
+            values: BTreeMap::from([("pose".into(),0.)]),
+            restarted: BTreeSet::from(["pose".into()]),
+        };
+        let sampled = layer_parameter_eval(&layer,Some(&[parameter]),&variables,&[],33.).unwrap();
+        assert_eq!(sampled.local_time_ticks,0.);
+        assert_eq!(combinator_index(variables.sample("pose"),-30.,30.,5),4.);
+        assert_eq!(combinator_index(None,-30.,30.,5),2.);
     }
 
     #[test]

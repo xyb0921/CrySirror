@@ -126,9 +126,9 @@ impl Player {
         let Some(motion) = model.motion.as_deref() else {
             return Ok(());
         };
-        let scene = model.schema.build_motion_scene_at_with_resources_variables_and_previous_scene(
+        let scene = model.schema.build_draw_pose(
             &model.psb, &model.data, motion, self.inner.elapsed_ticks(),
-            &self.inner.evaluated_variable_values(), self.inner.scene(),
+            &self.inner.drawable_variable_values(), self.inner.scene(), None,
         )?;
         self.inner.replace_scene(scene);
         // The driver publishes this pose before solving from its new anchors.

@@ -395,10 +395,10 @@ impl EmoteRuntime {
         };
         // Draw this StepFrame once. The anchors from this pose feed the
         // secondary-motion controllers used by the following StepFrame.
-        let variables = self.player.evaluated_variable_values();
+        let variables = self.player.drawable_variable_values();
         let scene = self
             .schema
-            .build_motion_scene_at_with_resources_variables_previous_scene_and_ground_hook(
+            .build_draw_pose(
                 &self.psb,
                 &self.normalized_data,
                 motion,
