@@ -4254,6 +4254,11 @@ fn build_ep_graph_route(
         cursor = from;
     }
     reverse_segments.reverse();
+    // A junction can end a path on a different numerical frame of the
+    // same node. Publish that destination without spending another tick.
+    if reverse_segments.last().is_none_or(|segment| segment[1] != goal) {
+        reverse_segments.push([goal, goal]);
+    }
     GraphRoute {
         segments: reverse_segments,
         total_distance: distance[goal_vertex],
@@ -6430,6 +6435,24 @@ mod reverse_parity_tests {
         let route = build_ep_graph_route(&edges, &nodes, 2.0, 28.0);
         assert_eq!(route.segments, vec![[2.0, 10.0], [20.0, 28.0]]);
         assert!((route.total_distance - 16.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn graph_arrival_publishes_the_requested_member_of_a_zero_cost_junction() {
+        let edges = [[0., 5.], [6., 10.], [16., 20.]];
+        let nodes = [vec![0., 6., 16.]];
+        for goal in [0., 6., 16.] {
+            let mut state = GraphControlState::new(10.);
+            set_graph_control_target(&mut state, goal, 4., 0., false);
+            for expected in [9., 8., 7., goal] {
+                advance_graph_control(&edges, &nodes, &mut state, 1.);
+                assert_eq!(state.current, expected);
+            }
+        }
+        let mut state = GraphControlState::new(6.);
+        set_graph_control_target(&mut state, 16., 4., 0., false);
+        advance_graph_control(&edges, &nodes, &mut state, 0.);
+        assert_eq!(state.current, 16.);
     }
 
     #[test]

@@ -149,6 +149,22 @@ controller queries, actual device audio and continuous game-window timing
 have separate checks. The 52 fixed-clock R20 standing frames remained
 byte-identical to the R20 player in the same four recorded plans.
 
+## Facial graph endpoints
+
+HG010800_0 drives two eyebrow-style graph controllers for special eye and
+mouth expressions. The authored node joins frames 0, 6, 11, 16, 21 and 26.
+Both drivers reached 6.005518 at update 139. At update 140 the native driver
+published the requested endpoint 0, while CS previously stopped at 6. A
+controlled driver copy changed only the eye destination to 16; the two
+published values then became 16 and 0 at that same update. The graph route
+now records a final zero-cost move when its last traveled segment ends on
+another numerical member of the requested node.
+
+All 214 queried updates agree on the standard HG010800_0 and all 214 on
+the alternate. The corpus comparison found no action, weight or public
+variable discrepancies across 648 samples, and the 52 fixed-clock R20
+standing frames still match R20 byte for byte.
+
 ## Empty inclusion masks and A8 material
 
 Two localized first-expression errors in HG010200_2 occupied the iris
