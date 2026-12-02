@@ -5,6 +5,49 @@ use anyhow::{Context, Result, ensure};
 use crysirror_puppet_eluna::ElunaPuppet;
 use serde::Serialize;
 
+/// Kimaten saves adjacent top-level configuration sections, with numeric tag
+/// names in some unrelated sections. Read only the original loader's field.
+fn alternate_data_setting(bytes: &[u8]) -> Result<bool> {
+    use quick_xml::{Reader, events::Event};
+    let mut reader = Reader::from_reader(bytes);
+    let mut depth = 0usize;
+    let mut emote = false;
+    loop {
+        match reader.read_event()? {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    emote = tag.name().as_ref() == b"E-mote";
+                } else if emote && depth == 1 && tag.name().as_ref() == b"DATA" {
+                    let text = reader.read_text(tag.name())?;
+                    // The native integer accessor uses a signed base-ten conversion.
+                    let number = text.trim_ascii_start();
+                    let digits = number.strip_prefix(b"+").or_else(|| number.strip_prefix(b"-"))
+                        .unwrap_or(number);
+                    return Ok(digits.iter().take_while(|c| c.is_ascii_digit()).any(|&c| c != b'0'));
+                }
+                depth += 1;
+            }
+            Event::Empty(tag) if emote && depth == 1 && tag.name().as_ref() == b"DATA" => return Ok(false),
+            Event::End(_) => depth = depth.checked_sub(1).context("unexpected Kimaten config end tag")?,
+            Event::Eof => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn alternate_data(storage: &dyn crysirror_core::service::ClientStorage) -> Result<bool> {
+    use crysirror_core::path::{Mount, VfsPath};
+    for (mount, name) in [(Mount::Save, "kimaten.xml"), (Mount::Asset, "save/kimaten.xml")] {
+        if storage.metadata(mount, name)?.is_some() {
+            let path = VfsPath::new(mount, name)?;
+            let reader = storage.open_read(&path)?;
+            return alternate_data_setting(&crysirror_resource::read_all(reader.as_ref(), 1 << 20)?)
+                .with_context(|| format!("Kimaten configuration {name}"));
+        }
+    }
+    Ok(false)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CgCommand {
@@ -360,6 +403,18 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cg_data_family_reads_only_the_native_top_level_setting() -> Result<()> {
+        let before = b"<Config><00><E-mote><DATA>1</DATA></E-mote></00></Config><!-- <E-mote><DATA>1</DATA></E-mote> -->";
+        assert!(!alternate_data_setting(before)?);
+        for (value, expected) in [("0", false), (" -00", false), (" +001", true),
+            ("-12suffix", true), ("0x10", false), ("", false)] {
+            let mut config = before.to_vec();
+            config.extend_from_slice(format!("<E-mote><other/><DATA>{value}</DATA></E-mote>").as_bytes());
+            assert_eq!(alternate_data_setting(&config)?, expected, "{value}");
+        }
+        Ok(())
+    }
     #[test]
     fn group_sum_is_evaluated_and_unrelated_calls_do_not_load_resources() {
         let mut module = vec![0; 8];

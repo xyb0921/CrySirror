@@ -870,7 +870,8 @@ impl Play {
                     self.io = Some(pool.spawn(move |cancel| {
                         cancel.check()?;
                         let module = super::profile::read(storage.as_ref(),&path, 1 << 20)?;
-                        let mut segment = crate::dynamic_cg::opening_cg_pages(&module, false)?;
+                        let alternate = crate::dynamic_cg::alternate_data(storage.as_ref())?;
+                        let mut segment = crate::dynamic_cg::opening_cg_pages(&module, alternate)?;
                         super::story::load_mouth_curves(storage.as_ref(), &mut segment.pages)?;
                         Ok(Completion::RecallPages(segment))
                     })?);

@@ -119,6 +119,17 @@ Original runtime selection of the alternative `_S` asset family and the
 structural and rendering sweep are documented in the
 [inventory](silky-kimaten-r21-inventory.md) and
 [canvas investigation](silky-kimaten-r21-rendering.md). The formal recall
-route currently uses the default resource setting. The dedicated native
-trace executable and proprietary resources are development inputs kept
-outside this repository.
+route reads the native `/E-mote/DATA` value. An imported `kimaten.xml`
+in the client's save root takes priority over the installed
+`save/kimaten.xml`. Both inputs are read-only. A missing setting selects
+the standard resource. The original accessor at 0x4d4d90 uses a signed
+base-ten conversion before the loader tests for zero. Native profile
+files can contain adjacent root sections and numeric element names.
+
+Three ordinary fourth-recall replays covered an installed nonzero value,
+a scoped zero overriding it, and a negative scoped value. The published
+models were HG010800_0_S, HG010800_0, and HG010800_0_S respectively.
+Every run selected main 0 and difference 0. The stage before this change
+chose the standard model in the first case. The dedicated native trace
+executable and proprietary resources are development inputs kept outside
+this repository.
