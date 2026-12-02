@@ -666,6 +666,23 @@ fn mesh_coverage_preserves_fractional_edges_and_clears_between_mask_sets() {
             assert!(measured.abs_diff(alpha) <= 1, "coverage={continuous} at {x}: {measured}, expected {alpha}");
         }
     }
+    let mut empty = quad("empty stencil", [0.,16.], 1., vec![], false, false);
+    empty.indices.clear();
+    empty.positions.clear();
+    empty.uvs.clear();
+    empty.colors.clear();
+    frame.parts = vec![
+        empty,
+        quad("inside an empty stencil", [0.,8.], 1., vec![0], false, true),
+        quad("outside an empty stencil", [8.,16.], 1., vec![0], true, true),
+    ];
+    for fractional in [false, true] {
+        frame.coverage_masks = fractional;
+        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(frame.clone())).unwrap();
+        let image = capture(&mut rt, &mut renderer);
+        assert_eq!(image.get_pixel(4,8)[3], 0);
+        assert_eq!(image.get_pixel(12,8)[3], 255);
+    }
 }
 
 #[test]

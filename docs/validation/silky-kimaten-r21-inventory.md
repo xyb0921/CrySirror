@@ -53,8 +53,11 @@ even when frame publication fails after schema inspection.
 
 Before A8 support, the same production decoder rejected the 1024 × 512,
 524288-byte plane in `HG011700_1.PSB`. The synthetic decoder test checks all
-channels including partial alpha, plus short and overlong input. RGB zero
-matches the documented Direct3D 9 A8 sample convention. [Microsoft D3DFORMAT](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dformat)
+channels including partial alpha, plus short and overlong input. The first
+implementation used the D3D9 format's zero RGB defaults. Native draws 953
+and 1021 instead read only the texture alpha and take RGB from the vertex.
+The render-ready RGBA plane therefore supplies a unit RGB multiplier.
+The on-disk resource is still one alpha byte per pixel. [Microsoft D3DFORMAT](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dformat)
 
 The inventory samples structure and frame publication. Visible playback in
 the game, actual intermediate canvas values, and continuous differential

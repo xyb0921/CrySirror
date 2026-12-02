@@ -187,21 +187,21 @@ impl ElunaPuppet {
         // Each sprite's mask list comes from its own stencil chain.
         let mut parts: Vec<FramePart> = Vec::new();
         let mut mask_indices = HashMap::new();
-        let mut pending_masks: Vec<(usize, Vec<Vec<u64>>, bool)> = Vec::new();
+        let mut pending_masks = Vec::new();
         let mut required = HashSet::new();
         for sprite in scene.sprites.iter().filter(|s| s.visible && s.opacity > 0.) {
             let is_mask = matches!(sprite.draw_frame_info.pass, EmoteDrawPass::MaskGeneration | EmoteDrawPass::StencilCompositeMask);
             if !usable(sprite, &mut diag) {
                 continue;
             }
-            let (inside, outside) = stencil_sources(scene, &layer_infos, sprite);
+            let (inside, outside, empty_inside) = stencil_sources(scene, &layer_infos, sprite);
             if !inside.is_empty() && !outside.is_empty() {
                 diag.mixed_mask_chains += 1;
             }
             let (masks, invert) = if inside.is_empty() { (outside, true) } else { (inside, false) };
             let i = parts.len();
             required.extend(masks.iter().cloned());
-            pending_masks.push((i, masks, invert));
+            pending_masks.push((i, masks, invert, empty_inside));
             let mut part = sprite_part(sprite, texture_slot[&sprite.texture_resource_index])?;
             part.visible = !is_mask;
             if part.colors.iter().all(|c| c[3] == 1.) {
@@ -223,7 +223,13 @@ impl ElunaPuppet {
                 parts.push(mask);
             }
         }
-        for (i, keys, invert) in pending_masks {
+        let empty = pending_masks.iter().any(|(_, _, _, empty)| *empty).then(|| append_empty_stencil(&mut parts));
+        for (i, keys, invert, empty_inside) in pending_masks {
+            if let Some(index) = empty.filter(|_| empty_inside) {
+                parts[i].masks = vec![index];
+                parts[i].invert_mask = false;
+                continue;
+            }
             let masks: Vec<usize> = keys.iter().filter_map(|k| mask_indices.get(k.as_slice()).copied()).collect();
             parts[i].invert_mask = invert && !masks.is_empty();
             parts[i].masks = masks;
@@ -231,6 +237,19 @@ impl ElunaPuppet {
         self.diagnostics.set(diag);
         Ok(PuppetFrame { stored_rgb: false, coverage_masks: false, size: self.size, parts, textures: self.texture_names() })
     }
+}
+
+/// An active inclusion scope with no contributing draws clears coverage to
+/// zero. Keep the native color mesh and represent its empty mask explicitly
+/// so both the fractional and binary render paths retain that draw boundary.
+fn append_empty_stencil(parts: &mut Vec<FramePart>) -> usize {
+    let index = parts.len();
+    parts.push(FramePart {
+        id: "__empty_stencil".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(),
+        indices: Vec::new(), colors: Vec::new(), blend: PartBlend::Normal, masks: Vec::new(),
+        invert_mask: false, visible: false,
+    });
+    index
 }
 
 fn stencil_parent<'a>(
@@ -263,7 +282,8 @@ fn stencil_sources(
     scene: &EmoteStaticScene,
     layer_infos: &HashMap<&[u64], &eluna::EmoteDrawFrameInfo>,
     sprite: &EmoteStaticSprite,
-) -> (Vec<Vec<u64>>, Vec<Vec<u64>>) {
+) -> (Vec<Vec<u64>>, Vec<Vec<u64>>, bool) {
+    let mut empty_inside = false;
     let mut inside = Vec::new();
     let mut outside = Vec::new();
     let mut cursor = stencil_parent(&sprite.draw_frame_info, layer_infos);
@@ -275,7 +295,11 @@ fn stencil_sources(
         let Some(info) = layer_infos.get(key).copied() else { break };
         if matches!(info.stencil_phase, 1 | 2) {
             let sources = if (info.stencil_type & 4) != 0 {
-                scene.composite_mask_sources_by_key.get(&info.native_draw_key).cloned().unwrap_or_default()
+                let members = scene.composite_mask_sources_by_key.get(&info.native_draw_key);
+                if info.ready_to_draw && info.stencil_phase == 1 && members.is_some_and(Vec::is_empty) {
+                    empty_inside = true;
+                }
+                members.cloned().unwrap_or_default()
             } else {
                 vec![info.native_draw_key.clone()]
             };
@@ -283,7 +307,7 @@ fn stencil_sources(
         }
         cursor = stencil_parent(info, layer_infos);
     }
-    (inside, outside)
+    (inside, outside, empty_inside)
 }
 
 fn part_id(s: &EmoteStaticSprite) -> String {

@@ -126,3 +126,21 @@ the following transition. At tick 51 HG010300_0 drops from RGB MAE 31.06
 to 0.27; HG011000_0 drops from 20.64 to 0.38. A remaining combined body UD
 and LR case in HG010700_2 still differs substantially at tick 60, despite
 agreement when either track variable is tested by itself.
+
+## Empty inclusion masks and A8 material
+
+Two localized first-expression errors in HG010200_2 occupied the iris
+rectangles. Native draw 833 bound a 1280 × 720 mask with green-channel
+coverage zero throughout the inspected left-eye region. The active type-12
+inclusion owner had zero contributors. A source list of length zero had
+previously fallen through to unmasked color drawing. The bridge now emits
+the visible iris geometry with an explicit empty mask draw. Inside and
+outside sampling are separately exercised on real GPU stencil and
+fractional paths. On unmodified HG010200_2, maximum RGB error across the
+nine samples decreased from 255 to 17 and worst RGB MAE to 0.327.
+
+The render-ready A8 material uses the vertex RGB by itself and texture
+alpha for coverage. Draws 953 and 1021 of HG011700_1 used the corresponding
+shader branch and an A8 texture. After correcting the material the worst
+RGB MAE across nine samples is 0.196 and at most 31 pixels differ by
+more than 16 in any channel. The maximum channel discrepancy is 44.

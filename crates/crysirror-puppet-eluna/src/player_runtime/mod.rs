@@ -325,12 +325,14 @@ fn decode_texture_source(
     spec: Option<&str>,
 ) -> Result<EmoteDecodedTexture> {
     if source.format.as_deref().is_some_and(|format| format.eq_ignore_ascii_case("A8")) {
-        // D3DFMT_A8 samples zero in RGB. Preserve fractional coverage in alpha.
+        // The native A8 shader takes RGB from the vertex and only samples
+        // texture alpha. Encode the identity RGB multiplier for the shared
+        // RGBA material; the D3D9 format's unused zero channels never enter it.
         anyhow::ensure!(source.compress.as_deref().is_none_or(str::is_empty), "unsupported compressed A8 texture");
         anyhow::ensure!(source.bit_count.unwrap_or(8) == 8, "invalid A8 bit depth");
         let len = crysirror_image::rgba_len(source.width, source.height)?;
         anyhow::ensure!(bytes.len() == len / 4, "A8 resource size differs from its dimensions");
-        let mut rgba = vec![0; len];
+        let mut rgba = vec![255; len];
         for (pixel, &alpha) in rgba.chunks_exact_mut(4).zip(bytes) {
             pixel[3] = alpha;
         }
@@ -448,7 +450,7 @@ mod block_texture_tests {
             icons: Default::default(),
         };
         let tex = decode_texture_source(&source, &[0, 17, 128, 255], Some("win")).unwrap();
-        assert_eq!(tex.rgba.as_slice(), &[0,0,0,0, 0,0,0,17, 0,0,0,128, 0,0,0,255]);
+        assert_eq!(tex.rgba.as_slice(), &[255,255,255,0, 255,255,255,17, 255,255,255,128, 255,255,255,255]);
         for len in [3, 5] {
             assert!(decode_texture_source(&source, &vec![0; len], Some("win")).is_err());
         }

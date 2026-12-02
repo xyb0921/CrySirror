@@ -231,7 +231,7 @@ impl MotionModel {
                     "motion mesh exceeds vertex limit"
                 );
             }
-            let (inside, outside) = super::stencil_sources(&scene, &infos, sprite);
+            let (inside, outside, empty_inside) = super::stencil_sources(&scene, &infos, sprite);
             ensure!(
                 inside.is_empty() || outside.is_empty(),
                 "mixed inside/outside motion mask chain unsupported"
@@ -245,7 +245,7 @@ impl MotionModel {
                 "motion stencil wipe requires a shared wipe-mask pass"
             );
             let invert = inside.is_empty() && !outside.is_empty();
-            masks.push((if invert { outside } else { inside }, invert));
+            masks.push((if invert { outside } else { inside }, invert, empty_inside));
             keys.insert(sprite.draw_frame_info.native_draw_key.clone(), parts.len());
             let mut part = super::sprite_part(sprite, slot)?;
             if let Some(rect) = sprite.draw_frame_info.clip_rect {
@@ -270,7 +270,13 @@ impl MotionModel {
             }
             parts.push(part);
         }
-        for (part, (references, invert)) in parts.iter_mut().zip(masks) {
+        let empty = masks.iter().any(|(_, _, empty)| *empty).then(|| super::append_empty_stencil(&mut parts));
+        for (part, (references, invert, empty_inside)) in parts.iter_mut().zip(masks) {
+            if let Some(index) = empty.filter(|_| empty_inside) {
+                part.masks = vec![index];
+                part.invert_mask = false;
+                continue;
+            }
             part.masks = references
                 .iter()
                 .map(|k| keys.get(k).copied().context("motion mask source missing"))
