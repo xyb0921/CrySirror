@@ -88,7 +88,7 @@ struct PlayOptions {
     input_track: Option<PathBuf>,
     #[arg(long)]
     no_audio: bool,
-    /// Export CPU Chrome trace and completed GPU timings from a real window.
+    /// Export CPU trace and GPU timings for window frames or requested offscreen captures.
     #[arg(long)]
     profile: Option<PathBuf>,
     /// Allow the game's windowed borderStyle to hide the OS title bar.
@@ -442,7 +442,6 @@ fn play(options: PlayOptions) -> Result<()> {
         headless || input_track.is_none(),
         "--input-track requires --headless"
     );
-    anyhow::ensure!(!headless || profile.is_none(), "--profile requires a window");
     let input = match game {
         Some(path) => path,
         None => std::env::current_exe()?.parent().context("binary without a folder")?.to_path_buf(),
@@ -563,6 +562,7 @@ fn play(options: PlayOptions) -> Result<()> {
             &capture.unwrap_or_else(|| state_dir.join("last-frame.png")),
             input_track.as_deref(),
             font.as_deref(),
+            profile.as_deref(),
         );
     }
 

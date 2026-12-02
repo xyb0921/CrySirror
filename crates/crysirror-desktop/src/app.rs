@@ -379,6 +379,21 @@ fn capture_ready_with_renderer(
         .unwrap_or(serde_json::Value::Null);
     Ok(stats)
 }
+pub(crate) fn write_profile(
+    path: &Path,
+    mut report: serde_json::Value,
+    profiler: &crysirror_tasks::profile::Profiler,
+) -> Result<()> {
+    let mut trace = report.as_object_mut().and_then(|m| m.remove("cpu_trace"))
+        .unwrap_or_else(|| profiler.chrome_trace());
+    trace["engine_profile"] = report;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_vec(&trace)?)?;
+    Ok(())
+}
+
 impl App {
     pub fn run(mut core: Core, options: RunOptions) -> Result<()> {
         let audio = Audio::new(options.muted);
@@ -434,7 +449,7 @@ impl App {
         event_result?;
         shutdown_result?;
         if let Some(path) = &app.options.profile_path {
-            let mut report = match &mut app.window {
+            let report = match &mut app.window {
                 Some(w) => {
                     let mut r = w.renderer.profile_report_offline()?;
                     r["hardware_rt_stats"] = w
@@ -445,17 +460,7 @@ impl App {
                 }
                 None => serde_json::json!({"timings":app.core.rt().profiler.snapshot()}),
             };
-            let mut trace = report
-                .as_object_mut()
-                .and_then(|m| m.remove("cpu_trace"))
-                .unwrap_or_else(|| app.core.rt().profiler.chrome_trace());
-            trace["engine_profile"] = report;
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent)?;
-                }
-            }
-            std::fs::write(path, serde_json::to_vec(&trace)?)?;
+            write_profile(path, report, &app.core.rt().profiler)?;
         }
         match app.error {
             Some(e) => Err(e),

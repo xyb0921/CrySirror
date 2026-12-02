@@ -63,6 +63,28 @@ after enabling repeat, disabling it, or advancing a message. The replay
 validates player state. Audible output was checked separately in both live
 windows using per-process loopback.
 
+## GPU submissions and recall resource lifetime
+
+`python tools/emote-parity/recall_gpu.py PLAYER GAME FLAG000 NEW_OUTPUT`
+replays the normal fourth-recall menu path using real WGPU offscreen
+captures every 16 host updates. It stores the input, captures, timestamp
+statistics and sampled lifetime changes in a private output directory.
+The player keeps at most 256 resource-count transitions and reports eviction.
+
+On the RTX 4060 Laptop GPU, the first active run had 35 measured Puppet
+submissions, P50 0.509 ms and P95 1.284 ms. Final composition had 49 samples
+and P95 0.235 ms. These are device duration queries at the sampled captures.
+The separate desktop trace measures Present calls; the offscreen test does
+not include a swap chain or audible output.
+
+Three successive entry/exit cycles yielded seven observed resource states
+including the initial menu. The four input atlases, one output, one color
+target, one stencil, one fractional mask and one destination copy all fell
+to zero on each exit. A second three-cycle run reentered once more and
+observed the same active counts. Both runs retained every resource state
+change and dropped no GPU timestamp samples. Driver memory reservations
+are measured separately from these live renderer counts.
+
 ## Script bounds by scene
 
 The adapter projects original, dialogue-bounded resource and timeline

@@ -8,6 +8,26 @@ use crysirror_runtime::Runtime;
 use crysirror_wgpu::{Gpu, RenderingPath};
 use std::{path::Path, sync::Arc};
 
+#[derive(Default)]
+struct PuppetSamples {
+    changes: std::collections::VecDeque<serde_json::Value>,
+    dropped: u32,
+}
+
+impl PuppetSamples {
+    fn record(&mut self, frame: u32, stats: &serde_json::Value) {
+        let counts = &stats["profile"]["puppets"];
+        if self.changes.back().is_some_and(|last| last["counts"] == *counts) {
+            return;
+        }
+        if self.changes.len() == 256 {
+            self.changes.pop_front();
+            self.dropped += 1;
+        }
+        self.changes.push_back(serde_json::json!({"frame":frame, "counts":counts}));
+    }
+}
+
 fn runtime(core: &mut app::Core) -> Result<&mut Runtime> {
     match core {
         app::Core::Plain(rt) => Ok(rt),
@@ -23,6 +43,7 @@ pub fn offscreen(
     output: &Path,
     track: Option<&Path>,
     font: Option<&Path>,
+    profile: Option<&Path>,
 ) -> Result<()> {
     let input = InputTrack::load(track)?;
     // A replay supplies committed text to the same capture sessions as the
@@ -68,6 +89,7 @@ pub fn offscreen(
             wgpu::TextureFormat::Rgba8UnormSrgb
         },
     );
+    materializer.set_intermediate_gpu_profiling(profile.is_some());
     if std::env::var_os("CRYSIRROR_CPU_FRAME_HISTORY").is_none() {
         runtime(&mut core)?.host.mesh_frame_history =
             Some(materializer.mesh_frame_history_provider());
@@ -82,6 +104,8 @@ pub fn offscreen(
     let close_frame = std::env::var("CRYSIRROR_HEADLESS_CLOSE_FRAME")
         .ok()
         .and_then(|frame| frame.parse::<u32>().ok());
+    let mut puppet_samples = PuppetSamples::default();
+    let mut last_frame = 0;
     for frame in 0..frames {
         let dt = if frame == 0 { 0 } else { 16 };
         let frame_input = input.at(frame);
@@ -146,6 +170,7 @@ pub fn offscreen(
             .menus
             .set_native_bars(external_bar);
         app::materialize_canvases(&mut materializer, runtime(&mut core)?)?;
+        last_frame = frame;
         if let Some(every) = capture_every.filter(|n| frame > 0 && frame % n == 0) {
             let _ = every;
             if let app::Core::Scripted(engine) = &mut core {
@@ -153,7 +178,10 @@ pub fn offscreen(
             }
             let stem = output.with_extension("");
             let path = std::path::PathBuf::from(format!("{}-{frame:06}.png", stem.display()));
-            app::capture_existing(&mut materializer, runtime(&mut core)?, font, &path)?;
+            let stats = app::capture_existing(&mut materializer, runtime(&mut core)?, font, &path)?;
+            if profile.is_some() {
+                puppet_samples.record(frame, &stats);
+            }
         }
         if wall_pacing_ms != 0 {
             std::thread::sleep(std::time::Duration::from_millis(wall_pacing_ms));
@@ -172,6 +200,16 @@ pub fn offscreen(
     }
     let rt = runtime(&mut core)?;
     let stats = app::capture_existing(&mut materializer, rt, font, output)?;
+    if let Some(path) = profile {
+        puppet_samples.record(last_frame, &stats);
+        let mut report = stats["profile"].clone();
+        report["presentation"] = serde_json::json!("offscreen_capture");
+        report["capture_interval_frames"] = serde_json::json!(capture_every);
+        report["gpu"] = serde_json::json!(adapter);
+        report["puppet_resource_changes"] = serde_json::json!(puppet_samples.changes);
+        report["resource_changes_dropped"] = puppet_samples.dropped.into();
+        app::write_profile(path, report, &rt.profiler)?;
+    }
     println!(
         "{}",
         serde_json::json!({"output":output, "gpu":adapter, "stats":stats,
@@ -190,6 +228,20 @@ mod tests {
         path::{Mount, VfsPath},
         service::FileSystem,
     };
+
+    #[test]
+    fn capture_profile_records_only_changes_and_reports_eviction() {
+        let mut samples = PuppetSamples::default();
+        for frame in 0..520 {
+            let count = (frame / 2) % 2;
+            let stats = serde_json::json!({"profile":{"puppets":{"output_textures":count}}});
+            samples.record(frame, &stats);
+        }
+        assert_eq!(samples.changes.len(), 256);
+        assert_eq!(samples.dropped, 4);
+        assert_eq!(samples.changes[0]["frame"], 8);
+        assert_eq!(samples.changes.back().unwrap()["frame"], 518);
+    }
 
     #[test]
     fn typed_bootstrap_indexes_on_worker_and_publishes_without_unpacking() {
