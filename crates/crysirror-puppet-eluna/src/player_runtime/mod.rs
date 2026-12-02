@@ -324,6 +324,20 @@ fn decode_texture_source(
     bytes: &[u8],
     spec: Option<&str>,
 ) -> Result<EmoteDecodedTexture> {
+    if source.format.as_deref().is_some_and(|format| format.eq_ignore_ascii_case("A8")) {
+        // D3DFMT_A8 samples zero in RGB. Preserve fractional coverage in alpha.
+        anyhow::ensure!(source.compress.as_deref().is_none_or(str::is_empty), "unsupported compressed A8 texture");
+        anyhow::ensure!(source.bit_count.unwrap_or(8) == 8, "invalid A8 bit depth");
+        let len = crysirror_image::rgba_len(source.width, source.height)?;
+        anyhow::ensure!(bytes.len() == len / 4, "A8 resource size differs from its dimensions");
+        let mut rgba = vec![0; len];
+        for (pixel, &alpha) in rgba.chunks_exact_mut(4).zip(bytes) {
+            pixel[3] = alpha;
+        }
+        return Ok(EmoteDecodedTexture {
+            width: source.width, height: source.height, rgba: Arc::new(rgba),
+        });
+    }
     if source.format.as_deref().is_some_and(|format| format.eq_ignore_ascii_case("DXT5"))
         && source.compress.as_deref().is_none_or(str::is_empty)
     {
@@ -426,6 +440,19 @@ fn decode_texture_source(
 #[cfg(test)]
 mod block_texture_tests {
     use super::*;
+    #[test]
+    fn a8_samples_preserve_alpha_and_reject_mismatched_payloads() {
+        let source = EmoteTextureSource {
+            name: "alpha plane".into(), resource_index: 0, width: 2, height: 2,
+            format: Some("A8".into()), compress: None, bit_count: Some(8),
+            icons: Default::default(),
+        };
+        let tex = decode_texture_source(&source, &[0, 17, 128, 255], Some("win")).unwrap();
+        assert_eq!(tex.rgba.as_slice(), &[0,0,0,0, 0,0,0,17, 0,0,0,128, 0,0,0,255]);
+        for len in [3, 5] {
+            assert!(decode_texture_source(&source, &vec![0; len], Some("win")).is_err());
+        }
+    }
     #[test]
     fn dxt5_texture_uses_bc3_alpha_and_rejects_a_short_block() {
         let source = EmoteTextureSource {
