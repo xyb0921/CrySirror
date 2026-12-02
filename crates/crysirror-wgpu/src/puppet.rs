@@ -59,12 +59,21 @@ pub struct PuppetRenderer {
     coverage: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
+const PIXELATE_PIPELINE: PartBlend = PartBlend::Pixelate { columns: std::num::NonZeroU32::MIN };
+
+fn pipeline_blend(mode: PartBlend) -> PartBlend {
+    match mode {
+        PartBlend::Pixelate { .. } => PIXELATE_PIPELINE,
+        _ => mode,
+    }
+}
+
 fn blend_state(b: PartBlend) -> Option<wgpu::BlendState> {
     use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O};
     let keep_alpha = C { src_factor: F::Zero, dst_factor: F::One, operation: O::Add };
     let over = C { src_factor: F::One, dst_factor: F::OneMinusSrcAlpha, operation: O::Add };
     Some(match b {
-        PartBlend::Darken | PartBlend::ColorDodge | PartBlend::Overlay | PartBlend::HardLight => return None, // Shader writes the final premultiplied colour.
+        PartBlend::Darken | PartBlend::ColorDodge | PartBlend::Overlay | PartBlend::HardLight | PartBlend::Pixelate { .. } => return None, // Shader writes the final premultiplied colour.
         PartBlend::Normal => wgpu::BlendState { color: over, alpha: over },
         PartBlend::Add => wgpu::BlendState { color: C { src_factor: F::One, dst_factor: F::One, operation: O::Add }, alpha: keep_alpha },
         PartBlend::Subtract => wgpu::BlendState {
@@ -99,9 +108,9 @@ impl PuppetRenderer {
             immediate_size: 0,
         });
         let region_origin = wgpu::VertexBufferLayout {
-            array_stride: 8,
+            array_stride: 20,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![3 => Uint32x2],
+            attributes: &wgpu::vertex_attr_array![3 => Uint32x4, 4 => Uint32],
         };
         let vertex = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
@@ -132,6 +141,7 @@ impl PuppetRenderer {
                 Some(PartBlend::ColorDodge) => 1.,
                 Some(PartBlend::Overlay) => 2.,
                 Some(PartBlend::HardLight) => 3.,
+                Some(PartBlend::Pixelate { .. }) => 4.,
                 _ => 0.,
             };
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
@@ -146,7 +156,7 @@ impl PuppetRenderer {
             })
         };
         let mut parts = HashMap::new();
-        for b in [PartBlend::Normal, PartBlend::Add, PartBlend::Subtract, PartBlend::Multiply, PartBlend::Screen, PartBlend::Darken, PartBlend::ColorDodge, PartBlend::Overlay, PartBlend::HardLight] {
+        for b in [PartBlend::Normal, PartBlend::Add, PartBlend::Subtract, PartBlend::Multiply, PartBlend::Screen, PartBlend::Darken, PartBlend::ColorDodge, PartBlend::Overlay, PartBlend::HardLight, PIXELATE_PIPELINE] {
             for (s, compare) in [
                 (ClipMode::None, wgpu::CompareFunction::Always),
                 (ClipMode::Inside, wgpu::CompareFunction::Equal),
@@ -258,8 +268,10 @@ impl PuppetRenderer {
                 if p.visible && p.blend.reads_destination()
                     && let Some(region) = Region::clipped(&p.positions, s, [ox, oy], size)
                 {
+                    let cell = p.blend.pixel_cell(size[0]).unwrap_or(1);
+                    let region = region.aligned_to_grid(cell, size);
                     backdrop_extent = [0, 1].map(|axis| backdrop_extent[axis].max(region.extent[axis]));
-                    origins.push(region.origin);
+                    origins.push([region.origin[0], region.origin[1], region.extent[0], region.extent[1], cell]);
                     regions.push((ranges.len(), region));
                 }
                 let base = vertices.len() as u32;
@@ -426,7 +438,7 @@ impl PuppetRenderer {
                     }
                     if p.invert_mask { ClipMode::Outside } else { ClipMode::Inside }
                 };
-                pass.set_pipeline(&self.parts[&(p.blend, mode, stored_channels)]);
+                pass.set_pipeline(&self.parts[&(pipeline_blend(p.blend), mode, stored_channels)]);
                 pass.set_bind_group(0, tex, &[]);
                 if p.blend.reads_destination() {
                     pass.set_bind_group(1, &self.backdrop.as_ref().unwrap().bind, &[]);

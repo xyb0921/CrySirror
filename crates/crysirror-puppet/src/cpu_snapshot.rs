@@ -109,7 +109,12 @@ impl MeshSnapshot {
                 continue;
             }
             let texture = &self.textures[part.texture as usize];
-            if rectangles
+            let grid = match part.blend.pixel_cell(size[0]) {
+                Some(1) => continue,
+                Some(cell) => Some(PixelGrid::capture(&target, size, cell, check)?),
+                None => None,
+            };
+            if rectangles && grid.is_none()
                 && quad::render(
                     part,
                     texture,
@@ -207,12 +212,16 @@ impl MeshSnapshot {
                         });
                         let sample = sample(texture, uv, &table);
                         let alpha = (sample[3] * color[3]).clamp(0., 1.);
-                        let src = [
+                        let mut src = [
                             sample[0] * color[0] * alpha,
                             sample[1] * color[1] * alpha,
                             sample[2] * color[2] * alpha,
                             alpha,
                         ];
+                        if let Some(grid) = &grid {
+                            let sampled = grid.get(x, y);
+                            for k in 0..3 { src[k] = sampled[k] * alpha; }
+                        }
                         blend(&mut target[(y * size[0] + x) as usize], src, part.blend);
                     }
                 }
@@ -248,6 +257,32 @@ impl MeshSnapshot {
 fn edge(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
+struct PixelGrid {
+    cell: u32,
+    columns: u32,
+    samples: Vec<[f32; 3]>,
+}
+impl PixelGrid {
+    fn capture(target: &[[f32; 4]], size: [u32; 2], cell: u32, check: &dyn Fn() -> Result<()>) -> Result<Self> {
+        let columns = size[0].div_ceil(cell);
+        let rows = size[1].div_ceil(cell);
+        let mut samples = Vec::with_capacity(columns as usize * rows as usize);
+        for row in 0..rows {
+            check()?;
+            let y = (row * cell + cell / 2).min(size[1] - 1);
+            for column in 0..columns {
+                let x = (column * cell + cell / 2).min(size[0] - 1);
+                let [r, g, b, _] = target[(y * size[0] + x) as usize];
+                samples.push([r, g, b]);
+            }
+        }
+        Ok(Self { cell, columns, samples })
+    }
+    fn get(&self, x: u32, y: u32) -> [f32; 3] {
+        self.samples[((y / self.cell) * self.columns + x / self.cell) as usize]
+    }
+}
+
 fn top_left(a: [f32; 2], b: [f32; 2]) -> bool {
     b[1] < a[1] || (b[1] == a[1] && b[0] > a[0])
 }
@@ -296,7 +331,7 @@ fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend) {
     }
     for i in 0..3 {
         dst[i] = match mode {
-            PartBlend::Normal => src[i] + dst[i] * (1. - a),
+            PartBlend::Normal | PartBlend::Pixelate { .. } => src[i] + dst[i] * (1. - a),
             PartBlend::Add => src[i] + dst[i],
             PartBlend::Subtract => dst[i] - src[i],
             PartBlend::Multiply => src[i] * dst[i] + dst[i] * (1. - a),

@@ -37,5 +37,26 @@ The 23 half-blink samples and 482 measured action-switch samples had zero
 variable differences. The maximum eye-region RGB delta was 6 and 5
 respectively, identical to the archived R20 comparisons.
 
-Whole-scene color parity and the ordinary game playback path are still open.
-Native traces also show a separate grid-sampled canvas operation at 0x10c.
+## Grid-sampled destination
+
+All 64 installed models authoring 0x11c supply a grid density of 52.
+Native draws in HG010500_0 and HG010200_0 sample a clipped, texture-backed
+copy of the previous target. Its origin is rounded down to the global cell
+grid. A 1280-pixel canvas and density 52 produce 25-pixel cells at player
+scales 0.5, 1 and 1.5. A separate 640-pixel target produces 13-pixel cells.
+Isolated driver probes at densities 64, 78, 80 and 100 yield 20, 17, 16
+and 13 pixels respectively. This matches the ceiling of target width
+divided by density. Draw readback at three densities selects texel
+`cell_start + floor(cell_width/2)` before source and mask coverage. One
+cropped destination in the first case was 175 × 175.
+
+The WGPU regression deliberately draws a two-column-wide part whose grid
+centers lie outside its geometry. Both CPU and GPU reproduce those
+backdrop samples. On the two unmodified CG models the first-frame maximum
+RGB errors are 6 and 7. At 500 ms they remain 206 and 121, with no extra
+or missing alpha coverage. Disabling secondary physics in **both** probes
+for an isolated experiment on HG010500_0 reduces the 500 ms maximum to
+6. The fixed-clock native geometry comparison then finds no measurable
+displacement at the matched shared vertices. With normal physics, ten
+matched draw groups exceed one pixel and the worst displacement is
+74.09 pixels. Secondary motion and full game playback remain open.

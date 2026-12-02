@@ -8,6 +8,16 @@ pub(super) struct Region {
 }
 
 impl Region {
+    /// Include every selected cell center, even if the textured part covers
+    /// only a sliver of a cell. All regions share the render target origin.
+    pub fn aligned_to_grid(self, cell: u32, target: [u32; 2]) -> Self {
+        let origin = self.origin.map(|p| p / cell * cell);
+        let end = [0, 1].map(|i| {
+            ((self.origin[i] + self.extent[i]).div_ceil(cell) * cell).min(target[i])
+        });
+        Self { origin, extent: [end[0] - origin[0], end[1] - origin[1]] }
+    }
+
     pub fn clipped(
         positions: &[[f32; 2]],
         scale: f32,

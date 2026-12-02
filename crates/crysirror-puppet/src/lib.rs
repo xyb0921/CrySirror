@@ -128,12 +128,23 @@ pub enum PartBlend {
     Overlay,
     /// Multiply or screen depending on the modulated source RGB channel.
     HardLight,
+    /// Sample the preceding canvas at the center of each square grid cell.
+    /// The column count sets the cell size in target pixels. Preserve destination alpha.
+    Pixelate { columns: std::num::NonZeroU32 },
 }
 
 impl PartBlend {
     /// These equations sample the canvas contents immediately preceding the part.
     pub fn reads_destination(self) -> bool {
-        matches!(self, Self::Darken | Self::ColorDodge | Self::Overlay | Self::HardLight)
+        matches!(self, Self::Darken | Self::ColorDodge | Self::Overlay | Self::HardLight | Self::Pixelate { .. })
+    }
+
+    /// Width of a pixelation cell in render-target pixels.
+    pub fn pixel_cell(self, target_width: u32) -> Option<u32> {
+        match self {
+            Self::Pixelate { columns } => Some(target_width.div_ceil(columns.get()).max(1)),
+            _ => None,
+        }
     }
 }
 

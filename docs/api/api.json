@@ -28712,6 +28712,12 @@
           "doc": "Multiply or screen depending on the modulated source RGB channel.",
           "name": "hard_light",
           "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Sample the preceding canvas at the center of each square grid cell. The column count sets the cell size in target pixels. Preserve destination alpha.",
+          "name": "pixelate",
+          "rust_type": "columns: std::num::NonZeroU32"
         }
       ],
       "name": "PartBlend",
@@ -30747,7 +30753,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "1711e2ae7b3c5bcf",
+  "fingerprint": "ec85700956053772",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

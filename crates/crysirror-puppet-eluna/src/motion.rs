@@ -247,7 +247,7 @@ impl MotionModel {
             let invert = inside.is_empty() && !outside.is_empty();
             masks.push((if invert { outside } else { inside }, invert));
             keys.insert(sprite.draw_frame_info.native_draw_key.clone(), parts.len());
-            let mut part = super::sprite_part(sprite, slot);
+            let mut part = super::sprite_part(sprite, slot)?;
             if let Some(rect) = sprite.draw_frame_info.clip_rect {
                 crysirror_puppet::clip_part_rect(&mut part, rect)?;
             }

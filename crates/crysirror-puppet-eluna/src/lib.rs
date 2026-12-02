@@ -202,7 +202,7 @@ impl ElunaPuppet {
             let i = parts.len();
             required.extend(masks.iter().cloned());
             pending_masks.push((i, masks, invert));
-            let mut part = sprite_part(sprite, texture_slot[&sprite.texture_resource_index]);
+            let mut part = sprite_part(sprite, texture_slot[&sprite.texture_resource_index])?;
             part.visible = !is_mask;
             if part.colors.iter().all(|c| c[3] == 1.) {
                 mask_indices.insert(sprite.draw_frame_info.native_draw_key.as_slice(), i);
@@ -215,7 +215,7 @@ impl ElunaPuppet {
         for sprite in &scene.sprites {
             let key = sprite.draw_frame_info.native_draw_key.as_slice();
             if required.contains(key) && !mask_indices.contains_key(key) && usable(sprite, &mut diag) {
-                let mut mask = sprite_part(sprite, texture_slot[&sprite.texture_resource_index]);
+                let mut mask = sprite_part(sprite, texture_slot[&sprite.texture_resource_index])?;
                 mask.id.push_str("/stencil");
                 mask.visible = false;
                 mask.colors.fill([1.; 4]);
@@ -322,7 +322,18 @@ fn blend(mode: u32) -> PartBlend {
         _ => PartBlend::Normal,
     }
 }
-fn sprite_part(s: &EmoteStaticSprite, texture: u32) -> FramePart {
+fn frame_blend(mode: u32, parameter: f32) -> Result<PartBlend> {
+    if mode & 0xFF0F == 0x10c {
+        ensure!(parameter.is_finite() && parameter >= 1. && f64::from(parameter) <= f64::from(u32::MAX)
+            && parameter.fract() == 0., "unsupported E-mote mosaic grid density {parameter}");
+        let columns = std::num::NonZeroU32::new(parameter as u32).context("empty mosaic grid")?;
+        Ok(PartBlend::Pixelate { columns })
+    } else {
+        Ok(blend(mode))
+    }
+}
+
+fn sprite_part(s: &EmoteStaticSprite, texture: u32) -> Result<FramePart> {
     let corners = s.corner_colors.map(|color| corner_color(color, s.blend_mode, s.opacity));
     let (dx, dy) = match &s.mesh {
         Some(m) => (m.division_x.max(1) as usize, m.division_y.max(1) as usize),
@@ -347,18 +358,18 @@ fn sprite_part(s: &EmoteStaticSprite, texture: u32) -> FramePart {
             indices.extend_from_slice(&[tl, bl, tr, tr, bl, br]);
         }
     }
-    FramePart {
+    Ok(FramePart {
         id: part_id(s),
         texture,
         positions,
         uvs,
         indices,
         colors,
-        blend: blend(s.blend_mode),
+        blend: frame_blend(s.blend_mode, s.blend_parameter)?,
         masks: Vec::new(),
         invert_mask: false,
         visible: true,
-    }
+    })
 }
 
 impl PuppetSource for ElunaPuppet {
@@ -468,7 +479,8 @@ impl PuppetSource for ElunaPuppet {
     }
 }
 
-/// Engine blend for a native E-mote `bm` value.
+/// Unparameterized engine blend for a native E-mote `bm` value.
+/// Frame publication additionally resolves effects using the authored `bp`.
 pub fn blend_for_native_mode(mode: u32) -> PartBlend {
     blend(mode)
 }
@@ -498,6 +510,14 @@ mod tests {
         assert_eq!(blend_for_native_mode(4), PartBlend::Screen);
         // High nibble 0x10 (MODULATE2X) does not change the equation.
         assert_eq!(blend_for_native_mode(0x11), PartBlend::Add);
+    }
+    #[test]
+    fn native_pixelate_uses_the_authored_grid_density() {
+        let mode = frame_blend(284, 52.).unwrap();
+        assert_eq!(mode.pixel_cell(1280), Some(25));
+        assert_eq!(mode.pixel_cell(640), Some(13));
+        assert!(frame_blend(284, 0.).is_err());
+        assert!(frame_blend(284, f32::NAN).is_err());
     }
     #[test]
     fn invalid_psb_fails_visibly() {

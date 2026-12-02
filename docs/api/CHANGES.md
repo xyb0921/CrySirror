@@ -1,5 +1,13 @@
 # API change log
 
+## `ec85700956053772` (2026-12-02) — Puppet pixelation
+
+`PartBlend` accepts `{"pixelate":{"columns":52}}`. The positive integer
+sets a target-wide grid density. A part samples the previous canvas at
+cell centers and interpolates using its texture, vertex and mask alpha.
+Existing serialized frames retain their behavior. Rust consumers with
+exhaustive blend matches must handle the parameterized variant.
+
 ## `1711e2ae7b3c5bcf` (2026-12-02) — Destination-reading puppet blends
 
 `PartBlend` accepts `color_dodge`, `overlay` and `hard_light`. They apply

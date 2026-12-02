@@ -764,6 +764,34 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
         assert!(rgb.into_iter().zip(pixel).all(|(e, a)| e.abs_diff(a) <= 2), "{mode:?}: {pixel:?}");
     }
 
+    // Only two columns of the effect mesh are visible. Its cell centers
+    // can lie outside the mesh and still read the earlier gradient.
+    let mut gradient = quad("gradient", 0., 16., [0., 0., 0., 1.], PartBlend::Normal);
+    gradient.colors[1][0] = 1.;
+    gradient.colors[2][0] = 1.;
+    let plain = PuppetFrame {
+        size: [16., 16.], stored_rgb: true, textures: vec![asset.into()],
+        parts: vec![gradient], ..Default::default()
+    };
+    rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(plain.clone())).unwrap();
+    let original = capture(&mut rt, &mut renderer);
+    let mut pixelated = plain;
+    pixelated.parts.push(quad("grid", 7., 9., [0., 1., 0., 1.],
+        PartBlend::Pixelate { columns: 4.try_into().unwrap() }));
+    let cpu = crysirror_puppet::cpu_snapshot::MeshSnapshot::new(pixelated.clone(),
+        vec![crysirror_puppet::cpu_snapshot::SnapshotTexture {
+            size: [1, 1], rgba: vec![255; 4].into(),
+        }]).unwrap().render([16, 16], &|| Ok(())).unwrap();
+    rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(pixelated)).unwrap();
+    let gpu = capture(&mut rt, &mut renderer);
+    for (x, source_x) in [(6, 6), (7, 6), (8, 10), (9, 9)] {
+        let expected = original.get_pixel(source_x, 5).0;
+        let got = gpu.get_pixel(x, 5).0;
+        let at = (5 * 16 + x as usize) * 4;
+        assert!(expected.iter().zip(got).all(|(e, a)| e.abs_diff(a) <= 2));
+        assert!(expected.iter().zip(&cpu.rgba[at..at+4]).all(|(e, a)| e.abs_diff(*a) <= 2));
+    }
+
     // The CPU snapshot supports unmasked meshes. Feed both implementations the
     // same texture and frame, including vertex modulation and a Darken overlap.
     use crysirror_puppet::cpu_snapshot::{MeshSnapshot, SnapshotTexture};
