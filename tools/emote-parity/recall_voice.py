@@ -49,10 +49,15 @@ def main():
                            env=dict(os.environ, CRYSIRROR_OFFSCREEN_PACING_MS="4"),
                            stdout=report, stderr=log, check=True)
         native = json.loads((folder / "stdout.json").read_bytes())["runtime"]["sessions"][0]["native"]
+        voice_starts = native["audio_prepared"][1]
+        # The 730 ms first clip has at most six starts in the 230-update
+        # repeat window, in addition to its initial scripted playback.
         passed = (native["phase"] == "recall" and native["portrait"] == "silky/data/HG010800_0.PSB"
-                  and native["message"] == page and native["voice_repeat"] is repeating)
+                  and native["message"] == page and native["voice_repeat"] is repeating
+                  and (not repeating or 3 <= voice_starts <= 7))
         results.append(dict(case=name, passed=passed, phase=native["phase"],
-                            page=native["message"], repeating=native["voice_repeat"]))
+                            page=native["message"], repeating=native["voice_repeat"],
+                            voice_preparations=voice_starts))
     receipt = dict(player_sha256=digest(player), system_record_sha256=source_hash, cases=results)
     (out / "result.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     return int(digest(record) != source_hash or any(not case["passed"] for case in results))

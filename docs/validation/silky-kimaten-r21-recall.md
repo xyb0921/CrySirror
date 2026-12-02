@@ -52,15 +52,24 @@ audio playback with an inactive curve. Other messages still need observation.
 The voice button repeats the current message until toggled off or the
 reader advances. On the second clip, the original's successive waveform
 starts were 3,750–3,760 ms apart. The stage player's intervals were
-3,718–3,720 ms for the same 3,719 ms source. The cause of the repeat gap
-remains open. Timing starts relative to the original curve load and to a
-desktop click have different origins and cannot establish device latency.
+3,718–3,720 ms for the same 3,719 ms source when repeats used mixer looping.
+The native toolbar writes the repeat setting at 0x474dce / 0x474e06.
+The message controller at 0x478629 reads it, queries the current channel
+at 0x4786a1 and submits the saved filename again at 0x4786ec only when
+the channel is idle. The recall player now checks pending preparations
+and source playback on update before submitting another one-shot. Toggling
+repeat during an active line leaves that clip in flight. Audible restart
+intervals on the new implementation still need device measurement. Timing
+starts relative to the original curve load and to a desktop click have
+different origins and cannot establish device latency.
 
 Run `python tools/emote-parity/recall_voice.py PLAYER GAME FLAG000 NEW_OUTPUT`
 with the fourth recall unlocked in a local system record. Each case copies
 the supplied record into a separate data directory and checks normal play
 after enabling repeat, disabling it, or advancing a message. The replay
-validates player state. Audible output was checked separately in both live
+validates player state and bounded source preparations. The repeat-on case
+had six voice preparations, including the original scripted voice; the
+mixer-loop version had two. Audible output was checked separately in both live
 windows using per-process loopback.
 
 ## GPU submissions and recall resource lifetime
@@ -101,6 +110,16 @@ The following are decoded page counts, not complete scene-window acceptance.
 | 06 | 0 | No dynamic CG call |
 | 07 | 188 | Later transition |
 | 08 | 124 | Later transition |
+
+Group 48 selector 3 queues a hide operation and an opacity ramp. In the
+reviewed executable, 0x442140 sets the endpoints to 255 and 0. The controller
+at 0x4ce440 initializes the step index to 1, applies the enabled display
+effect speed policy and clamps the step count to at least 1. Each call at
+0x4ce080 uses signed integer interpolation and advances the index by one.
+At completion 0x4ce1c0 writes the final visibility and opacity before the
+CG manager releases hidden objects. Script value 32 denotes steps. Timing
+against original Present calls, skip input and adjoining background changes
+still needs a paired window recording.
 
 The third recall starts with a standing actor. Native library 7 (definition
 at body PC 0x443 of the verified startup library) appends the bank suffix

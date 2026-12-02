@@ -591,6 +591,13 @@ impl Play {
                 restored,
                 &self.settings,
             )?;
+        } else if self.screen == Screen::Recall && self.voice_repeat && self.settings.audible[3]
+            && !self.sound.voice_busy(host, client)?
+            && let Some(path) = self.recall_pages[self.recall_at].voice.as_deref()
+        {
+            // The native message controller tests the voice channel on update
+            // and dispatches a fresh one-shot only after the prior clip ends.
+            self.sound.voice(host, client, Some(path), false)?;
         }
 
         if self.dirty {
@@ -1155,13 +1162,10 @@ impl Play {
             Button::Voice => {
                 self.forward = Forward::Manual;
                 self.voice_repeat = !self.voice_repeat;
-                let page = if self.screen == Screen::Recall {
-                    &self.recall_pages[self.recall_at]
-                } else {
-                    &title.opening.pages[self.page]
-                };
-                let path = self.voice_repeat.then_some(page.voice.as_deref()).flatten();
-                self.sound.voice(host, client, path, self.voice_repeat)?;
+                if self.screen != Screen::Recall {
+                    let path = self.voice_repeat.then_some(title.opening.pages[self.page].voice.as_deref()).flatten();
+                    self.sound.voice(host, client, path, self.voice_repeat)?;
+                }
             }
             Button::Jump => {
                 let mut dest = self.page;
