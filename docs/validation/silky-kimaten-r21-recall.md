@@ -73,12 +73,25 @@ The following are decoded page counts, not complete scene-window acceptance.
 | --- | ---: | --- |
 | 01 | 276 | Later transition |
 | 02 | 81 | Dialogue branch |
-| 03 | 0 | Standing-model prologue before the first CG |
+| 03 | 197 | Standing prologue and first dynamic CG reached through normal play. Later transition at 0x15da3 |
 | 04 | 181 | All message labels parsed; full ending, audio and timing remain under review |
 | 05 | 229 | All message labels parsed; continuous window behavior unverified |
 | 06 | 0 | No dynamic CG call |
 | 07 | 188 | Later transition |
 | 08 | 124 | Later transition |
+
+The third recall starts with a standing actor. Native library 7 (definition
+at body PC 0x443 of the verified startup library) appends the bank suffix
+to the caller's stem and writes global 8. The script appends the extension,
+stores both paths in temporaries, and passes those temporaries and scale 50
+to library 35. The first message at 0x50d selects the second TA20 face bank,
+main 12, idle 172 and arm overlay 10. The opening and recall use the same
+standing-plane controls and voice-curve reader. At message index 23 the new
+CG starts with its own scale and track state. In independent normal-play
+offscreen replays, the first message kept its actor with CG animation
+disabled. At index 23, the enabled route published HG010700_0 (main 1,
+difference 0) and the disabled route displayed HG010700_00.AKB. Standing
+and CG animation settings are applied to their respective objects.
 
 Original runtime selection of the alternative `_S` asset family and the
 structural and rendering sweep are documented in the

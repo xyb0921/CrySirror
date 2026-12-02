@@ -547,8 +547,9 @@ impl Play {
             self.sound.voice(host, client, None, false)?;
             self.voice_repeat = false;
         }
-        let model = if self.screen == Screen::Recall && self.settings.cg_animation {
+        let model = if self.screen == Screen::Recall {
             self.recall_pages.get(self.recall_at)
+                .filter(|p| p.scene.cg_load_pc.is_none() || self.settings.cg_animation)
         } else if self.screen == Screen::Story {
             Some(&title.opening.pages[self.page])
         } else {
@@ -573,7 +574,7 @@ impl Play {
                 .or_else(|| (self.screen == Screen::Viewer).then_some(&self.viewer.scene)),
             model,
             (self.screen == Screen::Viewer).then_some(&self.viewer),
-            self.screen == Screen::Recall || self.settings.stand_animation,
+            model.is_some_and(|p| p.scene.cg_load_pc.is_some()) || self.settings.stand_animation,
             prefetch,
             self.new_speech.is_none(),
         )?;
@@ -869,8 +870,9 @@ impl Play {
                     self.io = Some(pool.spawn(move |cancel| {
                         cancel.check()?;
                         let module = super::profile::read(storage.as_ref(),&path, 1 << 20)?;
-                        let pages = crate::dynamic_cg::opening_cg_pages(&module, false)?;
-                        Ok(Completion::RecallPages(pages))
+                        let mut segment = crate::dynamic_cg::opening_cg_pages(&module, false)?;
+                        super::story::load_mouth_curves(storage.as_ref(), &mut segment.pages)?;
+                        Ok(Completion::RecallPages(segment))
                     })?);
                 }
             }

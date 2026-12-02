@@ -37,24 +37,9 @@ impl Scene {
     }
 }
 
-struct StandingModels {
-    banks: [String; 2],
-    face: usize,
-    arm: Option<usize>,
-    blush: usize,
-}
+mod standing;
+pub(crate) use standing::StandingPlane;
 
-impl StandingModels {
-    fn publish(&self, scene: &mut Scene) {
-        let second = self.face >= 8;
-        scene.portrait = Some(self.banks[usize::from(second)].clone());
-        scene.face = Some(if second { self.face - 7 } else { self.face });
-        scene.overlays = [
-            self.arm.map(|arm| arm + if second { 9 } else { 10 }),
-            Some(self.blush + if second { 7 } else { 8 }),
-        ];
-    }
-}
 pub struct Page {
     pub scene: Scene,
     pub voice: Option<String>,
@@ -110,6 +95,12 @@ pub(crate) struct Instruction<'a> {
     pub(crate) string: &'a [u8],
 }
 
+impl Instruction<'_> {
+    pub(crate) fn int(self, expected: i32) -> bool {
+        self.op == 0x32 && self.integer == expected
+    }
+}
+
 pub(crate) fn instruction<'a>(code: &'a [u8], pc: usize, cursor: &mut &'a [u8]) -> Result<Instruction<'a>> {
     let (&op, rest) = cursor.split_first().context("truncated MES instruction")?;
     *cursor = rest;
@@ -153,7 +144,7 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
         .context("invalid opening instruction range")?;
     let mut pages = Vec::with_capacity(MESSAGES);
     let mut scene = Scene::default();
-    let mut standing: Option<StandingModels> = None;
+    let mut standing = StandingPlane::default();
     let mut prev = [Instruction::default(); 8];
     let mut next_label = None;
     let mut speaker = None;
@@ -165,8 +156,8 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
     while !cursor.is_empty() {
         let pc = boundary - cursor.len();
         let ins = instruction(code, pc, &mut cursor)?;
-        let [extra, value, plane, kind, family, selector, expression, call] = prev;
-        let [b, c, d] = [selector, expression, call];
+        let [.., b, c, d] = prev;
+        standing.apply(code, ins, &prev, &mut scene)?;
         match ins.op {
             0x19 => {
                 ensure!(
@@ -190,73 +181,6 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
             }
             0x17 if d.op == 50 && d.integer == 13 && c.op == 50 => {
                 scene.music = Some(u8::try_from(c.integer)?);
-            }
-            0x17 if d.op == 50 && d.integer == 35 && c.op == 51 => {
-                // Library 35 passes both expression banks and the plane to library 36.
-                ensure!(
-                    kind.op == 50 && family.op == 50 && family.integer == 0 && b.op == 51,
-                    "invalid portrait arguments"
-                );
-                scene.scale = u8::try_from(kind.integer)?;
-                scene.pose = None;
-                scene.idle = None;
-                scene.pose_pc = None;
-                scene.idle_pc = None;
-                let models = StandingModels {
-                    banks: [member(code, c.pc, "data", ".PSB")?, member(code, b.pc, "data", ".PSB")?],
-                    face: 0,
-                    arm: None,
-                    blush: 0,
-                };
-                models.publish(&mut scene);
-                standing = Some(models);
-            }
-            0x17 if d.op == 50 && matches!(d.integer, 38 | 39) => {
-                standing = None;
-                scene.portrait = None;
-            }
-            0x18 if call.op == 50
-                && call.integer == 29
-                && expression.op == 0x34
-                && selector.op == 50
-                && selector.integer == 30
-                && family.op == 50
-                && family.integer == 10
-                && kind.op == 50
-                && plane.op == 50
-                && value.op == 50 =>
-            {
-                match kind.integer {
-                    // Kind 1 pushes plane, blush and face before the subcommand.
-                    1 if extra.op == 50 && extra.integer == 0 => {
-                        if let Some(models) = &mut standing {
-                            ensure!((0..14).contains(&plane.integer) && (0..=1).contains(&value.integer),
-                                "unsupported standing face or blush at {pc:#x}");
-                            models.face = plane.integer as usize;
-                            models.blush = value.integer as usize;
-                            models.publish(&mut scene);
-                        }
-                    }
-                    13 if plane.integer == 0 => {
-                        scene.idle = usize::try_from(value.integer).ok();
-                        scene.idle_pc = Some(pc);
-                    }
-                    // Kind 14 writes the arm track in each model's own difference table.
-                    14 if plane.integer == 0 => {
-                        if let Some(models) = &mut standing {
-                            ensure!((0..3).contains(&value.integer), "unsupported standing arm at {pc:#x}");
-                            models.arm = Some(value.integer as usize);
-                            models.publish(&mut scene);
-                        }
-                    }
-                    15 if plane.integer == 0 => {
-                        scene.pose = usize::try_from(value.integer).ok();
-                        scene.pose_pc = Some(pc);
-                        scene.idle = None;
-                        scene.idle_pc = None;
-                    }
-                    _ => {}
-                }
             }
             0x18 if d.op == 50 && c.op == 50 => match (d.integer, c.integer) {
                 (15, 3) => scene.music = None,
@@ -304,6 +228,16 @@ fn parse_mouth_curve(bytes: &[u8]) -> Result<Vec<f32>> {
     Ok(values)
 }
 
+pub(crate) fn load_mouth_curves(storage: &dyn ClientStorage, pages: &mut [Page]) -> Result<()> {
+    for page in pages {
+        if let Some(path) = page.lip_curve.take() {
+            let bytes = read(storage, &path, 128 << 10)?;
+            page.mouth = parse_mouth_curve(&bytes)?;
+        }
+    }
+    Ok(())
+}
+
 impl Opening {
     pub fn load(storage: &dyn ClientStorage, main: &[u8]) -> Result<Self> {
         let script = read(storage, &member(main, 0xdb0, "script", ".MES")?, 2 << 20)?;
@@ -321,12 +255,7 @@ impl Opening {
             );
         }
         let mut pages = opening_pages(&script, code, 0x91e)?;
-        for page in &mut pages {
-            if let Some(path) = page.lip_curve.take() {
-                let bytes = read(storage, &path, 128 << 10)?;
-                page.mouth = parse_mouth_curve(&bytes)?;
-            }
-        }
+        load_mouth_curves(storage, &mut pages)?;
         Ok(Self { cards, pages })
     }
 }

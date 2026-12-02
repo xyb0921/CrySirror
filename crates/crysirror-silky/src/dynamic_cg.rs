@@ -243,7 +243,9 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
         scale: 100,
         ..Scene::default()
     };
-    let mut preceding = [Instruction::default(); 3];
+    let mut preceding = [Instruction::default(); 27];
+    let mut standing = crate::story::StandingPlane::default();
+    let mut lip_curve = None;
     let mut label = None;
     let mut text = String::new();
     let mut speaker = None;
@@ -256,12 +258,16 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
         if let Some(call) = next_call.next_if(|call| call.pc == pc) {
             match &call.command {
                 CgCommand::Load(stem) => {
-                    scene.portrait = Some(model_path(stem, alternate)?);
-                    scene.cg_load_pc = Some(pc);
-                    scene.pose = None;
-                    scene.face = None;
-                    scene.pose_pc = None;
-                    scene.cg_face_pc = None;
+                    standing = Default::default();
+                    scene = Scene {
+                        background: scene.background,
+                        music: scene.music,
+                        portrait: Some(model_path(stem, alternate)?),
+                        cg_load_pc: Some(pc),
+                        scale: 100,
+                        ..Scene::default()
+                    };
+                    lip_curve = None;
                 }
                 CgCommand::Main(index) => {
                     scene.pose = Some(*index);
@@ -278,7 +284,10 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
                 }
             }
         }
-        let [arg, sub, system] = preceding;
+        if scene.cg_load_pc.is_none() {
+            standing.apply(code, token, &preceding, &mut scene)?;
+        }
+        let [.., arg, sub, system] = preceding;
         match token.op {
             0x19 => {
                 if label.is_some() || usize::try_from(token.integer)? != pages.len() {
@@ -294,10 +303,10 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
             0x33 if token.string.to_ascii_lowercase().ends_with(b".akb") => {
                 scene.background = member(code, pc, "layer", ".AKB")?;
             }
-            0x33 if scene.cg_load_pc.is_none()
-                && token.string.to_ascii_lowercase().ends_with(b".psb") =>
+            0x33 if scene.cg_load_pc.is_none() && scene.portrait.is_some()
+                && token.string.to_ascii_lowercase().ends_with(b".csv") =>
             {
-                anyhow::bail!("standing-model prologue before the CG at MES {pc:#x}");
+                lip_curve = Some(member(code, pc, "data", ".CSV")?);
             }
             0x33 if label.is_some() && token.string.first().is_some_and(|b| *b >= 0x80) => {
                 speaker = Some(decode(token.string, false)?);
@@ -325,7 +334,7 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
                         voice: voice.take(),
                         effect: effect.take(),
                         stop_effect: std::mem::take(&mut stop_effect),
-                        lip_curve: None,
+                        lip_curve: lip_curve.take(),
                         mouth: Vec::new(),
                     });
                 }
@@ -334,7 +343,7 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
             _ => {}
         }
         preceding.rotate_left(1);
-        preceding[2] = token;
+        preceding[26] = token;
     }
     ensure!(
         !pages.is_empty(),
@@ -429,6 +438,32 @@ mod tests {
                 Err(error) => return Err(error),
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the installed recall module in KIMATEN_SCENE_SCRIPTS"]
+    fn recall_standing_prologue_reaches_the_authored_cg() -> Result<()> {
+        let root = std::env::var_os("KIMATEN_SCENE_SCRIPTS").context("local recall scripts")?;
+        let module = std::fs::read(std::path::Path::new(&root).join("KI_SCENE_03.MES"))?;
+        let segment = opening_cg_pages(&module, false)?;
+        assert!(segment.pages.len() >= 197);
+        let first = &segment.pages[0];
+        assert_eq!(first.pc, 0x50d);
+        assert_eq!(first.scene.background, "silky/layer/BG004.AKB");
+        assert_eq!(first.scene.portrait.as_deref(), Some("silky/data/TA20_H0813.PSB"));
+        assert_eq!((first.scene.scale, first.scene.face, first.scene.pose, first.scene.idle),
+                   (50, Some(1), Some(12), Some(172)));
+        assert_eq!(first.scene.overlays, [Some(10), Some(7)]);
+        assert_eq!(first.lip_curve.as_deref(), Some("silky/data/KT_A1808.CSV"));
+        assert!(segment.pages[2].scene.portrait.is_none());
+        let first_cg = segment.pages.iter().position(|p| p.scene.cg_load_pc.is_some())
+            .context("first CG following the standing prologue")?;
+        assert_eq!(first_cg, 23);
+        let page = &segment.pages[first_cg];
+        assert_eq!(page.scene.portrait.as_deref(), Some("silky/data/HG010700_0.PSB"));
+        assert_eq!((page.scene.scale, page.scene.overlays, page.scene.idle), (100, [None; 2], None));
+        assert!(page.lip_curve.is_none());
         Ok(())
     }
 
