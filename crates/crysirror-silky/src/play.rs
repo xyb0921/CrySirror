@@ -116,6 +116,7 @@ pub struct Play {
     parent: Screen,
     pub page: usize,
     pub visible: usize,
+    message_press_pending: bool,
     pub message_hidden: bool,
     entered: u64,
     next_skip: u64,
@@ -155,6 +156,7 @@ impl Default for Play {
             parent: Screen::Title,
             page: 0,
             visible: 0,
+            message_press_pending: false,
             message_hidden: false,
             entered: 0,
             next_skip: 0,
@@ -271,6 +273,7 @@ impl Play {
             self.forward = Forward::Manual;
         }
         self.message_hidden = false;
+        self.message_press_pending = false;
         self.hover = None;
         self.screen = s;
         self.entered = now;
@@ -600,6 +603,12 @@ impl Play {
                 }
             }
             Screen::Story => {
+                if self.message_press_pending
+                    && (back || self.message_hidden || self.forward != Forward::Manual
+                        || host.window_focused(client)? == Some(false))
+                {
+                    self.message_press_pending = false;
+                }
                 if let Some((start, offset)) = self.drag_window {
                     if input.buttons_down & buttons::MOUSE_LEFT == 0 {
                         self.drag_window = None;
@@ -700,13 +709,9 @@ impl Play {
                     && !self.sound.voice_busy(host, client)?
                 {
                     self.advance(now);
-                } else if enter || click {
-                    if self.visible < total {
-                        self.visible = total;
-                        self.dirty = true;
-                    } else {
-                        self.advance(now);
-                    }
+                } else {
+                    let held = input.buttons_down & buttons::MOUSE_LEFT != 0;
+                    self.manual_message_input(total, enter, click, held, now);
                 }
             }
             Screen::Backlog => {
@@ -974,6 +979,22 @@ impl Play {
         }
         Ok(())
     }
+    fn manual_message_input(&mut self, total: usize, enter: bool, press: bool, held: bool, now: u64) {
+        if self.visible < total {
+            if enter || press {
+                self.visible = total;
+                self.dirty = true;
+            }
+            return;
+        }
+        // The native message wait returns on mouse-up. Revealing unfinished
+        // text consumes its click, so that release cannot also start a voice.
+        self.message_press_pending |= press;
+        if enter || (self.message_press_pending && !held) {
+            self.advance(now);
+        }
+    }
+
     fn restore_quick(&mut self, page: usize, now: u64) {
         self.forward = Forward::Manual;
         self.message(page, now);
@@ -989,6 +1010,7 @@ impl Play {
         now: u64,
     ) -> Result<()> {
         use ui::Button;
+        self.message_press_pending = false;
         self.dirty = true;
         match button {
             Button::Save => self.menu(Screen::Save, now),
@@ -1057,5 +1079,42 @@ impl Play {
             Button::Notebook => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod message_input_tests {
+    use super::{Play, Screen};
+
+    #[test]
+    fn completed_message_starts_the_next_voice_once_on_mouse_release() {
+        let mut play = Play { screen: Screen::Story, page: 82, visible: 5, ..Play::default() };
+        play.manual_message_input(5, false, true, true, 100);
+        assert_eq!(play.page, 82);
+        play.manual_message_input(5, false, false, true, 800);
+        assert_eq!(play.page, 82);
+        play.manual_message_input(5, false, false, false, 820);
+        assert_eq!(play.page, 83);
+        play.manual_message_input(5, false, false, false, 836);
+        assert_eq!(play.page, 83);
+    }
+
+    #[test]
+    fn revealing_text_does_not_reuse_its_release_and_taps_can_arrive_in_one_frame() {
+        let mut play = Play { screen: Screen::Story, page: 82, ..Play::default() };
+        play.manual_message_input(5, false, true, true, 100);
+        assert_eq!(play.visible, 5);
+        play.manual_message_input(5, false, false, false, 200);
+        assert_eq!(play.page, 82);
+        play.manual_message_input(5, false, true, false, 300);
+        assert_eq!(play.page, 83);
+        play.visible = 5;
+        play.manual_message_input(5, false, true, true, 350);
+        play.goto(Screen::Settings, 360);
+        play.goto(Screen::Story, 400);
+        play.manual_message_input(5, false, false, false, 415);
+        assert_eq!(play.page, 83);
+        play.manual_message_input(5, true, false, false, 430);
+        assert_eq!(play.page, 84);
     }
 }
