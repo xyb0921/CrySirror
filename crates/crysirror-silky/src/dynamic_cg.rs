@@ -264,6 +264,15 @@ pub(crate) struct Segment {
     pub boundary: Option<usize>,
 }
 
+impl Segment {
+    pub(crate) fn load(storage: &dyn crysirror_core::service::ClientStorage, path: &str) -> Result<Self> {
+        let module = crate::profile::read(storage, path, 1 << 20)?;
+        let mut segment = opening_cg_pages(&module, alternate_data(storage)?)?;
+        crate::story::load_mouth_curves(storage, &mut segment.pages)?;
+        Ok(segment)
+    }
+}
+
 /// Read the dialogue-bounded dynamic CG portion of a recollection. Stop at a
 /// transition whose original object lifetime has not been recovered.
 pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment> {

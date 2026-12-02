@@ -65,3 +65,10 @@ Choose おまけ → CGモード on the title screen. Select a group, then a var
 The reviewed `kimaten_patch.exe` supplies the group and variant tables. The adapter reads the CG bitset from a copy of the Japanese edition's `FLAG000` in the scoped save directory and includes event backgrounds encountered in the supported opening. On an empty save, the gallery's 解放 button opens a confirmation. Acceptance writes a separate atomic marker in the scoped save directory. Gallery assets are requested from the installed game's layer archive.
 
 [Dynamic CG recall coverage](../../docs/validation/silky-kimaten-r21-recall.md) documents the group-48 playback path, scoped original assets, Windows observations and remaining script boundaries.
+
+The [local recall review tool](../../tools/emote-parity/start_recall.ps1) starts
+the same desktop player at a selected authored message. It places a numeric
+checkpoint in a separate client cache. The session reports its origin in
+`local_review_entry`. Message input, sound, resource selection and returning
+to the scene menu use the normal controller. The tool does not modify native
+unlock flags. Title-menu testing uses a data directory without this marker.

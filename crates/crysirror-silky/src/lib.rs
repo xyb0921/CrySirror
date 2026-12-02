@@ -5,6 +5,7 @@ pub mod dynamic_cg;
 mod motion;
 mod play;
 mod portrait;
+mod review;
 mod settings;
 mod slots;
 mod sound;
@@ -63,6 +64,7 @@ impl VmFactory for Factory {
             pressed: None,
             notice: false,
             last_selection: None,
+            review_entry: None,
             play: Play::default(),
         }))
     }
@@ -71,7 +73,7 @@ pub fn register(registry: &mut AdapterRegistry) -> Result<()> {
     registry.register("silky", Arc::new(Factory))
 }
 
-type Prepared = (Title, play::Library);
+type Prepared = (Title, play::Library, Option<review::Prepared>);
 struct TitleController {
     play: Play,
     client: ClientId,
@@ -85,6 +87,7 @@ struct TitleController {
     pressed: Option<usize>,
     notice: bool,
     last_selection: Option<usize>,
+    review_entry: Option<review::Request>,
 }
 
 fn put(id: u32, rect: [u32; 4], paint: Value, uv: Option<[f32; 4]>) -> Value {
@@ -104,15 +107,21 @@ impl TitleController {
                     cancel.check()?;
                     let title = Title::load(storage.as_ref(), &exe)?;
                     cancel.check()?;
-                    Ok((title, play::initial(storage.as_ref())?))
+                    let review = review::load(storage.as_ref(), &title.recall_flag_ids)?;
+                    Ok((title, play::initial(storage.as_ref())?, review))
                 })?);
             }
-            if let Some((title, library)) = self.pending.as_mut().unwrap().try_take()? {
+            if let Some((title, library, review)) = self.pending.as_mut().unwrap().try_take()? {
                 self.title = Some(title);
                 self.play.slots = library.slots;
                 self.play.settings = library.settings;
                 self.play.quick = library.quick;
                 self.play.read = library.read;
+                if let Some(review) = review {
+                    self.review_entry = Some(review.request);
+                    self.play.recall_menu = Some(review.menu);
+                    self.play.enter_recall(review.segment, review.request.message, h.now_ms());
+                }
                 self.pending = None;
             }
             return Ok(VmYield::WaitUntil(h.now_ms().saturating_add(1)));
@@ -259,7 +268,7 @@ impl VmAdapter for TitleController {
         let page = if recall { self.play.recall_pages.get(page_index) }
             else { self.title.as_ref().and_then(|title| title.opening.pages.get(page_index)) };
         json!({"profile":"kimaten-patch-title","phase":if self.title.is_none(){"preparing".into()}else{format!("{:?}",self.play.screen).to_lowercase()},
-            "message":page_index,"message_pc":page.map(|p|p.pc),
+            "message":page_index,"message_pc":page.map(|p|p.pc),"local_review_entry":self.review_entry,
             "recall":recall.then(||page.map(|p|json!({"model":p.scene.portrait,"main":p.scene.pose,"difference":p.scene.face,"load_pc":p.scene.cg_load_pc}))),
             "background":page.map(|p|&p.scene.background),"bgm":self.play.sound.music,"audio_prepared":self.play.sound.prepared,"portrait":self.play.portrait.active(),"visible_chars":self.play.visible,"text_speed":self.play.settings.speed,"read_only_skip":self.play.settings.read_only_skip,
             "slots":self.play.slots.map(|s|format!("{s:?}")),"storage_status":self.play.note,

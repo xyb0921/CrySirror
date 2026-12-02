@@ -207,6 +207,14 @@ impl Play {
     pub fn in_story_menu(&self) -> bool {
         self.parent == Screen::Story
     }
+    pub(crate) fn enter_recall(&mut self, segment: crate::dynamic_cg::Segment, message: usize, now: u64) {
+        self.recall_pages = segment.pages;
+        self.recall_boundary = segment.boundary;
+        self.recall_at = message;
+        self.visible = 0;
+        self.goto(Screen::Recall, now);
+        self.new_speech = Some(false);
+    }
     fn store_settings(
         &mut self,
         host: &mut dyn HostServices,
@@ -374,12 +382,7 @@ impl Play {
                 self.goto(Screen::RecallMenu, now);
             }
             Ok(Completion::RecallPages(segment)) => {
-                self.recall_pages = segment.pages;
-                self.recall_boundary = segment.boundary;
-                self.recall_at = 0;
-                self.visible = 0;
-                self.goto(Screen::Recall, now);
-                self.new_speech = Some(false);
+                self.enter_recall(segment, 0, now);
             }
             Ok(Completion::GalleryOpened(seen)) => {
                 self.gallery = crate::gallery::Gallery::open(seen);
@@ -876,11 +879,7 @@ impl Play {
                     let storage = host.storage(client)?;
                     self.io = Some(pool.spawn(move |cancel| {
                         cancel.check()?;
-                        let module = super::profile::read(storage.as_ref(),&path, 1 << 20)?;
-                        let alternate = crate::dynamic_cg::alternate_data(storage.as_ref())?;
-                        let mut segment = crate::dynamic_cg::opening_cg_pages(&module, alternate)?;
-                        super::story::load_mouth_curves(storage.as_ref(), &mut segment.pages)?;
-                        Ok(Completion::RecallPages(segment))
+                        Ok(Completion::RecallPages(crate::dynamic_cg::Segment::load(storage.as_ref(), &path)?))
                     })?);
                 }
             }

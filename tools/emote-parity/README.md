@@ -180,6 +180,22 @@ and mask indices so an earlier draw can still reference a mask contributor.
 The output carries a `draw-prefix.json` marker. Compare these samples with
 native render-target snapshots before and after the corresponding draw call.
 
+### Interactive Kimaten recall review on Windows
+
+Run `start_recall.ps1 -Player PLAYER -Game INSTALLED_EXE -DataDir NEW_REVIEW_DIR`
+under PowerShell 7. The desktop player opens the fourth recall's first
+message. Use `-Scene 3 -Message 23` for the standing-prologue-to-CG
+checkpoint. Scene numbers start at 1 and messages at 0. `-PrepareOnly`
+writes the local checkpoint for a later ordinary `play --data-dir` launch.
+
+This independent test entry starts a fresh SDK instance at the chosen
+authored page. It reads the original menu's module table and uses the same
+recall controller, resource mounts, renderer and voice service as menu
+entry. It does not simulate the input or timing history of earlier pages.
+The checkpoint is confined to the review data directory's cache. Returning
+to the selector shows the unlocks belonging to that directory. Use a data
+directory without this checkpoint for formal title and menu validation.
+
 `coverage_matrix.py STRUCTURAL_LOG ACTION_CSV RIG_CSV VIEWER_ACTION_JSON
 VIEWER_RIG_JSON OUTPUT.csv` joins the structural inventory with the separately
 sampled original-window and driver results. Empty comparison columns indicate
