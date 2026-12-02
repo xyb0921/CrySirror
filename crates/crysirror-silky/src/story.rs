@@ -20,6 +20,10 @@ pub struct Scene {
     pub pose_pc: Option<usize>,
     pub idle_pc: Option<usize>,
     pub face: Option<usize>,
+    /// Dynamic CG object creation and difference-setting operations, if this
+    /// page comes from group 48. Each load starts an independent SDK player.
+    pub cg_load_pc: Option<usize>,
+    pub cg_face_pc: Option<usize>,
     /// Parallel SDK tracks for the arm and blush slots on the selected model.
     pub overlays: [Option<usize>; 2],
     pub scale: u8,
@@ -54,7 +58,7 @@ impl StandingModels {
 pub struct Page {
     pub scene: Scene,
     pub voice: Option<String>,
-    lip_curve: Option<String>,
+    pub(crate) lip_curve: Option<String>,
     pub mouth: Vec<f32>,
     pub effect: Option<String>,
     pub stop_effect: bool,
@@ -79,7 +83,7 @@ fn string_at<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8]> {
     Ok(field)
 }
 
-fn decode(bytes: &[u8], compact: bool) -> Result<String> {
+pub(crate) fn decode(bytes: &[u8], compact: bool) -> Result<String> {
     let mut sjis = Vec::with_capacity(bytes.len() * 2);
     let mut iter = bytes.iter().copied();
     while let Some(c) = iter.next() {
@@ -99,14 +103,14 @@ fn decode(bytes: &[u8], compact: bool) -> Result<String> {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Instruction<'a> {
-    pc: usize,
-    op: u8,
-    integer: i32,
-    string: &'a [u8],
+pub(crate) struct Instruction<'a> {
+    pub(crate) pc: usize,
+    pub(crate) op: u8,
+    pub(crate) integer: i32,
+    pub(crate) string: &'a [u8],
 }
 
-fn instruction<'a>(code: &'a [u8], pc: usize, cursor: &mut &'a [u8]) -> Result<Instruction<'a>> {
+pub(crate) fn instruction<'a>(code: &'a [u8], pc: usize, cursor: &mut &'a [u8]) -> Result<Instruction<'a>> {
     let (&op, rest) = cursor.split_first().context("truncated MES instruction")?;
     *cursor = rest;
     let mut ins = Instruction {

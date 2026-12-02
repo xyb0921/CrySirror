@@ -169,7 +169,7 @@ impl Area {
         (l as i32..(l + w) as i32).contains(&x) && (t as i32..(t + h) as i32).contains(&y)
     }
 }
-fn areas(storage: &dyn ClientStorage, name: &str, digest: &str) -> Result<Vec<Area>> {
+pub(crate) fn areas(storage: &dyn ClientStorage, name: &str, digest: &str) -> Result<Vec<Area>> {
     let data = read(storage, &format!("silky/data/{name}.AREA"), 4096)?;
     verify_bytes(&data, digest, name)?;
     let n = le32(&data, 0)? as usize;
@@ -190,6 +190,7 @@ fn areas(storage: &dyn ClientStorage, name: &str, digest: &str) -> Result<Vec<Ar
     Ok(result)
 }
 pub struct Title {
+    pub recall_flag_ids: [u32; 8],
     pub gallery: crate::gallery::Catalogue,
     pub gallery_controls: Vec<Area>,
     pub system_controls: Vec<Area>,
@@ -211,6 +212,10 @@ impl Title {
         let bytes = read(storage, executable, 8 << 20)?;
         verify_executable(&bytes)?;
         let pe = PeData::parse(&bytes)?;
+        let mut recall_flag_ids = [0; 8];
+        let flags = pe.rva_slice(0x16e990, 36)?;
+        ensure!(le32(flags, 32)? == u32::MAX, "unrecognized recall selector table");
+        for (i, id) in recall_flag_ids.iter_mut().enumerate() { *id = le32(flags, i * 4)?; }
         let start = read(storage, "silky/script/START.MES", 1 << 20)?;
         verify_bytes(&start, START, "START.MES")?;
         let start = code(&start)?;
@@ -261,6 +266,7 @@ impl Title {
                 "ANNEVIEWER",
                 "b781d224640e98ba917ca478ac87f00ed2efc6bfbcca960def71d7f53e6ebe63",
             )?,
+            recall_flag_ids,
             bonus_controls: areas(
                 storage,
                 "TITLE2",

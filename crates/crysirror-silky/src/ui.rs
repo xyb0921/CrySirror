@@ -54,6 +54,13 @@ pub fn button_at(x: i32, y: i32, collapsed: bool) -> Option<Button> {
 }
 impl Button {
     pub fn enabled(self, p: &Play, title: &Title) -> bool {
+        if p.screen == Screen::Recall {
+            return match self {
+                Self::Auto | Self::All | Self::Fold => true,
+                Self::Voice => p.recall_pages.get(p.recall_at).is_some_and(|page| page.voice.is_some()),
+                _ => false,
+            };
+        }
         match self {
             Self::Load => p.has_save(),
             Self::QuickLoad => !p.quick.is_empty(),
@@ -239,8 +246,13 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
     match p.screen {
         Screen::Title | Screen::ExitPrompt => {}
         Screen::Card(i) => v.pic(20, FULL, &opening.cards[i]),
-        Screen::Story => {
-            v.pic(20, FULL, &opening.pages[p.page].scene.background);
+        Screen::Story | Screen::Recall => {
+            let page = if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
+            if p.screen == Screen::Recall && p.settings.cg_animation && page.scene.cg_load_pc.is_some() {
+                v.layer(20, FULL, json!({"kind":"solid","color":[0,0,0,255]}), None);
+            } else {
+                v.pic(20, FULL, &page.scene.background);
+            }
             if p.message_hidden {
                 return v.0;
             }
@@ -254,7 +266,6 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             }
             v.atlas(22, "MESSAGE_P", [1480, 920], [0, 505, 1280, 215], [0, 220])["layer"]["opacity"] =
                 json!(u16::from(alpha) * 46 / 100);
-            let page = &opening.pages[p.page];
             if let Some(name) = &page.speaker {
                 v.text(23, [279, 531, 700, 38], 24, WHITE, name);
             }
@@ -302,6 +313,28 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         }
         Screen::Settings => v.settings(p, title),
         Screen::Bonus => v.bonus(p, title),
+        Screen::RecallMenu => {
+            v.pic(20, FULL, "silky/layer/SCENEMODE_BG.AKB");
+            if let Some(menu) = &p.recall_menu {
+                for area in &menu.controls {
+                    let i = area.id as usize;
+                    if area.id == 768 {
+                        v.atlas(55, "SCENEMODE_P", [1280,920], area.rect,
+                            [630, 600 + 57 * u32::from(menu.hover == Some(area.id))]);
+                        continue;
+                    }
+                    let Some(&unlocked) = menu.unlocked.get(i) else { continue };
+                    let [x,y,w,h] = area.rect;
+                    v.atlas(30+area.id*2, "SCENEMODE_P", [1280,920], [x,y,w,h],
+                        [630,if !unlocked {450} else if menu.hover==Some(area.id) {150} else {0}]);
+                    if unlocked {
+                        v.atlas(31+area.id*2, "SCENE_THUMB", [768,432], [x+3,y+3,256,144],
+                            [(area.id%3)*256,(area.id/3)*144]);
+                    }
+                }
+            }
+            if !p.note.is_empty() { v.text(60,[280,630,900,45],20,WHITE,&p.note); }
+        }
         Screen::Gallery => v.gallery(p, title),
         Screen::Viewer => v.viewer(p, title),
         Screen::Save | Screen::Load => {
@@ -414,12 +447,17 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
     if let Some(action) = p.system_action {
         use super::play::SystemAction;
         v.panel(2000, [420, 270, 440, 150], INK);
+        if action == SystemAction::EndRecall {
+            let opt = if p.remember_recall_exit { "☑ 次回は確認しない" } else { "□ 次回は確認しない" };
+            v.text(2003, [650,390,195,28], 16, WHITE, opt);
+        }
         v.text(
             2001,
             [470, 287, 370, 42],
             24,
             WHITE,
             match action {
+                SystemAction::EndRecall => "回想選択に戻りますか？",
                 SystemAction::ReleaseGallery => "すべてのCGを解放しますか？",
                 SystemAction::Title => "タイトルへ戻りますか？",
                 SystemAction::Exit => "ゲームを終了しますか？",

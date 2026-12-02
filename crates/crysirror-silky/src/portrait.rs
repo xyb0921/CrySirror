@@ -65,6 +65,8 @@ pub struct Portrait {
     overlays: [Option<String>; 2],
     animation: bool,
     texture_slot: u32,
+    cg_generation: Option<usize>,
+    cg_face_pc: Option<usize>,
 }
 impl Portrait {
     pub fn active(&self) -> Option<&str> {
@@ -83,7 +85,9 @@ impl Portrait {
         continuing_speech: bool,
     ) -> Result<()> {
         let wanted = scene.and_then(|scene| scene.portrait.as_deref());
-        if self.shown.as_deref() != wanted && self.shown.is_some() {
+        let cg_generation = scene.and_then(|scene| scene.cg_load_pc);
+        let replacing_cg = self.cg_generation.is_some() && self.cg_generation != cg_generation;
+        if (self.shown.as_deref() != wanted || replacing_cg) && self.shown.is_some() {
             host.submit_engine(
                 client,
                 1,
@@ -91,6 +95,14 @@ impl Portrait {
             )?;
             self.shown = None;
         }
+        if replacing_cg {
+            self.pending.take();
+            for model in std::mem::take(&mut self.cache).into_values() {
+                for texture in model.textures { host.release_image_resource(client, &texture)?; }
+            }
+            self.cg_face_pc = None;
+        }
+        self.cg_generation = cg_generation;
         if let Some((_, job)) = &mut self.pending
             && let Some(prepared) = job.try_take()?
         {
@@ -183,8 +195,13 @@ impl Portrait {
         let view = viewer.map(|v| (v.revision, v.zoom));
         let [width, height] = super::profile::CANVAS;
         let scale = f32::from(scene.scale) / 100.;
-        let origin_y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
-        let moved = model.puppet.set_placement([0., origin_y - height as f32 * 0.5], scale)?;
+        let coord = if cg_generation.is_some() {
+            super::dynamic_cg::initial_placement(&model.puppet)?
+        } else {
+            let origin_y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
+            [0., origin_y - height as f32 * 0.5]
+        };
+        let moved = model.puppet.set_placement(coord, scale)?;
         let view_changed = view != self.last_view;
         let replay = viewer.is_some() && view.map(|v| v.0) != self.last_view.map(|v| v.0);
         let new_main = changed
@@ -193,7 +210,7 @@ impl Portrait {
             || replay;
         let idle = scene.idle.map(|index| (index, scene.idle_pc));
         let updated = new_main || moved
-            || self.applied.1 != scene.face
+            || self.applied.1 != scene.face || self.cg_face_pc != scene.cg_face_pc
             || self.applied_overlays != scene.overlays
             || self.applied_idle != idle
             || view_changed
@@ -223,14 +240,17 @@ impl Portrait {
         }
         self.applied_pose_pc = scene.pose_pc;
         self.applied_idle = idle;
-        if changed || self.applied.1 != scene.face {
-            if let Some(previous) = self.face_label.take() {
-                model.puppet.stop_sdk_timeline(&previous)?;
-            }
-            if let Some(index) = scene.face {
-                self.face_label = Some(model.puppet.play_indexed_overlay(index)?);
+        if changed || self.applied.1 != scene.face || self.cg_face_pc != scene.cg_face_pc {
+            match scene.face {
+                Some(index) => {
+                    self.face_label = Some(model.puppet.replace_indexed_overlay(self.face_label.as_deref(), index)?);
+                }
+                None => {
+                    if let Some(previous) = self.face_label.take() { model.puppet.stop_sdk_timeline(&previous)?; }
+                }
             }
         }
+        self.cg_face_pc = scene.cg_face_pc;
         for (slot, requested) in scene.overlays.into_iter().enumerate() {
             if changed || self.applied_overlays[slot] != requested {
                 if let Some(label) = self.overlays[slot].take() {
@@ -252,7 +272,7 @@ impl Portrait {
         if !updated && now >= self.last_ms && elapsed < 16 {
             return Ok(());
         }
-        if changed || mouth_changed {
+        if cg_generation.is_none() && (changed || mouth_changed) {
             model.puppet.set_sdk_variable("face_talk", mouth)?;
             self.last_mouth = mouth;
         }

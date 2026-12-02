@@ -94,6 +94,11 @@ impl Player {
         &self.model.schema
     }
 
+    pub(super) fn pixel_marker(&self, label: &str) -> Option<f32> {
+        self.model.psb.root.field("metadata")?.field("charaProfile")?
+            .field("pixelMarker")?.field_f32(label).filter(|value| value.is_finite())
+    }
+
     pub(super) fn texture_bytes(&self, index: u32) -> Option<&[u8]> {
         self.model
             .psb

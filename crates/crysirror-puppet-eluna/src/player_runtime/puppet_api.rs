@@ -26,6 +26,10 @@ fn windows_sdk_ticks(elapsed_ms: u64) -> f32 {
 }
 
 impl crate::ElunaPuppet {
+    /// Read an authored character profile marker in model pixels.
+    pub fn pixel_marker(&self, label: &str) -> Option<f32> {
+        self.runtime.runtime.pixel_marker(label)
+    }
     /// Advance the Windows E-mote SDK player by an integer elapsed host interval.
     pub fn advance_windows_sdk_ms(&mut self, elapsed_ms: u64) -> Result<()> {
         self.runtime.progress_and_publish(windows_sdk_ticks(elapsed_ms))
@@ -34,8 +38,14 @@ impl crate::ElunaPuppet {
     /// Queue an indexed SDK overlay as a parallel track. The player's next
     /// update publishes its controlled outputs and geometry.
     pub fn play_indexed_overlay(&mut self, index: usize) -> Result<String> {
+        self.replace_indexed_overlay(None, index)
+    }
+
+    /// Resolve the new parallel track before removing its predecessor.
+    pub fn replace_indexed_overlay(&mut self, previous: Option<&str>, index: usize) -> Result<String> {
         let name = self.runtime.indexed_timeline(index, true)
             .with_context(|| format!("unknown E-mote overlay index {index}"))?;
+        if let Some(old) = previous { self.stop_sdk_timeline(old)?; }
         self.runtime.runtime.inner.play_timeline(&name, TimelinePlayMode::PARALLEL);
         Ok(name)
     }

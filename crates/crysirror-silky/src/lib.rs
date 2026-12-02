@@ -1,6 +1,7 @@
 //! Title and opening controllers for a reviewed Silky MES build. See README and SATD.
 #![forbid(unsafe_code)]
 mod gallery;
+pub mod dynamic_cg;
 mod motion;
 mod play;
 mod portrait;
@@ -253,9 +254,14 @@ impl VmAdapter for TitleController {
         Err(Error::Unsupported("Silky title restore"))
     }
     fn diagnostics(&self) -> Vec<u8> {
+        let recall = self.play.screen == Screen::Recall;
+        let page_index = if recall { self.play.recall_at } else { self.play.page };
+        let page = if recall { self.play.recall_pages.get(page_index) }
+            else { self.title.as_ref().and_then(|title| title.opening.pages.get(page_index)) };
         json!({"profile":"kimaten-patch-title","phase":if self.title.is_none(){"preparing".into()}else{format!("{:?}",self.play.screen).to_lowercase()},
-            "message":self.play.page,"message_pc":self.title.as_ref().map(|t|t.opening.pages[self.play.page].pc),
-            "background":self.title.as_ref().map(|t|&t.opening.pages[self.play.page].scene.background),"bgm":self.play.sound.music,"audio_prepared":self.play.sound.prepared,"portrait":self.play.portrait.active(),"visible_chars":self.play.visible,"text_speed":self.play.settings.speed,"read_only_skip":self.play.settings.read_only_skip,
+            "message":page_index,"message_pc":page.map(|p|p.pc),
+            "recall":recall.then(||page.map(|p|json!({"model":p.scene.portrait,"main":p.scene.pose,"difference":p.scene.face,"load_pc":p.scene.cg_load_pc}))),
+            "background":page.map(|p|&p.scene.background),"bgm":self.play.sound.music,"audio_prepared":self.play.sound.prepared,"portrait":self.play.portrait.active(),"visible_chars":self.play.visible,"text_speed":self.play.settings.speed,"read_only_skip":self.play.settings.read_only_skip,
             "slots":self.play.slots.map(|s|format!("{s:?}")),"storage_status":self.play.note,
             "quick_pages":self.play.quick,"history_count":self.play.history.len(),"toolbar_folded":self.play.collapsed,
             "voice_repeat":self.play.voice_repeat,"forward_mode":format!("{:?}",self.play.forward),"message_hidden":self.play.message_hidden,

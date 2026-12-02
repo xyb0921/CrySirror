@@ -4,7 +4,7 @@ use super::{
     story::MESSAGES,
     ui,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use crysirror_core::{
     path::{Mount, VfsPath},
     service::{HostServices, InputFrame, buttons},
@@ -23,6 +23,8 @@ pub enum Screen {
     Settings,
     Bonus,
     Gallery,
+    RecallMenu,
+    Recall,
     Viewer,
     ExitPrompt,
     Save,
@@ -92,6 +94,8 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
     })
 }
 enum Completion {
+    RecallMenu(crate::dynamic_cg::Menu),
+    RecallPages(crate::dynamic_cg::Segment),
     GalleryOpened(crate::gallery::Seen),
     GalleryReleased(crate::gallery::Seen),
     Saved(usize, usize),
@@ -103,12 +107,18 @@ enum Completion {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SystemAction {
+    EndRecall,
     ReleaseGallery,
     Title,
     Exit,
     Jump(usize),
 }
 pub struct Play {
+    pub(crate) recall_menu: Option<crate::dynamic_cg::Menu>,
+    pub(crate) recall_pages: Vec<super::story::Page>,
+    pub(crate) recall_at: usize,
+    recall_boundary: Option<usize>,
+    pub(crate) remember_recall_exit: bool,
     pub screen: Screen,
     pub sound: super::sound::Sound,
     pub portrait: super::portrait::Portrait,
@@ -149,6 +159,11 @@ pub struct Play {
 impl Default for Play {
     fn default() -> Self {
         Self {
+            recall_menu: None,
+            recall_pages: Vec::new(),
+            recall_at: 0,
+            recall_boundary: None,
+            remember_recall_exit: false,
             screen: Screen::Title,
             sound: Default::default(),
             portrait: Default::default(),
@@ -229,6 +244,12 @@ impl Play {
         pool: &TaskPool,
     ) -> Result<()> {
         match action {
+            SystemAction::EndRecall => {
+                self.sound.silence_speech(host, client)?;
+                self.sound.bgm(host, client, None)?;
+                self.recall_pages.clear();
+                self.goto(Screen::RecallMenu, now);
+            }
             SystemAction::ReleaseGallery => {
                 let storage = host.storage(client)?;
                 self.io = Some(pool.spawn(move |cancel| {
@@ -348,6 +369,18 @@ impl Play {
     ) -> Result<()> {
         self.dirty = true;
         match result {
+            Ok(Completion::RecallMenu(menu)) => {
+                self.recall_menu = Some(menu);
+                self.goto(Screen::RecallMenu, now);
+            }
+            Ok(Completion::RecallPages(segment)) => {
+                self.recall_pages = segment.pages;
+                self.recall_boundary = segment.boundary;
+                self.recall_at = 0;
+                self.visible = 0;
+                self.goto(Screen::Recall, now);
+                self.new_speech = Some(false);
+            }
             Ok(Completion::GalleryOpened(seen)) => {
                 self.gallery = crate::gallery::Gallery::open(seen);
                 self.goto(Screen::Gallery, now);
@@ -487,7 +520,11 @@ impl Play {
                 self.input(title, host, client, pool, input, now)?;
             }
             if let Some(action) = self.confirmed_action.take() {
-                if self.screen == Screen::Settings {
+                if action == SystemAction::EndRecall && self.remember_recall_exit {
+                    self.settings.confirm[7] = false;
+                    self.remember_recall_exit = false;
+                    self.store_then(host, client, pool, Completion::SettingsAction(action))?;
+                } else if self.screen == Screen::Settings {
                     self.store_then(host, client, pool, Completion::SettingsAction(action))?;
                 } else {
                     self.perform(action, now, host, client, pool)?;
@@ -510,12 +547,14 @@ impl Play {
             self.sound.voice(host, client, None, false)?;
             self.voice_repeat = false;
         }
-        let model = if self.screen == Screen::Story {
+        let model = if self.screen == Screen::Recall && self.settings.cg_animation {
+            self.recall_pages.get(self.recall_at)
+        } else if self.screen == Screen::Story {
             Some(&title.opening.pages[self.page])
         } else {
             None
         };
-        let prefetch = model.and_then(|page| {
+        let prefetch = model.filter(|_| self.screen == Screen::Story).and_then(|page| {
             title
                 .opening
                 .pages
@@ -534,7 +573,7 @@ impl Play {
                 .or_else(|| (self.screen == Screen::Viewer).then_some(&self.viewer.scene)),
             model,
             (self.screen == Screen::Viewer).then_some(&self.viewer),
-            self.settings.stand_animation,
+            self.screen == Screen::Recall || self.settings.stand_animation,
             prefetch,
             self.new_speech.is_none(),
         )?;
@@ -547,7 +586,7 @@ impl Play {
             self.sound.speech(
                 host,
                 client,
-                &title.opening.pages[self.page],
+                if self.screen == Screen::Recall { &self.recall_pages[self.recall_at] } else { &title.opening.pages[self.page] },
                 restored,
                 &self.settings,
             )?;
@@ -588,8 +627,13 @@ impl Play {
         let x = input.pointer_x;
         let y = input.pointer_y;
         if self.system_action.is_some() {
-            if back || click && (665..820).contains(&x) && (310..410).contains(&y) {
+            if self.system_action == Some(SystemAction::EndRecall) && click
+                && (650..845).contains(&x) && (390..418).contains(&y) {
+                self.remember_recall_exit = !self.remember_recall_exit;
+                self.dirty = true;
+            } else if back || click && (665..820).contains(&x) && (310..410).contains(&y) {
                 self.system_action = None;
+                self.remember_recall_exit = false;
                 self.dirty = true;
             } else if enter || click && (475..625).contains(&x) && (310..410).contains(&y) {
                 self.confirmed_action = self.system_action.take();
@@ -786,6 +830,13 @@ impl Play {
                             }
                             Ok(Completion::GalleryOpened(seen))
                         })?);
+                    } else if a.id == 257 {
+                        let storage = host.storage(client)?;
+                        let flags = title.recall_flag_ids;
+                        self.io = Some(pool.spawn(move |cancel| {
+                            cancel.check()?;
+                            Ok(Completion::RecallMenu(crate::dynamic_cg::Menu::load(storage.as_ref(),&flags)?))
+                        })?);
                     } else if a.id == 259 {
                         self.viewer = Default::default();
                         for (id, page) in title.opening.pages.iter().enumerate() {
@@ -801,6 +852,74 @@ impl Play {
                     } else if a.id == 261 {
                         self.goto(Screen::Title, now)
                     }
+                }
+            }
+            Screen::RecallMenu => {
+                let menu = self.recall_menu.as_mut().context("recall menu unavailable")?;
+                let hit = menu.controls.iter().find(|a| a.hit(x, y)).map(|a| a.id);
+                if menu.hover != hit { menu.hover = hit; self.dirty = true; }
+                if back || click && hit == Some(768) {
+                    self.recall_menu = None;
+                    self.goto(Screen::Bonus, now);
+                } else if click && let Some(i) = hit.map(|v| v as usize)
+                    && menu.unlocked.get(i) == Some(&true)
+                {
+                    let path = menu.modules[i].clone();
+                    let storage = host.storage(client)?;
+                    self.io = Some(pool.spawn(move |cancel| {
+                        cancel.check()?;
+                        let module = super::profile::read(storage.as_ref(),&path, 1 << 20)?;
+                        let pages = crate::dynamic_cg::opening_cg_pages(&module, false)?;
+                        Ok(Completion::RecallPages(pages))
+                    })?);
+                }
+            }
+            Screen::Recall => {
+                let page = &self.recall_pages[self.recall_at];
+                let length = page.text.chars().count();
+                let hover = ui::button_at(x,y,self.collapsed);
+                if hover != self.hover { self.hover = hover; self.dirty=true; }
+                if back {
+                    self.remember_recall_exit = false;
+                    self.request(SystemAction::EndRecall, 7);
+                } else if click && let Some(button) = hover {
+                    match button {
+                        ui::Button::Voice => self.sound.voice(host,client,page.voice.as_deref(),false)?,
+                        ui::Button::Fold => self.collapsed = !self.collapsed,
+                        ui::Button::Auto | ui::Button::All => {
+                            let mode = if button == ui::Button::Auto { Forward::Auto } else { Forward::All };
+                            self.forward = if self.forward == mode { Forward::Manual } else { mode };
+                        }
+                        _ => {}
+                    }
+                    self.dirty = true;
+                } else if (click || enter) && self.visible < length {
+                    self.visible = length;
+                    self.dirty = true;
+                } else if click || enter || (ctrl && !self.settings.read_only_skip || self.forward == Forward::All) && now >= self.next_skip
+                    || self.forward == Forward::Auto && self.visible == length
+                        && now.saturating_sub(self.entered) >= length as u64 * (1+u64::from(100-self.settings.speed)/2)
+                            + 2000 - u64::from(self.settings.auto_speed)*20
+                        && !self.sound.voice_busy(host,client)? {
+                    if self.recall_at+1 == self.recall_pages.len() {
+                        self.sound.silence_speech(host,client)?;
+                        self.sound.bgm(host,client,None)?;
+                        self.recall_pages.clear();
+                        self.goto(Screen::RecallMenu,now);
+                        if let Some(pc)=self.recall_boundary.take() {
+                            self.note=format!("Recall playback reached an unsupported MES transition at {pc:#x}.");
+                        }
+                    } else {
+                        self.recall_at += 1;
+                        self.visible = 0;
+                        self.entered = now;
+                        self.next_skip = now.saturating_add(220 - 2*u64::from(self.settings.skip_speed));
+                        self.new_speech = Some(false);
+                        self.dirty = true;
+                    }
+                } else {
+                    let count = self.settings.visible(&page.text, now.saturating_sub(self.entered));
+                    if count > self.visible { self.visible=count;self.dirty=true; }
                 }
             }
             Screen::Gallery => {
