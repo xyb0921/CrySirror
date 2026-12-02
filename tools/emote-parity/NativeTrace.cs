@@ -144,7 +144,16 @@ internal static class NativeTrace
                 var player = engine.CreatePlayer("reference", Path.GetFullPath(args[0]));
                 player.SetScale((float)plan["scale"], 0, 0);
                 player.SetCoord((float)plan["coord"][0], (float)plan["coord"][1], 0, 0);
-                if (plan["physics_scale"] != null)
+                if (plan["physics_gains"] != null)
+                {
+                    var gains = plan["physics_gains"] as JArray;
+                    if (plan["physics_scale"] != null || gains == null || gains.Count != 3)
+                        throw new InvalidDataException("physics_gains requires hair, bust and parts gains");
+                    player.SetHairScale((float)gains[0]);
+                    player.SetBustScale((float)gains[1]);
+                    player.SetPartsScale((float)gains[2]);
+                }
+                else if (plan["physics_scale"] != null)
                 {
                     float gain = (float)plan["physics_scale"];
                     player.SetHairScale(gain);

@@ -4,8 +4,9 @@ use anyhow::{Context, Result, ensure};
 use crysirror_puppet::{PlayOptions, PuppetSource};
 use crysirror_puppet_eluna::ElunaPuppet;
 use eluna::{
-    PsbDecryptionKey, PsbFile, PsbNormalizeOptions, PsbValue, collect_emote_timelines,
-    emote_key_from_header, load_emote_static_scene,
+    PhysicsControl, PsbDecryptionKey, PsbFile, PsbNormalizeOptions, PsbValue,
+    collect_emote_runtime_pipeline, collect_emote_timelines, emote_key_from_header,
+    load_emote_static_scene,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -99,9 +100,22 @@ fn inspect(path: &Path) -> Result<Value> {
             "resource":t.resource_index, "icons":t.icons.len()})
         })
         .collect();
+    let physics: Vec<_> = collect_emote_runtime_pipeline(&psb)
+        .physics_controls
+        .iter()
+        .map(|control| {
+            let (kind, def) = match control {
+                PhysicsControl::Hair(def) => ("hair", def),
+                PhysicsControl::Bust(def) => ("bust", def),
+                PhysicsControl::Parts(def) => ("parts", def),
+            };
+            json!({"kind":kind,"label":def.label,"enabled":def.enabled,"base":def.base_layer,
+            "lr":def.var_lr,"ud":def.var_ud,"lrm":def.var_lrm})
+        })
+        .collect();
     let mut model = json!({"version":psb.version,"resources":psb.resources.len(),"extra_resources":psb.extra_resources.len(),
         "object":schema.base_object,"spec":schema.spec,"tracks":tracks,"textures":textures,"authored_blends":blends,
-        "authored_blend_parameters":parameters});
+        "authored_blend_parameters":parameters,"physics":physics});
     match sample(&bytes, key, &mains, diff_count) {
         Ok(frames) => model["frame_samples"] = Value::Array(frames),
         Err(e) => model["frame_error"] = Value::String(format!("{e:#}")),

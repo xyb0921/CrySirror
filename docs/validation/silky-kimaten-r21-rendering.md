@@ -60,3 +60,23 @@ for an isolated experiment on HG010500_0 reduces the 500 ms maximum to
 displacement at the matched shared vertices. With normal physics, ten
 matched draw groups exceed one pixel and the worst displacement is
 74.09 pixels. Secondary motion and full game playback remain open.
+
+## Authored physics units
+
+Independent SDK gains isolate the large 500 ms discrepancy in HG010500_0
+to the hair controller. The model has metadata scale 1.9656. Two copies in a
+controlled driver experiment used the original scale and unit scale. Both
+received the same 8 initialization updates followed by three groups of 30
+updates with translations. Dividing input displacement by 1.9656 on the
+unit-scale copy reproduces reference hair, bust and parts outputs within
+0.000052, 0.000013 and 0.000018 respectively. Dividing output gain in a
+separate hair trial leaves discrepancies up to 13.54.
+
+The shared solver now converts the combined attachment and player translation
+to authored physics units before integrating. At 500 ms, HG010200_0 has
+RGB MAE 0.310, maximum 7 and no missing or extra coverage. HG010500_0
+has MAE 0.476, maximum 204 and 4004 pixels with a channel difference over
+16. The queried front hair control outputs agree within 0.00005 in the
+measured samples. The worst matched geometry discrepancy is still 38.57
+pixels. A correct solver output alone does not establish correct motion
+deformation or final rendering.

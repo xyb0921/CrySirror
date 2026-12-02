@@ -22,6 +22,7 @@ struct Plan {
     scale: f32,
     coord: [f32; 2],
     physics_scale: Option<f32>,
+    physics_gains: Option<[f32; 3]>,
     tick_ms: Option<std::num::NonZeroU16>,
     update_times_ms: Option<Vec<u64>>,
     steps: Vec<Step>,
@@ -144,8 +145,10 @@ fn main() -> Result<()> {
     let mut scale = plan.scale;
     let rect = [0., 0., size[0], size[1]];
     puppet.set_placement(plan.coord, plan.scale)?;
-    if let Some(gain) = plan.physics_scale {
-        puppet.set_physics_gains(gain, gain, gain)?;
+    ensure!(plan.physics_scale.is_none() || plan.physics_gains.is_none(),
+        "choose one common physics scale or three independent gains");
+    if let Some([hair, bust, parts]) = plan.physics_gains.or(plan.physics_scale.map(|s| [s; 3])) {
+        puppet.set_physics_gains(hair, bust, parts)?;
     }
     let out = Path::new(&args[2]);
     fs::create_dir(out).context("trace output must be a new directory")?;

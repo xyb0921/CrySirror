@@ -348,6 +348,8 @@ pub struct ElunaPlayer {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EmoteRuntimePipeline {
+    /// Authored model units per secondary-physics unit (PSB metadata.scale).
+    pub physics_model_scale: Option<f32>,
     pub instant_variables: Vec<String>,
     /// The older E-mote format distinguishes an authored empty list from
     /// metadata that omits this routing table.
@@ -2193,7 +2195,8 @@ impl ElunaPlayer {
     }
 
     fn physics_anchor_with_player_transform(&self, anchor: [f32; 3]) -> [f32; 3] {
-        physics_anchor_in_model_space(anchor, self.coord, self.scale, self.transform_order_mask)
+        physics_anchor_in_model_space(anchor, self.coord, self.scale, self.transform_order_mask,
+            self.runtime_pipeline.physics_model_scale.unwrap_or(1.0))
     }
 
     fn capture_pre_physics_output_values(&mut self) {
@@ -3296,6 +3299,7 @@ pub fn collect_emote_runtime_pipeline(psb: &PsbFile) -> EmoteRuntimePipeline {
     // mirrorControl.  sub_10271C20 returns false immediately when this flag is
     // clear, so the pattern list alone never enables mirroring.
     pipeline.mirror_enabled = metadata.field_i64("mirror").unwrap_or(0) != 0;
+    pipeline.physics_model_scale = metadata.field_f32("scale").filter(|v| v.is_finite() && *v > 0.);
     pipeline.has_explicit_instant_variables =
         metadata.field("instantVariableList").and_then(PsbValue::as_list).is_some();
     pipeline.instant_variables = metadata
@@ -5980,13 +5984,14 @@ fn variable_object_name(obj: &PsbValue) -> Option<String> {
 /// Soft-body lengths, gravity and anchors are expressed in model units.
 /// A translation applied after display scaling therefore enters the solver
 /// divided by that scale. A translation applied before scaling is already local.
-fn physics_anchor_in_model_space(anchor: [f32; 3], coord: [f32; 2], scale: f32, order: u32) -> [f32; 3] {
+fn physics_anchor_in_model_space(anchor: [f32; 3], coord: [f32; 2], scale: f32, order: u32, model_scale: f32) -> [f32; 3] {
     let divisor = if order & transform_order_mask::PHYSICS_TRANSLATE_TO_SCALE != 0 {
         1.0
     } else {
         scale
     };
     [anchor[0] + coord[0] / divisor, anchor[1] + coord[1] / divisor, anchor[2]]
+        .map(|component| component / model_scale)
 }
 
 #[cfg(test)]
@@ -5997,11 +6002,18 @@ mod reverse_parity_tests {
     fn physics_zoom_only_converts_the_screen_translation_to_model_units() {
         let joint = [10., -70., 5.];
         for scale in [0.5, 1., 2.] {
-            assert_eq!(physics_anchor_in_model_space(joint, [0.; 2], scale, transform_order_mask::DEFAULT), joint);
+            assert_eq!(physics_anchor_in_model_space(joint, [0.; 2], scale, transform_order_mask::DEFAULT, 1.), joint);
         }
         let coord = [12., 20.];
-        assert_eq!(physics_anchor_in_model_space(joint, coord, 0.5, transform_order_mask::DEFAULT), [34., -30., 5.]);
-        assert_eq!(physics_anchor_in_model_space(joint, coord, 0.5, transform_order_mask::TRANSLATE_TO_SCALE), [22., -50., 5.]);
+        assert_eq!(physics_anchor_in_model_space(joint, coord, 0.5, transform_order_mask::DEFAULT, 1.), [34., -30., 5.]);
+        assert_eq!(physics_anchor_in_model_space(joint, coord, 0.5, transform_order_mask::TRANSLATE_TO_SCALE, 1.), [22., -50., 5.]);
+    }
+
+    #[test]
+    fn authored_physics_scale_converts_the_combined_layer_and_player_anchor() {
+        let anchor = [32., 24., 8.];
+        let moved = physics_anchor_in_model_space(anchor, [8., -4.], 0.5, transform_order_mask::DEFAULT, 2.);
+        assert_eq!(moved, [24., 8., 4.]);
     }
 
     #[test]
