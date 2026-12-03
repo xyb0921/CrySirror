@@ -98,17 +98,22 @@ are measured separately from these live renderer counts.
 
 The adapter projects original, dialogue-bounded resource and timeline
 commands. It reports the boundary where playback cannot yet continue.
-The following are decoded page counts, not complete scene-window acceptance.
+The seven modules containing dynamic CG have 2,109 authored labels. Each
+was also exercised from the title through the unlocked scene selector with
+the installed desktop player, forced skip and explicit choice confirmation.
+All seven returned to the selector with zero live puppet outputs. These
+offscreen GPU routes cover completion; frame-by-frame original comparisons
+are reported separately.
 
 | Recall | Readable prefix | Outstanding behavior |
 | --- | ---: | --- |
-| 01 | 417 | Complete dialogue projection; full window route not yet exercised |
-| 02 | 81 | Dialogue branch |
+| 01 | 417 | Complete dialogue projection |
+| 02 | 482 | One authored choice at index 81; the next voiced page starts at 0x7e0d |
 | 03 | 241 | Complete dialogue projection; standing prologue and first dynamic CG reached through normal play |
-| 04 | 181 | All message labels parsed; full ending, audio and timing remain under review |
-| 05 | 229 | All message labels parsed; continuous window behavior unverified |
+| 04 | 181 | Menu return and resource retirement verified; hardware voice cadence measured separately |
+| 05 | 229 | Complete dialogue projection |
 | 06 | 0 | No dynamic CG call |
-| 07 | 210 | Complete dialogue projection; full window route not yet exercised |
+| 07 | 210 | Complete dialogue projection |
 | 08 | 349 | First CG hide, static fallback and subsequent dynamic model verified in the installed script |
 
 Group 48 selector 3 queues a hide operation and an opacity ramp. In the
@@ -132,6 +137,29 @@ The real-GPU replays in `tools/emote-parity/recall_transition.py` cover steps
 7 and 22, the next static message, forced skip, disabled CG and the final
 hide before returning to the menu. Native incoming transitions also keep
 the previous CG opaque until the new object has finished fading in.
+
+Two original replacement sequences reported 31 intermediate readings each.
+The new object followed the 32-update integer ramp from 0 to 255 and the
+previous object stayed visible at opacity 255. The adapter uses two shared
+puppet layers during this wait. It retires the old object's textures at the
+endpoint and starts the new page's speech after presentation.
+
+In recall 03, index 205 still needs its standing model. Before label 206
+(0x16ea6), the literal fade dispatch calls library 19 with mode 1 at
+0x16d14. Library 20's outgoing arm calls the CG dismissal and library 38
+before the script presents the close-up. The incoming arm jumps past those
+calls. The former straight-line projection kept the actor over the new AKB.
+With CG animation disabled, an installed-player replay from 205 to 206 now
+has zero live puppet targets. Its 1280 by 505 area above the message box
+matches the independently decoded AKB in every RGB channel. The old player
+differed in 221,487 pixels of that same rectangle.
+
+Recall 02 registers one selectable text block and calls library 8. Forced
+skip in the original window stopped on that choice and continued after
+selection. The controller displays the option over the preceding dialogue,
+waits for a selection, and resumes at the following authored label. Other
+choice dispatch shapes retain an explicit unsupported boundary. The replay
+cases are in `tools/emote-parity/recall_controls.py`.
 
 The third recall starts with a standing actor. Native library 7 (definition
 at body PC 0x443 of the verified startup library) appends the bank suffix

@@ -240,6 +240,12 @@ pub fn slot_at(x: i32, y: i32) -> Option<usize> {
     let dy = y - 149;
     (dx % 568 < 566 && dy % 130 < 129).then_some((dy / 130 * 2 + dx / 568) as usize)
 }
+const RECALL_CHOICE: Rect = [300, 202, 680, 80];
+pub(crate) fn recall_choice_hit(x: i32, y: i32) -> bool {
+    let [left, top, width, height] = RECALL_CHOICE.map(|n| n as i32);
+    (left..left + width).contains(&x) && (top..top + height).contains(&y)
+}
+
 pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
     let mut v = View(BTreeMap::new());
     let opening = &title.opening;
@@ -249,7 +255,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         Screen::Story | Screen::Recall => {
             let page = if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
             v.pic(20, FULL, &page.scene.background);
-            if p.message_hidden {
+            if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
                 return v.0;
             }
             let [r, g, b, alpha] = p.settings.window_color;
@@ -267,6 +273,12 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             }
             let shown = page.text.chars().take(p.visible).collect::<String>();
             v.text(24, [280, 576, 940, 110], 28, WHITE, &shown);
+            if p.screen == Screen::Recall && let Some(option) = p.recall_choice() {
+                v.atlas(60, "MESSAGE_P", [1480, 920], RECALL_CHOICE,
+                    [0, if p.choice_hovered { 520 } else { 440 }]);
+                let w = (28 * option.chars().count() as u32).min(RECALL_CHOICE[2]);
+                v.text(61, [640 - w / 2, 225, w + 8, 40], 28, WHITE, option);
+            }
             v.atlas(
                 38,
                 "MESSAGE_P",

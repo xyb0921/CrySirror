@@ -116,10 +116,14 @@ pub enum SystemAction {
 pub struct Play {
     pub(crate) recall_menu: Option<crate::dynamic_cg::Menu>,
     pub(crate) recall_pages: Vec<super::story::Page>,
+    recall_choices: BTreeMap<usize, String>,
+    pub(crate) choice_hovered: bool,
     pub(crate) recall_at: usize,
     recall_boundary: Option<usize>,
     recall_dismissals: BTreeMap<usize, crate::dynamic_cg::Dismissal>,
     pub(crate) recall_ramp: Option<crate::dynamic_cg::OpacityRamp>,
+    pub(crate) previous_portrait: super::portrait::Portrait,
+    previous_recall_page: Option<usize>,
     pub(crate) remember_recall_exit: bool,
     pub screen: Screen,
     pub sound: super::sound::Sound,
@@ -163,10 +167,14 @@ impl Default for Play {
         Self {
             recall_menu: None,
             recall_pages: Vec::new(),
+            recall_choices: BTreeMap::new(),
+            choice_hovered: false,
             recall_at: 0,
             recall_boundary: None,
             recall_dismissals: BTreeMap::new(),
             recall_ramp: None,
+            previous_portrait: super::portrait::Portrait::alternate_plane(),
+            previous_recall_page: None,
             remember_recall_exit: false,
             screen: Screen::Title,
             sound: Default::default(),
@@ -213,16 +221,31 @@ impl Play {
     }
     pub(crate) fn enter_recall(&mut self, segment: crate::dynamic_cg::Segment, message: usize, now: u64) {
         self.recall_pages = segment.pages;
+        self.recall_choices = segment.choices;
         self.recall_boundary = segment.boundary;
         self.recall_dismissals = segment.dismissals;
         self.recall_ramp = None;
         self.recall_at = message;
-        self.visible = 0;
+        self.visible = self.initial_recall_text();
         self.goto(Screen::Recall, now);
         self.new_speech = Some(false);
     }
 
-    fn next_recall_message(&mut self, host: &mut dyn HostServices, client: ClientId, now: u64) -> Result<()> {
+    pub(crate) fn recall_choice(&self) -> Option<&str> {
+        self.recall_choices.get(&self.recall_at).map(String::as_str)
+    }
+
+    fn initial_recall_text(&self) -> usize {
+        if self.recall_choice().is_some() { self.recall_pages[self.recall_at].text.chars().count() } else { 0 }
+    }
+
+    fn begin_cg_presentation(&mut self, pc: usize) {
+        // Group 48/2 presents the current object over the previous one.
+        // The native controller uses a 32-update ramp even with no predecessor.
+        self.recall_ramp = Some(crate::dynamic_cg::OpacityRamp::new(pc, 0, 255, 32));
+    }
+
+    fn next_recall_message(&mut self, host: &mut dyn HostServices, client: ClientId, now: u64, skip: bool) -> Result<()> {
         if self.recall_at + 1 == self.recall_pages.len() {
             self.sound.silence_speech(host, client)?;
             self.sound.bgm(host, client, None)?;
@@ -232,8 +255,23 @@ impl Play {
                 self.note = format!("Recall playback reached an unsupported MES branch at {pc:#x}.");
             }
         } else {
+            let current = &self.recall_pages[self.recall_at].scene;
+            let next = &self.recall_pages[self.recall_at + 1].scene;
+            if self.settings.cg_animation && !skip && next.cg_load_pc != current.cg_load_pc
+                && let Some(pc) = next.cg_present_pc
+            {
+                if current.cg_load_pc.is_some() && self.portrait.active().is_some()
+                    && !self.recall_dismissals.contains_key(&(self.recall_at + 1))
+                {
+                    self.portrait.move_behind_incoming(host, client)?;
+                    std::mem::swap(&mut self.previous_portrait, &mut self.portrait);
+                    self.previous_recall_page = Some(self.recall_at);
+                }
+                self.begin_cg_presentation(pc);
+            }
             self.recall_at += 1;
-            self.visible = 0;
+            self.choice_hovered = false;
+            self.visible = self.initial_recall_text();
             self.entered = now;
             self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
             self.new_speech = Some(false);
@@ -327,6 +365,8 @@ impl Play {
         if self.screen == Screen::Recall && s != Screen::Recall {
             self.recall_ramp = None;
             self.recall_dismissals.clear();
+            self.recall_choices.clear();
+            self.choice_hovered = false;
         }
         if s != Screen::Story {
             self.forward = Forward::Manual;
@@ -413,6 +453,9 @@ impl Play {
             }
             Ok(Completion::RecallPages(segment)) => {
                 self.enter_recall(segment, 0, now);
+                if self.settings.cg_animation && let Some(pc) = self.recall_pages[0].scene.cg_present_pc {
+                    self.begin_cg_presentation(pc);
+                }
             }
             Ok(Completion::GalleryOpened(seen)) => {
                 self.gallery = crate::gallery::Gallery::open(seen);
@@ -536,6 +579,8 @@ impl Play {
         input: InputFrame,
     ) -> Result<()> {
         let now = host.now_ms();
+        let skip_cg = input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip
+            || self.forward == Forward::All;
         self.persist_read(host, client, pool)?;
         self.sound.poll(host, client)?;
         self.sound.update_gains(host, client, &self.settings)?;
@@ -598,6 +643,9 @@ impl Play {
                 .filter_map(|next| next.scene.portrait.as_deref())
                 .find(|name| Some(*name) != page.scene.portrait.as_deref())
         });
+        if let Some(page) = self.previous_recall_page.and_then(|i| self.recall_pages.get(i)) {
+            self.previous_portrait.sync(host, client, pool, Some(&page.scene), None, None, true, None, false)?;
+        }
         self.portrait.sync(
             host,
             client,
@@ -616,7 +664,22 @@ impl Play {
             self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
             return Ok(());
         }
-        if let Some(restored) = self.new_speech.take() {
+        let mut presenting = false;
+        if let Some(ramp) = &mut self.recall_ramp && ramp.to == 255 {
+            if ramp.step < ramp.steps {
+                let opacity = ramp.advance(skip_cg);
+                self.portrait.set_opacity(host, client, opacity)?;
+                self.entered = now;
+                presenting = true;
+            } else {
+                self.recall_ramp = None;
+                self.dirty = true;
+            }
+        }
+        if !presenting && self.previous_recall_page.take().is_some() {
+            self.previous_portrait.sync(host, client, pool, None, None, None, false, None, false)?;
+        }
+        if !presenting && let Some(restored) = self.new_speech.take() {
             self.sound.speech(
                 host,
                 client,
@@ -918,7 +981,7 @@ impl Play {
                 if let Some(ramp) = &mut self.recall_ramp {
                     if ramp.step == ramp.steps {
                         self.recall_ramp = None;
-                        self.next_recall_message(host, client, now)?;
+                        self.next_recall_message(host, client, now, skipping)?;
                     } else {
                         let opacity = ramp.advance(skipping);
                         self.portrait.set_opacity(host, client, opacity)?;
@@ -927,6 +990,21 @@ impl Play {
                 }
                 let page = &self.recall_pages[self.recall_at];
                 let length = page.text.chars().count();
+                if self.recall_choice().is_some() {
+                    let hit = ui::recall_choice_hit(x, y);
+                    self.dirty |= self.choice_hovered != hit;
+                    self.choice_hovered = hit;
+                    if back {
+                        self.request(SystemAction::EndRecall, 7);
+                    } else if enter || click && hit {
+                        if self.forward == Forward::Auto && !self.settings.continue_auto ||
+                            matches!(self.forward, Forward::Read | Forward::All) && !self.settings.continue_skip {
+                            self.forward = Forward::Manual;
+                        }
+                        self.next_recall_message(host, client, now, skipping)?;
+                    }
+                    return Ok(());
+                }
                 let hover = ui::button_at(x,y,self.collapsed);
                 if hover != self.hover { self.hover = hover; self.dirty=true; }
                 if back {
@@ -956,7 +1034,7 @@ impl Play {
                         self.visible = 0;
                         self.dirty = true;
                     } else {
-                        self.next_recall_message(host, client, now)?;
+                        self.next_recall_message(host, client, now, skipping)?;
                     }
                 } else {
                     let count = self.settings.visible(&page.text, now.saturating_sub(self.entered));

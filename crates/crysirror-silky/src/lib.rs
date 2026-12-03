@@ -270,6 +270,8 @@ impl VmAdapter for TitleController {
         json!({"profile":"kimaten-patch-title","phase":if self.title.is_none(){"preparing".into()}else{format!("{:?}",self.play.screen).to_lowercase()},
             "message":page_index,"message_pc":page.map(|p|p.pc),"local_review_entry":self.review_entry,
             "recall_opacity_ramp":self.play.recall_ramp,
+            "recall_previous_portrait":self.play.previous_portrait.active(),
+            "recall_choice":self.play.recall_choice(),
             "recall":recall.then(||page.map(|p|json!({"model":p.scene.portrait,"main":p.scene.pose,"difference":p.scene.face,"load_pc":p.scene.cg_load_pc}))),
             "background":page.map(|p|&p.scene.background),"bgm":self.play.sound.music,"audio_prepared":self.play.sound.prepared,"portrait":self.play.portrait.active(),"visible_chars":self.play.visible,"text_speed":self.play.settings.speed,"read_only_skip":self.play.settings.read_only_skip,
             "slots":self.play.slots.map(|s|format!("{s:?}")),"storage_status":self.play.note,

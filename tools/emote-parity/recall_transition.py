@@ -28,7 +28,9 @@ def run(player, game, out, name, scene, message, frames, events, animate=True):
     report = json.loads((folder / "report.json").read_bytes())
     n = report["runtime"]["sessions"][0]["native"]
     return dict(case=name, phase=n["phase"], message=n["message"], model=n["portrait"],
-                background=n["background"], ramp=n["recall_opacity_ramp"], targets=report["stats"]["profile"]["puppets"])
+                background=n["background"], ramp=n["recall_opacity_ramp"],
+                previous=n.get("recall_previous_portrait"), choice=n.get("recall_choice"),
+                targets=report["stats"]["profile"]["puppets"])
 
 
 def press(frame, key="enter"):

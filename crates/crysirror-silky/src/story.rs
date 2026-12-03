@@ -23,6 +23,7 @@ pub struct Scene {
     /// Dynamic CG object creation and difference-setting operations, if this
     /// page comes from group 48. Each load starts an independent SDK player.
     pub cg_load_pc: Option<usize>,
+    pub cg_present_pc: Option<usize>,
     pub cg_face_pc: Option<usize>,
     /// Parallel SDK tracks for the arm and blush slots on the selected model.
     pub overlays: [Option<usize>; 2],
@@ -38,7 +39,7 @@ impl Scene {
 }
 
 mod standing;
-pub(crate) use standing::StandingPlane;
+pub(crate) use standing::{StandingPlane, fades_out};
 
 pub struct Page {
     pub scene: Scene,

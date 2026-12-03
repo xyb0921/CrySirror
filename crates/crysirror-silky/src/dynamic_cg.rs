@@ -261,9 +261,39 @@ pub fn initial_placement(puppet: &ElunaPuppet) -> Result<[f32; 2]> {
 
 pub(crate) struct Segment {
     pub pages: Vec<crate::story::Page>,
+    pub choices: std::collections::BTreeMap<usize, String>,
     pub boundary: Option<usize>,
     /// Selector 3 completes before the following dialogue (or the module end).
     pub dismissals: std::collections::BTreeMap<usize, Dismissal>,
+}
+
+// A single registered option returns to its caller and falls through after
+// LIB 8 succeeds. Reject other dispatch shapes at this boundary.
+fn single_choice(code: &[u8], start: Instruction<'_>, history: &[Instruction<'_>],
+                 cursor: &[u8]) -> Option<String> {
+    let [.., block, label, minus_one, zero, one, init, slot] = history else { return None };
+    if !(block.op == 0x1a && label.op == 0x19 && minus_one.int(-1) && zero.int(0)
+        && one.int(1) && init.op == 0x18 && slot.int(0)) { return None; }
+    let mut scan = cursor;
+    let mut next = || {
+        let pc = code.len() - scan.len();
+        instruction(code, pc, &mut scan).ok()
+    };
+    let text = next()?;
+    if !matches!(text.op, 0x0a | 0x0b) || next()?.op != 0 { return None; }
+    let dispatch = next()?;
+    if usize::try_from(start.integer).ok()? != dispatch.pc || !dispatch.int(4) { return None; }
+    for (op, arg) in [(0x32,10),(0x32,29),(0x18,0),(0x32,0),(0x17,0),(0x32,2),
+                      (0x17,0),(0x32,8),(0x17,0),(0x32,18),(0x04,0),(0x32,-1),(0x42,0)] {
+        let i = next()?;
+        if i.op != op || i.integer != arg { return None; }
+    }
+    let branch = next()?;
+    if branch.op != 0x14 || !next()?.int(-1) || next()?.op != 0 { return None; }
+    let jump = next()?;
+    if jump.op != 0x15 || jump.integer != branch.integer
+        || usize::try_from(branch.integer).ok()? != next()?.pc { return None; }
+    crate::story::decode(text.string, text.op == 0x0a).ok()
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -319,6 +349,7 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
     let mut next_call = sites.iter().peekable();
     let mut cursor = code;
     let mut pages = Vec::new();
+    let mut choices = std::collections::BTreeMap::new();
     let mut dismissals = std::collections::BTreeMap::new();
     let mut scene = Scene {
         scale: 100,
@@ -336,8 +367,12 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
     while !cursor.is_empty() {
         let pc = code.len() - cursor.len();
         let token = instruction(code, pc, &mut cursor)?;
-        if let Some(call) = next_call.next_if(|call| call.pc == pc) {
-            match &call.command {
+        let direct = next_call.next_if(|call| call.pc == pc).map(|call| &call.command);
+        // LIB 20's outgoing branch calls 48/3 with 32 updates, before LIB 38.
+        let command = direct.or_else(|| (token.op == 0x17 && crate::story::fades_out(&preceding, pc))
+            .then_some(&CgCommand::Transition(32)));
+        if let Some(command) = command {
+            match command {
                 CgCommand::Load(stem) => {
                     standing = Default::default();
                     scene = Scene {
@@ -358,7 +393,7 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
                     scene.face = Some(*index);
                     scene.cg_face_pc = Some(pc);
                 }
-                CgCommand::Present => {}
+                CgCommand::Present => scene.cg_present_pc = Some(pc),
                 CgCommand::Transition(ticks) => {
                     if scene.cg_load_pc.is_some() {
                         dismissals.insert(pages.len(), Dismissal { pc, steps: (*ticks).max(1) as u32 });
@@ -375,6 +410,20 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
         }
         let [.., arg, sub, system] = preceding;
         match token.op {
+            0x1b => {
+                let Some(option) = single_choice(code, token, &preceding, cursor) else {
+                    boundary = Some(pc);
+                    break;
+                };
+                let previous: &Page = pages.last().context("choice without preceding dialogue")?;
+                ensure!(text.is_empty(), "unexpected dialogue before recall choice");
+                let at = label.take().context("choice without label")?;
+                choices.insert(pages.len(), option);
+                pages.push(Page {
+                    scene: scene.clone(), pc: at, text: previous.text.clone(), speaker: previous.speaker.clone(),
+                    voice: None, effect: None, stop_effect: false, lip_curve: None, mouth: Vec::new(),
+                });
+            }
             0x19 => {
                 if label.is_some() || usize::try_from(token.integer)? != pages.len() {
                     boundary = Some(label.unwrap_or(pc));
@@ -440,7 +489,7 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
     } else if boundary.is_none() {
         boundary = Some(code.len());
     }
-    Ok(Segment { pages, boundary, dismissals })
+    Ok(Segment { pages, choices, boundary, dismissals })
 }
 
 #[cfg(test)]
@@ -544,10 +593,36 @@ mod tests {
                         assert!(pages[0].voice.is_some());
                     }
                 }
-                Err(error) if module != "KI_SCENE_04.MES" => eprintln!("{module}: {error:#}"),
+                Err(error) if module == "KI_SCENE_06.MES" && sites.is_empty() => eprintln!("{module}: {error:#}"),
                 Err(error) => return Err(error),
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the installed native recall scripts"]
+    fn single_option_wait_preserves_the_following_cg_script() -> Result<()> {
+        let root = std::env::var_os("KIMATEN_SCENE_SCRIPTS").context("local recall scripts")?;
+        let path = std::path::Path::new(&root).join("KI_SCENE_02.MES");
+        let bytes = std::fs::read(path)?;
+        let segment = opening_cg_pages(&bytes, false)?;
+        assert_eq!(segment.pages.len(), 482);
+        assert!(segment.boundary.is_none());
+        assert_eq!(segment.choices.keys().copied().collect::<Vec<_>>(), [81]);
+        assert_eq!(segment.choices[&81].chars().count(), 5);
+        assert_eq!(segment.pages[81].text, segment.pages[80].text);
+        assert!(segment.pages[81].voice.is_none());
+        assert_eq!(segment.pages[82].pc, 0x7e0d);
+        assert!(segment.pages[82].scene.portrait.is_some());
+        assert!(segment.pages[82].voice.is_some());
+        let mut unsupported = bytes.clone();
+        let base = bytes.len() - crate::profile::code(&bytes)?.len();
+        // A nonzero slot is outside this single-option dispatch profile.
+        unsupported[base + 0x7b17 + 4] = 1;
+        let prefix = opening_cg_pages(&unsupported, false)?;
+        assert_eq!(prefix.pages.len(), 81);
+        assert_eq!(prefix.boundary, Some(0x7b1c));
         Ok(())
     }
 

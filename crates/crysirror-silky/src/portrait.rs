@@ -49,6 +49,7 @@ fn advance_pose(
 }
 #[derive(Default)]
 pub struct Portrait {
+    alternate_plane: bool,
     cache: BTreeMap<String, Model>,
     pending: Option<(String, Task<Prepared>)>,
     shown: Option<String>,
@@ -69,9 +70,21 @@ pub struct Portrait {
     cg_face_pc: Option<usize>,
 }
 impl Portrait {
+    pub(crate) fn alternate_plane() -> Self {
+        Self { alternate_plane: true, ..Default::default() }
+    }
+    fn layer(&self) -> u32 {
+        LAYER + u32::from(self.alternate_plane)
+    }
+    pub(crate) fn move_behind_incoming(&self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[{
+            "op":"set_order", "id":self.layer(), "order":[20,1]
+        }]}))?)?;
+        Ok(())
+    }
     pub(crate) fn set_opacity(&self, host: &mut dyn HostServices, client: ClientId, opacity: u8) -> Result<()> {
         host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[{
-            "op":"set_opacity", "id":LAYER, "opacity":opacity
+            "op":"set_opacity", "id":self.layer(), "opacity":opacity
         }]}))?)?;
         Ok(())
     }
@@ -90,6 +103,7 @@ impl Portrait {
         prefetch: Option<&str>,
         continuing_speech: bool,
     ) -> Result<()> {
+        let layer = self.layer();
         let wanted = scene.and_then(|scene| scene.portrait.as_deref());
         let cg_generation = scene.and_then(|scene| scene.cg_load_pc);
         let replacing_cg = self.cg_generation.is_some() && self.cg_generation != cg_generation;
@@ -97,7 +111,7 @@ impl Portrait {
             host.submit_engine(
                 client,
                 1,
-                &serde_json::to_vec(&json!({"layers":[{"op":"remove","id":LAYER}]}))?,
+                &serde_json::to_vec(&json!({"layers":[{"op":"remove","id":layer}]}))?,
             )?;
             self.shown = None;
         }
@@ -115,7 +129,9 @@ impl Portrait {
             let (path, _) = self.pending.take().unwrap();
             let mut textures = Vec::new();
             for (w, h, pixels) in prepared.textures {
-                let slot = 0x5200_0000 + self.texture_slot;
+                let slot = self.texture_slot.checked_mul(2)
+                    .and_then(|n| n.checked_add(0x5200_0000 + u32::from(self.alternate_plane)))
+                    .context("Silky portrait texture handles exhausted")?;
                 match host.upload_rgba(client, slot, w, h, &pixels) {
                     Ok(id) => textures.push(id.relative().to_owned()),
                     Err(e) => {
@@ -290,10 +306,10 @@ impl Portrait {
         if changed {
             let rect = [0, 0, width, height];
             host.submit_engine(client,1,&serde_json::to_vec(&json!({"layers":[{"op":"put","layer":{
-                "id":LAYER,"order":[20,1],"rect":rect,"blend":{"stored_byte":{"mode":"alpha_over255"}},
+                "id":layer,"order":[20,if cg_generation.is_some() { 2 } else { 1 }],"rect":rect,"blend":{"stored_byte":{"mode":"alpha_over255"}},
                 "paint":{"kind":"solid","color":[0,0,0,0]}}}]}))?)?;
         }
-        host.present_puppet_frame(client, LAYER, &serde_json::to_vec(&frame)?)?;
+        host.present_puppet_frame(client, layer, &serde_json::to_vec(&frame)?)?;
         self.last_ms = now;
         self.last_view = view;
         self.animation = animate;
