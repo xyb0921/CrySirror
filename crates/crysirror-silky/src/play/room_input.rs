@@ -44,6 +44,67 @@ impl Play {
             })?);
             return Ok(());
         }
+        let skip = self.forward == Forward::All
+            || input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip;
+        if room.wait == Wait::Surface {
+            let (incoming, tween) = room.surface_tween().context("missing surface rule")?;
+            if self.room_rule.is_none() {
+                let storage = host.storage(client)?;
+                let incoming = incoming.to_owned();
+                self.io = Some(pool.spawn(move |cancel| {
+                    cancel.check()?;
+                    Ok(Completion::RoomRule(
+                        tween.rule,
+                        crate::room::read_rule(storage.as_ref(), client, tween.rule, &incoming)?,
+                    ))
+                })?);
+                return Ok(());
+            }
+            if !tween.done() {
+                self.room.as_mut().unwrap().advance_surface(skip)?;
+                self.dirty = true;
+                return Ok(());
+            }
+            self.room
+                .as_mut()
+                .unwrap()
+                .reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
+        match &room.wait {
+            Wait::PlayEffect { lane, path } => self.sound.room_effect(host, client, *lane, path)?,
+            Wait::StopEffect { lane, fade_steps } => {
+                self.sound
+                    .stop_room_effect(host, client, *lane, fade_steps.unwrap_or(0))?
+            }
+            _ => {}
+        }
+        match room.wait {
+            Wait::Cover { step, steps, .. } if step < steps => {
+                let Wait::Cover { step, .. } = &mut self.room.as_mut().unwrap().wait else {
+                    unreachable!()
+                };
+                *step = if skip { steps } else { *step + 1 };
+                self.dirty = true;
+                return Ok(());
+            }
+            Wait::Delay(ms) if !skip && now.saturating_sub(self.entered) < u64::from(ms) => {
+                return Ok(());
+            }
+            Wait::Cover { .. }
+            | Wait::Delay(_)
+            | Wait::PlayEffect { .. }
+            | Wait::StopEffect { .. }
+            | Wait::AutoRead => {
+                let answer = (room.wait == Wait::AutoRead).then(|| i32::from(self.settings.auto));
+                self.room
+                    .as_mut()
+                    .unwrap()
+                    .reply(&title.opening.script, &title.library, answer)?;
+                return self.room_presentation(host, client, pool, now);
+            }
+            _ => {}
+        }
         let click = input.buttons_pressed & buttons::MOUSE_LEFT != 0;
         let (x, y) = (input.pointer_x, input.pointer_y);
         let action_menu = matches!(room.wait, Wait::Action(_) | Wait::Hotspot { .. });

@@ -321,3 +321,112 @@ fn installed_first_talk_natural_and_early_advance_reach_the_same_authored_gate()
     }
     Ok(())
 }
+#[test]
+#[ignore = "requires installed Kimaten MES, LIB and voice cues"]
+fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("KIMATEN_SCENE_SCRIPTS").unwrap());
+    let cues = std::path::PathBuf::from(std::env::var_os("KIMATEN_ROOM_CUES").unwrap());
+    let load = |name: &str| Module::parse(name, std::fs::read(root.join(name))?);
+    let script = load("01.MES")?;
+    let library = Library::load(load("LIBLARY.LIB")?)?;
+    let scene = Scene {
+        background: "silky/layer/BG009_03.AKB".into(),
+        ..Default::default()
+    };
+    let mut room = Room::enter(&script, &library, &scene)?;
+    let mut answers = [1, 4, 2, 2, 2, 2, 1, 4, 3].into_iter().peekable();
+    let mut changes = Vec::new();
+    let mut saw_move_dialogue = false;
+    let mut saw_wipe = false;
+    let mut cafe_labels = Vec::new();
+    for _ in 0..4096 {
+        if let Some(change) = &mut room.standing_change {
+            let old = change.source.portrait.clone().unwrap();
+            let new = room.scene.portrait.clone().unwrap();
+            assert_eq!((change.step, change.steps), (0, 16));
+            change.step = 8;
+            assert_eq!(
+                (change.channel(128, 255), change.channel(255, 128)),
+                (191, 192)
+            );
+            assert_eq!((change.channel(255, 0), change.channel(0, 255)), (128, 127));
+            changes.push((change.pc, old, new));
+            let saved = Room::decode_checkpoint(&room.checkpoint()?)?;
+            saved.validate(&script, &library)?;
+            assert_eq!(saved.standing_change.unwrap().step, 8);
+            room.standing_change = None;
+        }
+        match &room.wait {
+            Wait::AutoRead => room.reply(&script, &library, Some(0))?,
+            Wait::Surface => {
+                let (destination, tween) = room.surface_tween().unwrap();
+                assert_eq!(room.scene.background, "silky/layer/BG002_02.AKB");
+                assert_eq!(destination, "silky/layer/BG002_01.AKB");
+                assert_eq!(tween.rule, 19);
+                assert!(room.reply(&script, &library, None).is_err());
+                for _ in 0..16 {
+                    room.advance_surface(false)?;
+                }
+                saw_wipe = true;
+                room.reply(&script, &library, None)?;
+            }
+            Wait::LoadModule(path) => {
+                assert!(saw_move_dialogue && saw_wipe);
+                assert_eq!(path, "silky/script/01_02.MES");
+                room.module_loaded(&script, &library, load("01_02.MES")?)?;
+            }
+            Wait::Cover { .. } => {
+                let Wait::Cover { step, steps, .. } = &mut room.wait else {
+                    unreachable!()
+                };
+                *step = *steps;
+                room.reply(&script, &library, None)?;
+            }
+            Wait::Action(_) | Wait::Hotspot { .. } => {
+                if answers.len() == 3 {
+                    assert_eq!(room.wait, Wait::Action([true, true, false, false]));
+                    assert_eq!(room.vm.vars.byte(104), 4);
+                    assert_eq!(changes.len(), 2);
+                    assert_eq!(changes[0].0, 0x2884d);
+                    assert_eq!(changes[1].0, 0x298b0);
+                    assert!(changes[0].1.contains("TA00_") && changes[0].2.contains("TB01_"));
+                    assert!(changes[1].1.contains("TB01_") && changes[1].2.contains("TB00_"));
+                } else if answers.peek() == Some(&3) {
+                    assert_eq!(room.wait, Wait::Action([true, true, true, false]));
+                    assert_eq!(
+                        (100..=106)
+                            .map(|i| room.vm.vars.byte(i))
+                            .collect::<Vec<_>>(),
+                        [0, 0, 1, 0, 4, 1, 1]
+                    );
+                }
+                room.reply(
+                    &script,
+                    &library,
+                    Some(answers.next().context("unexpected room choice")?),
+                )?;
+            }
+            Wait::Message => {
+                if room.scenario == "01.MES" && room.label() == Some(445) {
+                    assert_eq!(answers.len(), 0);
+                    saw_move_dialogue = true;
+                }
+                if room.scenario == "01_02.MES" {
+                    cafe_labels.push(room.label());
+                    if room.label() == Some(85) {
+                        assert!(cafe_labels.ends_with(&[Some(83), Some(84), Some(85)]));
+                        return Ok(());
+                    }
+                }
+                room.reply(&script, &library, None)?;
+            }
+            Wait::LoadVoice(path) => {
+                let bytes = std::fs::read(cues.join(path.rsplit('/').next().unwrap()))?;
+                let track = VoiceTrack::from_bytes(path.clone(), &bytes)?;
+                room.voice_loaded(&script, &library, track)?;
+            }
+            _ => room.reply(&script, &library, None)?,
+        }
+    }
+    anyhow::bail!("room movement did not reach the original café checkpoint")
+}

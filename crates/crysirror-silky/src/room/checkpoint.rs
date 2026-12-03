@@ -99,6 +99,24 @@ impl Room {
         );
         check_asset(&self.scene.background, "layer", ".AKB")?;
         ensure!(self.scene.standing_plane < 4, "invalid saved plane number");
+        if let Some(change) = &self.standing_change {
+            ensure!(
+                change.step <= change.steps
+                    && change.steps <= i32::MAX as u32
+                    && scenario.fetch(change.pc)?.0.op == 0x18
+                    && change.source.standing_plane < 4,
+                "invalid saved standing transition"
+            );
+            check_asset(
+                change
+                    .source
+                    .portrait
+                    .as_deref()
+                    .context("missing outgoing standing object")?,
+                "data",
+                ".PSB",
+            )?;
+        }
         for path in self
             .pending_background
             .iter()

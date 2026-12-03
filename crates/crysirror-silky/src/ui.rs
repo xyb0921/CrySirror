@@ -446,6 +446,22 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         Screen::Investigation => {
             let Some(room)=p.room.as_ref() else {return v.0;};
             v.pic(20, FULL, &room.scene.background);
+            if let Some((background, tween)) = room.surface_tween() {
+                if let Some((_, path)) = &p.room_rule {
+                    let op = v.layer(21, FULL, json!({"kind":"image","asset":background}), None);
+                    op["layer"]["filter"] = json!({"mask":{"asset":path,"channel":"red","scale":-1.0,"offset":tween.offset()}});
+                    op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                }
+                return v.0;
+            }
+            if let Some(color) = room.cover_color() {
+                let op = v.layer(85, FULL, json!({"kind":"solid","color":color}), None);
+                op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                return v.0;
+            }
+            if !matches!(room.wait, crate::room::Wait::Action(_) | crate::room::Wait::Hotspot { .. }) {
+                return v.0;
+            }
             let atlas = [1600, 1200];
             if let crate::room::Wait::Action(enabled)=&room.wait {
                 v.atlas(22, "MOVE_P", atlas, [985, 61, 295, 68], [1268, 786]);

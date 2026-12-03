@@ -15,6 +15,7 @@ use crysirror_tasks::{Task, TaskPool};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod room_input;
+mod room_standing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -95,6 +96,7 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
     })
 }
 enum Completion {
+    RoomRule(u8, std::sync::Arc<crysirror_core::image_processing::RgbaImage>),
     RoomModule(crate::mes::Module),
     RoomVoice(crate::room::VoiceTrack),
     RoomMouth(Vec<f32>),
@@ -121,6 +123,7 @@ pub enum SystemAction {
 pub struct Play {
     pub(crate) room: Option<crate::room::Room>,
     pub(crate) room_highlight: Option<crate::room::ActiveHighlight>,
+    pub(crate) room_rule: Option<(u8, String)>,
     pub(crate) recall_menu: Option<crate::dynamic_cg::Menu>,
     pub(crate) recall_pages: Vec<super::story::Page>,
     recall_choices: BTreeMap<usize, String>,
@@ -131,6 +134,7 @@ pub struct Play {
     pub(crate) recall_ramp: Option<crate::dynamic_cg::OpacityRamp>,
     pub(crate) previous_portrait: super::portrait::Portrait,
     previous_recall_page: Option<usize>,
+    room_pair_pc: Option<usize>,
     pub(crate) remember_recall_exit: bool,
     pub screen: Screen,
     pub sound: super::sound::Sound,
@@ -174,6 +178,7 @@ impl Default for Play {
         Self {
             room: None,
             room_highlight: None,
+            room_rule: None,
             recall_menu: None,
             recall_pages: Vec::new(),
             recall_choices: BTreeMap::new(),
@@ -183,6 +188,7 @@ impl Default for Play {
             recall_dismissals: BTreeMap::new(),
             recall_ramp: None,
             previous_portrait: super::portrait::Portrait::alternate_plane(),
+            room_pair_pc: None,
             previous_recall_page: None,
             remember_recall_exit: false,
             screen: Screen::Title,
@@ -461,6 +467,13 @@ impl Play {
     ) -> Result<()> {
         self.dirty = true;
         match result {
+            Ok(Completion::RoomRule(rule, image)) => {
+                ensure!(self.room.as_ref().and_then(|room| room.surface_tween())
+                    .is_some_and(|(_, tween)| tween.rule == rule) && self.room_rule.is_none(),
+                    "lost room surface task");
+                let uploaded = host.publish_image_resource(client, 0x534b0001, image)?;
+                self.room_rule = Some((rule, uploaded.path.relative().to_owned()));
+            }
             Ok(Completion::RoomModule(module)) => {
                 self.room.as_mut().context("lost scenario transfer")?.module_loaded(&title.opening.script, &title.library, module)?;
                 self.room_presentation(host, client, pool, now)?;
@@ -670,7 +683,7 @@ impl Play {
                 }
                 let room=self.room.as_ref().unwrap();
                 if room.page.is_none() && (last_screen != self.screen || self.dirty) {
-                    self.sound.silence_speech(host, client)?;
+                    self.sound.voice(host, client, None, false)?;
                 }
                 self.sound.bgm(host,client,room.scene.music)?;
             }
@@ -684,6 +697,7 @@ impl Play {
             self.sound.voice(host, client, None, false)?;
             self.voice_repeat = false;
         }
+        self.prepare_room_standing(host, client, pool)?;
         let model = if self.screen == Screen::Recall {
             self.recall_pages.get(self.recall_at)
                 .filter(|p| p.scene.cg_load_pc.is_none() || self.settings.cg_animation)
@@ -713,6 +727,7 @@ impl Play {
             pool,
             model
                 .map(|p| &p.scene)
+                .or_else(|| self.room.as_ref().filter(|_| self.room_pair_pc.is_some()).map(|room| &room.scene))
                 .or_else(|| (self.screen == Screen::Viewer).then_some(&self.viewer.scene)),
             model,
             (self.screen == Screen::Viewer).then_some(&self.viewer),
@@ -720,7 +735,9 @@ impl Play {
             prefetch,
             self.new_speech.is_none(),
         )?;
-        if model.is_some_and(|p| p.scene.portrait.as_deref() != self.portrait.active()) {
+        let waiting_for_main = model.is_some_and(|p| p.scene.portrait.as_deref() != self.portrait.active());
+        let ready = self.present_room_standing(host, client, pool, skip_cg)?;
+        if waiting_for_main || !ready {
             self.entered = now;
             self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
             return Ok(());
@@ -779,6 +796,10 @@ impl Play {
                 host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
             }
             self.drawn = next;
+            if self.room.as_ref().and_then(|r| r.surface_tween()).is_none()
+                && let Some((_, path)) = self.room_rule.take() {
+                host.release_image_resource(client, &path)?;
+            }
             self.dirty = false;
         }
         Ok(())

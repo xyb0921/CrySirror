@@ -9,6 +9,8 @@ use crysirror_core::service::ClientStorage;
 use std::collections::BTreeMap;
 mod checkpoint;
 mod highlight;
+mod surface;
+pub(crate) use surface::read_rule;
 mod voice;
 pub(crate) use highlight::ActiveHighlight;
 pub(crate) use voice::VoiceTrack;
@@ -104,7 +106,7 @@ impl Maps {
                 let id = *self.masks.get(member)?.get((y * CANVAS[0] + x) as usize)?;
                 (id > 0 && id <= *count).then_some(i32::from(id))
             }
-            Wait::Frame | Wait::Message | Wait::LoadVoice(_) | Wait::LoadModule(_) => None,
+            _ => None,
         }
     }
 }
@@ -115,8 +117,30 @@ pub(crate) enum Wait {
     Hotspot { member: String, count: u8 },
     LoadVoice(String),
     LoadModule(String),
+    Cover { rgb: u32, reveal: bool, steps: u32, step: u32 },
+    Delay(u32),
+    PlayEffect { lane: u8, path: String },
+    StopEffect { lane: u8, fade_steps: Option<u32> },
+    AutoRead,
+    Surface,
     Frame,
     Message,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct StandingChange {
+    pub source: crate::story::Scene,
+    pub pc: usize,
+    pub steps: u32,
+    pub step: u32,
+}
+
+impl StandingChange {
+    pub(crate) fn channel(&self, from: u8, to: u8) -> u8 {
+        if self.steps == 0 { return to; }
+        let delta = i64::from(to) - i64::from(from);
+        (i64::from(from) + delta * i64::from(self.step) / i64::from(self.steps)) as u8
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -140,14 +164,44 @@ pub(crate) struct Room {
     #[serde(default)]
     pub(crate) voice_track: Option<VoiceTrack>,
     model: Option<(i32, crate::story::StandingModels)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) standing_change: Option<StandingChange>,
     pending_background: Option<String>,
     staged_background: Option<String>,
+    #[serde(skip)]
+    surface: surface::SurfaceTask,
     cover: Option<u32>,
     acknowledged: bool,
     pub(crate) page: Option<crate::story::Page>,
 }
 
 impl Room {
+    pub(crate) fn surface_tween(&self) -> Option<(&str, surface::RuleTween)> {
+        if let surface::SurfaceTask::Running(tween) = self.surface {
+            Some((self.staged_background.as_deref()?, tween))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn advance_surface(&mut self, skip: bool) -> Result<()> {
+        let surface::SurfaceTask::Running(tween) = &mut self.surface else {
+            bail!("no surface task is attached");
+        };
+        tween.advance(skip);
+        Ok(())
+    }
+
+    pub(crate) fn cover_color(&self) -> Option<[u8; 4]> {
+        let (rgb, alpha) = if let Wait::Cover { rgb, reveal, step, steps } = self.wait {
+            let progress = (255 * u64::from(step) / u64::from(steps)) as u8;
+            (rgb, if reveal { 255 - progress } else { progress })
+        } else {
+            (self.cover?, 255)
+        };
+        let [_, r, g, b] = rgb.to_be_bytes();
+        Some([r, g, b, alpha])
+    }
     pub(crate) fn wait_pc(&self) -> usize {
         self.vm.pc
     }
@@ -169,13 +223,23 @@ impl Room {
             Wait::Message => "message",
             Wait::LoadVoice(_) => "load_voice_events",
             Wait::LoadModule(_) => "load_scenario",
+            Wait::Cover { .. } => "screen_fade",
+            Wait::Delay(_) => "timer",
+            Wait::Surface => "rule_wipe",
+            Wait::PlayEffect { .. } | Wait::StopEffect { .. } => "sound_effect",
+            Wait::AutoRead => "auto_read_setting",
         };
         serde_json::json!({
             "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
             "wait":wait, "hover":self.hover, "flags_100_106":(100..=106).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
             "actions":if let Wait::Action(enabled)=&self.wait {Some(enabled)}else{None},
             "map":if let Wait::Hotspot{member,..}=&self.wait {Some(member)}else{None},
-            "background":self.scene.background,"portrait":self.scene.portrait,"music":self.scene.music
+            "background":self.scene.background,"portrait":self.scene.portrait,"music":self.scene.music,
+            "standing_change":self.standing_change.as_ref().map(|c| serde_json::json!({
+                "pc":c.pc,"step":c.step,"steps":c.steps,"from":c.source.portrait,
+                "outgoing_alpha":c.channel(255,0),"incoming_alpha":c.channel(0,255),
+                "outgoing_rgb":c.channel(128,255),"incoming_rgb":c.channel(255,128)
+            }))
         })
     }
     pub(crate) fn enter(
@@ -200,8 +264,10 @@ impl Room {
             lip_curve: None,
             voice_track: None,
             model: None,
+            standing_change: None,
             pending_background: None,
             staged_background: None,
+            surface: Default::default(),
             cover: None,
             acknowledged: false,
             page: None,
@@ -224,6 +290,15 @@ impl Room {
                 3
             }
             (Wait::Frame, None) => 2,
+            (Wait::Cover { rgb, reveal, steps, step }, None) if steps == step => {
+                self.cover = (!reveal).then_some(*rgb);
+                if *reveal { 2 } else { 3 }
+            }
+            (Wait::Delay(_), None) => 2,
+            (Wait::Surface, None) if self.surface_tween().is_some_and(|(_, t)| t.done()) => 3,
+            (Wait::PlayEffect { .. } | Wait::StopEffect { fade_steps: Some(_), .. }, None) => 3,
+            (Wait::StopEffect { fade_steps: None, .. }, None) => 2,
+            (Wait::AutoRead, Some(0 | 1)) => 3,
             (Wait::Message, None) => 1,
             _ => bail!("invalid input for MES wait {:?}", self.wait),
         };
@@ -252,6 +327,7 @@ impl Room {
             self.scenario
         );
         let mut budget = 65_536;
+        let mut replaced_standing = None;
         loop {
             match self.vm.run(script, library, &mut budget)? {
                 Event::End => bail!(
@@ -297,6 +373,10 @@ impl Room {
                         (25, [Int(default), Bytes(key), Int(0)]) if key == b"/Config/SceneSkip" => {
                             result = Some(Int(*default))
                         }
+                        (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/AutoRead" => {
+                            self.wait = Wait::AutoRead;
+                            return Ok(());
+                        }
                         (15, [Int(0), Int(_duration), Int(3)]) => self.scene.music = None,
                         (15, [Int(0), Bytes(file), Int(1)]) => {
                             let name = std::str::from_utf8(file)?.to_ascii_uppercase();
@@ -305,6 +385,18 @@ impl Room {
                                 .and_then(|s| s.strip_suffix(".WAV"))
                                 .context("unknown room music")?;
                             self.scene.music = Some(track.parse()?);
+                        }
+                        (16, [Int(lane @ 0..=2), Bytes(file), Int(1)]) => {
+                            self.wait = Wait::PlayEffect { lane: *lane as u8, path: resource(file, "effect", ".WAV")? };
+                            return Ok(());
+                        }
+                        (16, [Int(lane @ 0..=2), Int(2)]) => {
+                            self.wait = Wait::StopEffect { lane: *lane as u8, fade_steps: None };
+                            return Ok(());
+                        }
+                        (16, [Int(lane @ 0..=2), Int(steps), Int(3)]) if *steps >= 0 => {
+                            self.wait = Wait::StopEffect { lane: *lane as u8, fade_steps: Some(*steps as u32) };
+                            return Ok(());
                         }
                         (29, [Int(4), Int(10)]) => {
                             self.text.clear();
@@ -325,8 +417,32 @@ impl Room {
                         (20, [Int(duration), Int(rgb), Int(0)])
                             if *duration >= 0 && (0..=0xffffff).contains(rgb) =>
                         {
+                            if *duration > 0 {
+                                self.wait = Wait::Cover { rgb: *rgb as u32, reveal: false, steps: *duration as u32, step: 0 };
+                                return Ok(());
+                            }
                             self.cover = Some(*rgb as u32);
                         }
+                        (20, [Int(duration), Int(1)]) if *duration >= 0 => {
+                            if let Some(rgb) = self.cover && *duration > 0 {
+                                self.wait = Wait::Cover { rgb, reveal: true, steps: *duration as u32, step: 0 };
+                                return Ok(());
+                            }
+                            self.cover = None;
+                        }
+                        (26, [Int(ms), Int(0)]) if *ms >= 0 => {
+                            if *ms > 0 {
+                                self.wait = Wait::Delay(*ms as u32);
+                                return Ok(());
+                            }
+                        }
+                        // LIB's room reset dismisses all three object controllers, even
+                        // when none has created an object. Active CGs require their own
+                        // fade and release. Group 13 and 1006 creators remain unsupported.
+                        (29, [Int(duration), Int(3), Int(48)])
+                            if *duration >= 0 && self.scene.cg_load_pc.is_none() => {}
+                        (29, [Int(duration), Int(4), Int(13)]) if *duration >= 0 => {}
+                        (29, [Int(2), Int(13)] | [Int(11), Int(1006)]) => {}
                         (
                             19,
                             [
@@ -354,18 +470,39 @@ impl Room {
                                 self.scene.background = source.clone();
                             }
                         }
+                        (19, [Int(0), Int(6), Int(0), Int(0), Int(0), Int(720), Int(1280), Int(0), Int(0), Int(3)])
+                            if matches!(self.surface, surface::SurfaceTask::Released) => {
+                            self.scene.background = self.staged_background.clone().context("missing surface 6")?;
+                        }
+                        (19, _) if self.staged_background.is_some() => {
+                            result = self.surface.command(args).with_context(|| format!(
+                                "{}:{:#x} label {:?}", self.vm.module_name(script, library), self.vm.pc, self.vm.label
+                            ))?;
+                            if matches!(self.surface, surface::SurfaceTask::Running(_)) {
+                                self.wait = Wait::Surface;
+                                return Ok(());
+                            }
+                            if matches!(self.surface, surface::SurfaceTask::Empty) {
+                                self.staged_background = None;
+                            }
+                        }
                         (29, [Bytes(name), Int(11)]) => {
                             self.speaker = Some(crate::story::decode(name, false)?)
                         }
                         (29, [Bytes(file), Int(0), Int(12)]) => {
                             self.pending_background = Some(resource(file, "layer", ".AKB")?)
                         }
+                        // Finish the background preparation. In this path its full
+                        // surface has already been copied by 19/3 under the cover.
+                        (29, [Int(11), Int(12)]) if self.pending_background.as_ref()
+                            .is_none_or(|path| path == &self.scene.background) => {
+                            self.pending_background = None;
+                        }
                         (29, [Int(2), Int(12)]) => {
-                            if let Some(name) = self
-                                .staged_background
-                                .take()
-                                .or_else(|| self.pending_background.clone())
-                            {
+                            // A copy to the auxiliary surface leaves the displayed
+                            // surface intact until the task is joined and copied back.
+                            if self.staged_background.is_none()
+                                && let Some(name) = self.pending_background.clone() {
                                 self.scene.background = name;
                             }
                         }
@@ -387,6 +524,7 @@ impl Room {
                             ],
                         ) => {
                             ensure!((0..4).contains(plane), "invalid standing plane");
+                            replaced_standing = self.scene.portrait.as_ref().map(|_| self.scene.clone());
                             let model = crate::story::StandingModels::new([
                                 resource(first, "data", ".PSB")?,
                                 resource(second, "data", ".PSB")?,
@@ -399,6 +537,15 @@ impl Room {
                             self.scene.idle_pc = None;
                             model.publish(&mut self.scene);
                             self.model = Some((*plane, model));
+                        }
+                        (29, [Int(plane), Int(steps), Int(100), Int(40)]) => {
+                            ensure!(self.model.as_ref().is_some_and(|(p, _)| p == plane),
+                                "standing change at {:#x} targets an unloaded plane {plane}", self.vm.pc);
+                            let source = replaced_standing.take().with_context(||
+                                format!("missing outgoing standing object at {:#x}", self.vm.pc))?;
+                            self.standing_change = Some(StandingChange {
+                                source, pc: self.vm.pc, steps: u32::try_from(*steps)?, step: 0,
+                            });
                         }
                         (29, [Int(plane), Int(blush), Int(face), Int(1), Int(40)]) => {
                             if let Some((_, m)) = self.model.as_mut().filter(|(p, _)| p == plane) {
