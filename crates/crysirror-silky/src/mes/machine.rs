@@ -1,6 +1,7 @@
 //! Operand stack and control flow of a single Silky scenario, with registered LIB code.
 use super::{Instruction, Module};
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const MAX_STACK: usize = 256;
@@ -8,7 +9,7 @@ const MAX_DEPTH: usize = 32;
 const MAX_SLOT: usize = 16_384;
 const MAX_STRING: usize = 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Value {
     Int(i32),
     Bytes(Vec<u8>),
@@ -114,13 +115,13 @@ impl Library {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Serialize, Deserialize)]
 pub(crate) struct Variables {
     bytes: BTreeMap<usize, u8>,
     words: BTreeMap<usize, u16>,
     values: [BTreeMap<usize, Value>; 2],
     extended_bytes: BTreeMap<usize, u8>,
-    records: BTreeMap<(u16, u16), Vec<Value>>,
+    records: BTreeMap<u32, Vec<Value>>,
 }
 
 impl Variables {
@@ -129,7 +130,7 @@ impl Variables {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Frame {
     id: i32,
     return_to: usize,
@@ -145,7 +146,7 @@ pub(crate) enum Event<'a> {
     End,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Machine {
     pub(crate) pc: usize,
     pub(crate) label: Option<i32>,
@@ -186,6 +187,76 @@ impl Machine {
         &self.stack[self.base()..]
     }
 
+    /// Validate detached state before using any saved frame as a stack or library index.
+    pub(crate) fn validate_wait(&self, scenario: &Module, library: &Library) -> Result<i32> {
+        ensure!(
+            self.fault.is_none() && self.frames.len() <= MAX_DEPTH && self.stack.len() <= MAX_STACK,
+            "invalid saved MES stack"
+        );
+        let valid_value = |v: &Value| !matches!(v, Value::Bytes(s) if s.len() >= MAX_STRING);
+        ensure!(
+            self.stack.iter().all(valid_value)
+                && self
+                    .vars
+                    .bytes
+                    .keys()
+                    .chain(self.vars.words.keys())
+                    .chain(self.vars.extended_bytes.keys())
+                    .all(|&i| i < MAX_SLOT)
+                && self
+                    .vars
+                    .values
+                    .iter()
+                    .all(|bank| bank.iter().all(|(&i, v)| i < MAX_SLOT && valid_value(v)))
+                && self.vars.records.len() <= 512
+                && self
+                    .vars
+                    .records
+                    .values()
+                    .all(|v| v.len() <= 128 && v.iter().all(valid_value)),
+            "invalid saved MES variables"
+        );
+        let mut module = scenario;
+        let mut bounds = 0..scenario.code().len();
+        let mut base = 0;
+        for frame in &self.frames {
+            let call = frame
+                .return_to
+                .checked_sub(1)
+                .context("invalid saved return address")?;
+            ensure!(
+                bounds.contains(&call)
+                    && bounds.contains(&frame.return_to)
+                    && module.fetch(call)?.0.op == 0x17,
+                "invalid saved library caller"
+            );
+            let function = library
+                .functions
+                .get(&frame.id)
+                .context("unknown saved library function")?;
+            ensure!(
+                (base..=self.stack.len()).contains(&frame.base)
+                    && frame.locals.len() == function.args
+                    && frame.locals.iter().all(valid_value),
+                "invalid saved library frame"
+            );
+            base = frame.base;
+            module = &library.module;
+            bounds = function.start..function.end;
+        }
+        let (ins, next) = module.fetch(self.pc)?;
+        let (id, resume) = self
+            .pending
+            .context("saved MES machine has no pending host call")?;
+        ensure!(
+            bounds.contains(&self.pc) && bounds.contains(&next) && ins.op == 0x18 && resume == next,
+            "invalid saved MES instruction or resume address"
+        );
+        let label = self.label.context("missing saved scenario label")?;
+        scenario.label(usize::try_from(label)?)?;
+        Ok(id)
+    }
+
     fn pop(&mut self) -> Result<Value> {
         ensure!(self.stack.len() > self.base(), "operand stack underflow");
         Ok(self.stack.pop().unwrap())
@@ -205,10 +276,10 @@ impl Machine {
 
     // Syscall 27 stores snapshots of the secondary tagged bank (native offset 0x48).
     // The record key is two low words, with the group in the high word.
-    fn record_key(&mut self) -> Result<(u16, u16)> {
+    fn record_key(&mut self) -> Result<u32> {
         let group = self.pop()?.number()? as u16;
         let key = self.pop()?.number()? as u16;
-        Ok((group, key))
+        Ok((u32::from(group) << 16) | u32::from(key))
     }
 
     fn record_command(&mut self, command: i32) -> Result<()> {
@@ -257,7 +328,9 @@ impl Machine {
             }
             6 => {
                 let group = self.pop()?.number()? as u16;
-                self.vars.records.retain(|&(g, _), _| g != group);
+                self.vars
+                    .records
+                    .retain(|&k, _| (k >> 16) != u32::from(group));
             }
             _ => bail!("unsupported record command {command}"),
         }

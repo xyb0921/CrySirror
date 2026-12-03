@@ -10,7 +10,7 @@ pub const MESSAGES: usize = 142;
 pub const APARTMENT_MESSAGES: usize = 28;
 const MODULE: &str = "e86a6c1cbc081bf19ccf8092970409b545402b9e17ee0607546fc74906cd6696";
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Scene {
     pub background: String,
     pub music: Option<u8>,
@@ -29,9 +29,19 @@ pub struct Scene {
     /// Parallel SDK tracks for the arm and blush slots on the selected model.
     pub overlays: [Option<usize>; 2],
     pub scale: u8,
+    /// Standing plane from group 40. Opening and Viewer use plane zero.
+    #[serde(default)]
+    pub(crate) standing_plane: u8,
 }
 
 impl Scene {
+    pub(crate) fn standing_x(&self) -> f32 {
+        match self.standing_plane {
+            1 => -400.,
+            2 | 3 => 400.,
+            _ => 0.,
+        }
+    }
     /// Story and Viewer create these standing models about the same scaled pivot.
     pub fn model_origin_y(&self) -> f32 {
         let scale = f32::from(self.scale) / 100.;
@@ -40,8 +50,9 @@ impl Scene {
 }
 
 mod standing;
-pub(crate) use standing::{StandingPlane, fades_out};
+pub(crate) use standing::{StandingModels, StandingPlane, fades_out};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Page {
     pub scene: Scene,
     pub voice: Option<String>,
@@ -55,6 +66,7 @@ pub struct Page {
 }
 
 pub struct Opening {
+    pub(crate) script: Module,
     pub cards: Vec<String>,
     pub pages: Vec<Page>,
 }
@@ -156,7 +168,7 @@ fn opening_pages(module: &Module, start: usize) -> Result<Vec<Page>> {
     Ok(pages)
 }
 
-fn parse_mouth_curve(bytes: &[u8]) -> Result<Vec<f32>> {
+pub(crate) fn parse_mouth_curve(bytes: &[u8]) -> Result<Vec<f32>> {
     let mut values = Vec::new();
     for token in std::str::from_utf8(bytes)?.trim().split(',') {
         let sample: f32 = token.trim().parse()?;
@@ -198,7 +210,7 @@ impl Opening {
         }
         let mut pages = opening_pages(&module, 0x91e)?;
         load_mouth_curves(storage, &mut pages)?;
-        Ok(Self { cards, pages })
+        Ok(Self { cards, pages, script: module })
     }
 }
 

@@ -54,6 +54,15 @@ pub fn button_at(x: i32, y: i32, collapsed: bool) -> Option<Button> {
 }
 impl Button {
     pub fn enabled(self, p: &Play, title: &Title) -> bool {
+        if p.screen == Screen::Investigation {
+            return match self {
+                Self::Save | Self::Settings | Self::Auto | Self::All | Self::Fold => true,
+                Self::Load => p.has_save(),
+                Self::Voice => p.room.as_ref().and_then(|r|r.page.as_ref()).is_some_and(|p|p.voice.is_some()),
+                Self::Read => p.room.as_ref().is_some_and(|r|r.current_line_read()),
+                _ => false,
+            };
+        }
         if p.screen == Screen::Recall {
             return match self {
                 Self::Auto | Self::All | Self::Fold => true,
@@ -188,6 +197,7 @@ impl View {
                         &title.opening.pages[n].text,
                     );
                 }
+                Slot::Room(label) => self.text(id + 3, [x + 221, y + 45, 331, 76], 18, INK, &format!("調査　{:03}", label)),
                 Slot::Unsupported => {
                     self.text(id + 3, [x + 221, y + 45, 331, 76], 18, INK, "対応範囲外")
                 }
@@ -249,11 +259,12 @@ pub(crate) fn recall_choice_hit(x: i32, y: i32) -> bool {
 pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
     let mut v = View(BTreeMap::new());
     let opening = &title.opening;
-    match p.screen {
+    let room_page = p.room.as_ref().filter(|_|p.screen==Screen::Investigation).and_then(|r|r.page.as_ref());
+    match if room_page.is_some() { Screen::Story } else {p.screen} {
         Screen::Title | Screen::ExitPrompt => {}
         Screen::Card(i) => v.pic(20, FULL, &opening.cards[i]),
         Screen::Story | Screen::Recall => {
-            let page = if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
+            let page = if let Some(page)=room_page {page} else if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
             v.pic(20, FULL, &page.scene.background);
             if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
                 return v.0;
@@ -423,12 +434,25 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             v.text(64, [1070, 672, 140, 38], 22, WHITE, "戻る");
         }
         Screen::Investigation => {
-            v.pic(20, FULL, &opening.pages[p.page].scene.background);
+            let Some(room)=p.room.as_ref() else {return v.0;};
+            v.pic(20, FULL, &room.scene.background);
             let atlas = [1600, 1200];
-            // First room: only ACTSELECT.AREA entry 0 is enabled.
-            v.atlas(21, "MOVE_P", atlas, [201, 211, 380, 134], [0, 152]);
-            v.atlas(22, "MOVE_P", atlas, [985, 61, 295, 68], [1268, 786]);
-            v.panel(23, [0, 687, 541, 30], [172, 47, 90, 255]);
+            if let crate::room::Wait::Action(enabled)=&room.wait {
+                v.atlas(22, "MOVE_P", atlas, [985, 61, 295, 68], [1268, 786]);
+                for area in &title.room_maps.actions {
+                    if enabled.get(area.id as usize)==Some(&true) {
+                        let hovered=room.hover==Some(area.id as i32+1);
+                        v.atlas(41+area.id,"MOVE_P",atlas,area.rect,[380*area.id,152+134*u32::from(hovered)]);
+                    }
+                }
+            } else if matches!(room.wait,crate::room::Wait::Hotspot{..}) {
+                if let Some(h)=&p.room_highlight {v.pic(21,h.rect,&h.path);}
+                v.atlas(22, "MOVE_P", atlas, [860, 29, 419, 100], [1143, 654]);
+                if let Some(area)=title.room_maps.hotspot_controls.iter().find(|a|a.id==256){
+                    v.atlas(41,"MOVE_P",atlas,area.rect,[1143,854+57*u32::from(room.hover==Some(100))]);
+                }
+            }
+            v.atlas(23, "MOVE_P", atlas, [0, 687, 545, 30], [548, 30]);
             v.atlas(24, "MOVE_P", atlas, [602, 687, 513, 30], [548, 0]);
             for i in 0..8 {
                 v.atlas(

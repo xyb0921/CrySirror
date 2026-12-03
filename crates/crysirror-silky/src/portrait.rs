@@ -221,7 +221,7 @@ impl Portrait {
             super::dynamic_cg::initial_placement(&model.puppet)?
         } else {
             let origin_y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
-            [0., origin_y - height as f32 * 0.5]
+            [scene.standing_x(), origin_y - height as f32 * 0.5]
         };
         let moved = model.puppet.set_placement(coord, scale)?;
         let view_changed = view != self.last_view;

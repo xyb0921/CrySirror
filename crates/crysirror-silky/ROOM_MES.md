@@ -21,8 +21,30 @@ Record service 27 uses the two low words of its key operands. Command 4 at nativ
 | Label 145, `0xa4b4` | System call 29, group 41. The script supplies the initial CAREA member as an operand. |
 | Label 160, `0xbea5` | The later room uses a different CAREA member. Each map contains one byte per logical pixel over 1280 × 720. The initial map contains values 0, 1, 2, 4 and 255. The later map also contains 3. |
 | `0x2beaa` | A conjunction checks byte slots 104, 102 and 105 before entering an additional event. Labels 429–432 are inside that event. It sets flag 105 and loops back. |
-| Label 433, `0x2c261` | Branch target for the next story path. Reaching this address through the normal player and establishing a later stable node require separate route evidence. |
+| Label 433, `0x2c261` | The scenario's movement branch. The original player was observed at label 445 after choosing Move and subsequently at café label 84 in `01_02.MES`. |
 
 On a private copy of the original player, New Game and the skip controls reached the single enabled investigation action. Clicking the empty second action left the menu open. Choosing the first action opened the room cursor, and the bottom-right return button restored the action menu. Re-entering and clicking the wall at logical coordinates approximately (384, 288) triggered the first investigation. The returned room displayed the bag and the second action was now available. Selecting that action returned to the same two-action menu after its dialogue.
 
 Saving from this menu through its toolbar wrote a new record to a previously empty private slot. The main record grew from 4 to 106 bytes and recorded module `01.mes`, label 144 and the updated background. The 14,848-byte flag companion differs from the entry autosave, including the two bytes at offsets 1044 and 1046. These observations cover one save point. Full native slot import/export and other branches require additional evidence. Private slots, game data and captures stay outside the repository.
+
+## Original route and repeatable checkpoints
+
+These checkpoints came from normal interaction with one isolated copy of the original game. Action bytes are read from offsets 940–943 of the saved flag companion. The next column is offsets 1040–1046, corresponding to script byte slots 100–106. Slot numbers identify private evidence only.
+
+| Native slot | Script label | Action bytes | Script bytes 100–106 | Last observed interaction |
+| --- | ---: | --- | --- | --- |
+| Entry autosave 111 | 142 | 0,0,0,0 | 0,0,0,0,0,0,0 | New Game reached the room before the menu populated |
+| Manual 037 | 144 | 1,1,0,0 | 0,0,0,0,1,0,1 | Returned from the initial map, re-entered, examined the wall, then talked once |
+| Manual 038 | 144 | 1,1,1,0 | 0,0,1,0,4,1,1 | Talked three more times and examined the wall on the later map |
+
+Talking alone left Move unavailable. After the fourth talk the later map still required a positive wall selection. Choosing Move from the resulting three-action menu advanced into the story. The original showed label 445 (`01.MES` at `0x2da4a`), then café label 84 (`01_02.MES` at `0x4598`). This café dialogue is the post-room comparison point. Later in the same module a notebook-unlock notification was observed at label 232 (`0xecf6`). The intermediate PCs were identified by matching the displayed line against the installed script. They are distinct from the two menu PCs directly recorded in native saves.
+
+## Input, scene and save contracts
+
+The action chooser reads `ACTSELECT.AREA`. Inside a CAREA map the lower-right return button instead uses `AREASELECT.AREA`, rectangle (1172,660) to (1250,717), with exclusive right and bottom edges. At `0x44b78f` the original writes ARGB `0x40ffffe0` to matching label pixels. The adapter publishes that mask as a client-owned image. The standing-plane table at `0x43dcf0` assigns horizontal offsets 0, −400, +400 and +400 to planes 0–3. The first wall dialogue uses plane 2.
+
+The four-byte prefix `SK02` identifies a CrySirror room record in the existing slot sidecar. It is followed by the little-endian scenario label, a SHA-256 of the payload and the UTF-8 JSON payload. The payload includes the named scenario, current instruction and return frames, operand stack, local and global variables, keyed records, pending host call, input wait and scene. Loading parses a detached record, checks instruction boundaries, banks, frames, wait operands and asset scope, then installs the state. Restoring at a choice leaves the selection pending. The eight-byte `SK01` opening cursor and the previously supported native opening record remain readable. The room sidecar does not write any native flag, selection or thumbnail files.
+
+## Desktop evidence for the first room branch
+
+A Windows Release player entered via ordinary `play` and New Game using a recorded input track and the production offscreen WGPU host. The first investigation reached label 149 after selecting the wall. A subsequent build progressed past the voiced line and returned with the bag background and Talk enabled. From that menu the normal Save UI wrote an isolated slot. A fresh player used the title Load button and returned to label 144, PC `0xa3c8`, actions [1,1,0,0] and investigation flags [0,0,0,0,0,0,1]. A third process loaded the same slot and opened the later map at label 160, PC `0xbea5`. This run used executable SHA-256 `3be9c1eb1bf8837374471399c7f9b5c1f960a358c6a03d537d0f9db43919b647`. Later source changes to hotspot highlighting, standing placement and dialogue input require their own desktop replay.

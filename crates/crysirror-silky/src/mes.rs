@@ -68,6 +68,10 @@ pub(crate) struct Module {
 }
 
 impl Module {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn parse(name: &str, bytes: Vec<u8>) -> Result<Self> {
         ensure!(
             bytes.len() <= 2 << 20,

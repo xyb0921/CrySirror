@@ -1,0 +1,443 @@
+//! Kimaten room services. The scenario chooses the map, enabled actions and branch destinations.
+use crate::mes::{
+    Module,
+    machine::{Event, Library, Machine, Value},
+};
+use crate::profile::{Area, CANVAS, areas, read, resource_name as resource, verify_bytes};
+use anyhow::{Context, Result, bail, ensure};
+use crysirror_core::service::ClientStorage;
+use std::collections::BTreeMap;
+mod checkpoint;
+mod highlight;
+pub(crate) use highlight::ActiveHighlight;
+#[cfg(test)]
+mod tests;
+pub(crate) use checkpoint::LIMIT as CHECKPOINT_LIMIT;
+
+pub(crate) struct Maps {
+    pub(crate) actions: Vec<Area>,
+    pub(crate) hotspot_controls: Vec<Area>,
+    masks: BTreeMap<String, Vec<u8>>,
+    highlights: BTreeMap<(String, u8), highlight::Highlight>,
+}
+
+impl Maps {
+    pub(crate) fn load(storage: &dyn ClientStorage) -> Result<Self> {
+        let actions = areas(
+            storage,
+            "ACTSELECT",
+            "3d06504de37460fd0c7d9b35ec190467051db517505565d9cd58a92289095e54",
+        )?;
+        let mut masks = BTreeMap::new();
+        for (name, sha) in [
+            (
+                "BG009_03_A.CAREA",
+                "2ddad7e823873296114fab2727035570eb0c64001067ab5c38d323f0cc25cdfb",
+            ),
+            (
+                "BG009_A.CAREA",
+                "76a6efba88d61730fb7832cdfc36fb062cdd6e349f70d86840a2d3abc27914fa",
+            ),
+        ] {
+            let bytes = read(
+                storage,
+                &format!("silky/data/{name}"),
+                u64::from(CANVAS[0] * CANVAS[1]),
+            )?;
+            ensure!(
+                bytes.len() == (CANVAS[0] * CANVAS[1]) as usize,
+                "invalid room map dimensions"
+            );
+            verify_bytes(&bytes, sha, name)?;
+            masks.insert(name.to_owned(), bytes);
+        }
+        let hotspot_controls = areas(
+            storage,
+            "AREASELECT",
+            "a13617053756e2079b6762834b17bf6f92bb993bd7caa7cf22c6a6086a305d2b",
+        )?;
+        let mut highlights = BTreeMap::new();
+        for (name, mask) in &masks {
+            for id in 1..=4 {
+                if let Some(region) = highlight::Highlight::from_map(mask, CANVAS, id) {
+                    highlights.insert((name.clone(), id), region);
+                }
+            }
+        }
+        Ok(Self {
+            actions,
+            hotspot_controls,
+            masks,
+            highlights,
+        })
+    }
+
+    pub(crate) fn at(&self, wait: &Wait, x: i32, y: i32) -> Option<i32> {
+        let controls = if matches!(wait, Wait::Hotspot { .. }) {
+            &self.hotspot_controls
+        } else {
+            &self.actions
+        };
+        let area = controls.iter().find(|a| a.hit(x, y)).map(|a| a.id);
+        match wait {
+            Wait::Action(enabled) => {
+                let i = usize::try_from(area?).ok()?;
+                enabled
+                    .get(i)
+                    .copied()
+                    .filter(|&on| on)
+                    .map(|_| i as i32 + 1)
+            }
+            Wait::Hotspot { member, count } => {
+                if area == Some(256) {
+                    return Some(100);
+                }
+                if area.is_some_and(|id| id >= 0xf00) {
+                    return None;
+                }
+                let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+                if x >= CANVAS[0] || y >= CANVAS[1] {
+                    return None;
+                }
+                let id = *self.masks.get(member)?.get((y * CANVAS[0] + x) as usize)?;
+                (id > 0 && id <= *count).then_some(i32::from(id))
+            }
+            Wait::Frame | Wait::Message => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Wait {
+    Action([bool; 4]),
+    Hotspot { member: String, count: u8 },
+    Frame,
+    Message,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Room {
+    scenario: String,
+    #[serde(default)]
+    read_labels: std::collections::BTreeSet<i32>,
+    vm: Machine,
+    pub(crate) wait: Wait,
+    #[serde(skip)]
+    pub(crate) hover: Option<i32>,
+    pub(crate) scene: crate::story::Scene,
+    text: String,
+    speaker: Option<String>,
+    voice: Option<String>,
+    lip_curve: Option<String>,
+    model: Option<(i32, crate::story::StandingModels)>,
+    pending_background: Option<String>,
+    staged_background: Option<String>,
+    cover: Option<u32>,
+    acknowledged: bool,
+    pub(crate) page: Option<crate::story::Page>,
+}
+
+impl Room {
+    pub(crate) fn current_line_read(&self) -> bool {
+        self.vm
+            .label
+            .is_some_and(|label| self.read_labels.contains(&label))
+    }
+    pub(crate) fn label(&self) -> Option<i32> {
+        self.vm.label
+    }
+
+    pub(crate) fn diagnostics(&self, script: &Module, library: &Library) -> serde_json::Value {
+        let wait = match &self.wait {
+            Wait::Frame => "frame",
+            Wait::Action(_) => "action",
+            Wait::Hotspot { .. } => "hotspot",
+            Wait::Message => "message",
+        };
+        serde_json::json!({
+            "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
+            "wait":wait, "hover":self.hover, "flags_100_106":(100..=106).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
+            "actions":if let Wait::Action(enabled)=&self.wait {Some(enabled)}else{None},
+            "map":if let Wait::Hotspot{member,..}=&self.wait {Some(member)}else{None},
+            "background":self.scene.background,"portrait":self.scene.portrait,"music":self.scene.music
+        })
+    }
+    pub(crate) fn enter(
+        script: &Module,
+        library: &Library,
+        scene: &crate::story::Scene,
+    ) -> Result<Self> {
+        let mut scene = scene.clone();
+        scene.portrait = None;
+        let mut room = Self {
+            scenario: script.name().to_owned(),
+            read_labels: Default::default(),
+            vm: Machine::new(script.label(crate::story::MESSAGES)?),
+            wait: Wait::Frame,
+            hover: None,
+            scene,
+            text: String::new(),
+            speaker: None,
+            voice: None,
+            lip_curve: None,
+            model: None,
+            pending_background: None,
+            staged_background: None,
+            cover: None,
+            acknowledged: false,
+            page: None,
+        };
+        room.drive(script, library)?;
+        Ok(room)
+    }
+
+    pub(crate) fn reply(
+        &mut self,
+        script: &Module,
+        library: &Library,
+        answer: Option<i32>,
+    ) -> Result<()> {
+        let count = match (&self.wait, answer) {
+            (Wait::Action(enabled), Some(n)) if n >= 1 && n <= 4 && enabled[n as usize - 1] => 2,
+            (Wait::Hotspot { count, .. }, Some(n))
+                if n == 100 || (1..=i32::from(*count)).contains(&n) =>
+            {
+                3
+            }
+            (Wait::Frame, None) => 2,
+            (Wait::Message, None) => 1,
+            _ => bail!("invalid input for MES wait {:?}", self.wait),
+        };
+        self.acknowledged = matches!(self.wait, Wait::Message);
+        if self.acknowledged
+            && let Some(label) = self.vm.label
+        {
+            self.read_labels.insert(label);
+        }
+        self.vm.complete(count, answer.map(Value::Int))?;
+        self.page = None;
+        self.hover = None;
+        self.drive(script, library)
+    }
+
+    fn drive(&mut self, script: &Module, library: &Library) -> Result<()> {
+        use Value::{Bytes, Int};
+        let mut budget = 65_536;
+        loop {
+            match self.vm.run(script, library, &mut budget)? {
+                Event::End => bail!(
+                    "room script ended at {:#x} before module transfer",
+                    self.vm.pc
+                ),
+                Event::Text { compact, bytes } => {
+                    ensure!(self.text.len() < 8192, "room dialogue exceeds limit");
+                    self.text.push_str(&crate::story::decode(bytes, compact)?);
+                }
+                Event::Newline(0) => self.text.push('\n'),
+                Event::Newline(n) => bail!("unhandled MES newline {n} at {:#x}", self.vm.pc),
+                Event::System(id) => {
+                    let args = self.vm.arguments();
+                    let mut result = None;
+                    match (id, args) {
+                        (29, [Int(mode), Int(42)]) if *mode == 1 => {
+                            self.wait =
+                                Wait::Action(std::array::from_fn(|i| self.vm.vars.byte(i) != 0));
+                            return Ok(());
+                        }
+                        (29, [Int(count), Bytes(name), Int(41)]) => {
+                            let count = u8::try_from(*count)?;
+                            ensure!((1..255).contains(&count), "invalid hotspot count");
+                            let member = std::str::from_utf8(name)?.to_ascii_uppercase();
+                            ensure!(
+                                matches!(member.as_str(), "BG009_03_A.CAREA" | "BG009_A.CAREA"),
+                                "unreviewed room hit map {member}"
+                            );
+                            self.wait = Wait::Hotspot { member, count };
+                            return Ok(());
+                        }
+                        (25, [Int(default), Bytes(key), Int(0)]) if key == b"/Config/SceneSkip" => {
+                            result = Some(Int(*default))
+                        }
+                        (15, [Int(0), Int(_duration), Int(3)]) => self.scene.music = None,
+                        (15, [Int(0), Bytes(file), Int(1)]) => {
+                            let name = std::str::from_utf8(file)?.to_ascii_uppercase();
+                            let track = name
+                                .strip_prefix("KIMA_")
+                                .and_then(|s| s.strip_suffix(".WAV"))
+                                .context("unknown room music")?;
+                            self.scene.music = Some(track.parse()?);
+                        }
+                        (29, [Int(4), Int(10)]) => {
+                            self.text.clear();
+                            self.speaker = None;
+                        }
+                        (29, [Int(14)]) => {
+                            self.page = None;
+                        }
+                        (2, [Int(0), Int(2)]) => {
+                            self.wait = Wait::Frame;
+                            return Ok(());
+                        }
+                        (2, [Int(_mask), Int(0), Int(3)]) if self.acknowledged => {
+                            result = Some(Int(0));
+                            self.acknowledged = false;
+                        }
+                        (20, [Int(4)]) => result = Some(Int(i32::from(self.cover.is_some()))),
+                        (20, [Int(duration), Int(rgb), Int(0)])
+                            if *duration >= 0 && (0..=0xffffff).contains(rgb) =>
+                        {
+                            self.cover = Some(*rgb as u32);
+                        }
+                        (
+                            19,
+                            [
+                                Int(1),
+                                Int(2),
+                                Int(0),
+                                Int(0),
+                                Int(dest @ (0 | 6)),
+                                Int(720),
+                                Int(1280),
+                                Int(0),
+                                Int(0),
+                                Int(3),
+                            ],
+                        ) => {
+                            // LIB 28 copies the whole source surface. In the reviewed room
+                            // path the load preceding the copy supplied its background.
+                            let source = self
+                                .pending_background
+                                .as_ref()
+                                .unwrap_or(&self.scene.background);
+                            if *dest == 6 {
+                                self.staged_background = Some(source.clone());
+                            } else {
+                                self.scene.background = source.clone();
+                            }
+                        }
+                        (29, [Bytes(name), Int(11)]) => {
+                            self.speaker = Some(crate::story::decode(name, false)?)
+                        }
+                        (29, [Bytes(file), Int(0), Int(12)]) => {
+                            self.pending_background = Some(resource(file, "layer", ".AKB")?)
+                        }
+                        (29, [Int(2), Int(12)]) => {
+                            if let Some(name) = self
+                                .staged_background
+                                .take()
+                                .or_else(|| self.pending_background.clone())
+                            {
+                                self.scene.background = name;
+                            }
+                        }
+                        (29, [Int(_duration), Int(3), Int(12)]) => {
+                            if let Some(name) = self.pending_background.take() {
+                                self.scene.background = name;
+                            }
+                        }
+                        (
+                            29,
+                            [
+                                Int(_duration),
+                                Int(scale),
+                                Bytes(second),
+                                Bytes(first),
+                                Int(plane),
+                                Int(0),
+                                Int(40),
+                            ],
+                        ) => {
+                            ensure!((0..4).contains(plane), "invalid standing plane");
+                            let model = crate::story::StandingModels::new([
+                                resource(first, "data", ".PSB")?,
+                                resource(second, "data", ".PSB")?,
+                            ]);
+                            self.scene.scale = u8::try_from(*scale)?;
+                            self.scene.standing_plane = *plane as u8;
+                            self.scene.pose = None;
+                            self.scene.idle = None;
+                            self.scene.pose_pc = None;
+                            self.scene.idle_pc = None;
+                            model.publish(&mut self.scene);
+                            self.model = Some((*plane, model));
+                        }
+                        (29, [Int(plane), Int(blush), Int(face), Int(1), Int(40)]) => {
+                            if let Some((_, m)) = self.model.as_mut().filter(|(p, _)| p == plane) {
+                                m.expression(*face, *blush)?;
+                                m.publish(&mut self.scene);
+                            }
+                        }
+                        (29, [Int(arm), Int(plane), Int(14), Int(40)]) => {
+                            if let Some((_, m)) = self.model.as_mut().filter(|(p, _)| p == plane) {
+                                m.arm(*arm)?;
+                                m.publish(&mut self.scene);
+                            }
+                        }
+                        (29, [Int(action), Int(plane), Int(kind @ (13 | 15)), Int(40)]) => {
+                            if self.model.as_ref().is_some_and(|(p, _)| p == plane) {
+                                let value = usize::try_from(*action).ok();
+                                if *kind == 13 {
+                                    self.scene.idle = value;
+                                    self.scene.idle_pc = Some(self.vm.pc);
+                                } else {
+                                    self.scene.pose = value;
+                                    self.scene.pose_pc = Some(self.vm.pc);
+                                    self.scene.idle = None;
+                                    self.scene.idle_pc = None;
+                                }
+                            }
+                        }
+                        (29, [Int(2), Int(40)]) => {
+                            if let Some((_, m)) = &self.model {
+                                m.publish(&mut self.scene);
+                            }
+                        }
+                        (29, [Int(_duration), Int(plane), Int(3), Int(40)]) => {
+                            if self.model.as_ref().is_some_and(|(p, _)| p == plane) {
+                                self.model = None;
+                                self.scene.portrait = None;
+                            }
+                        }
+                        (29, [Int(_duration), Int(4), Int(40)]) => {
+                            self.model = None;
+                            self.scene.portrait = None;
+                        }
+                        (29, [Bytes(file), Int(16), Int(40)]) => {
+                            self.lip_curve = Some(resource(file, "data", ".CSV")?)
+                        }
+                        (18, [Int(0), Bytes(member), Int(5)]) => {
+                            self.voice = Some(resource(member, "voice", ".OGG")?)
+                        }
+                        (22, [Int(2)]) => {
+                            self.text.clear();
+                            self.speaker = None;
+                        }
+                        (22, [Int(3)]) => {
+                            ensure!(!self.text.is_empty(), "message wait without text");
+                            self.page = Some(crate::story::Page {
+                                scene: self.scene.clone(),
+                                voice: self.voice.take(),
+                                lip_curve: self.lip_curve.take(),
+                                mouth: Vec::new(),
+                                effect: None,
+                                stop_effect: false,
+                                pc: self.vm.pc,
+                                text: std::mem::take(&mut self.text),
+                                speaker: self.speaker.take(),
+                            });
+                            self.wait = Wait::Message;
+                            return Ok(());
+                        }
+                        _ => bail!(
+                            "{}:{:#x} label {:?}: unsupported syscall {id}, arguments {args:?}",
+                            self.vm.module_name(script, library),
+                            self.vm.pc,
+                            self.vm.label
+                        ),
+                    }
+                    self.vm.complete(args.len(), result)?;
+                }
+            }
+        }
+    }
+}
