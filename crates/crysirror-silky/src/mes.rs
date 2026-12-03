@@ -1,4 +1,5 @@
 //! Checked code-relative addresses for Silky's MES/LIB instruction stream.
+pub(crate) mod machine;
 use crate::profile;
 use anyhow::{Context, Result, ensure};
 
@@ -91,7 +92,7 @@ impl Module {
             let pc = code.len() - cursor.len();
             let op = cursor[0];
             ensure!(
-                matches!(op, 0x00..=0x06 | 0x0a..=0x0f | 0x11 | 0x14..=0x19 |
+                matches!(op, 0x00..=0x06 | 0x0a..=0x11 | 0x14..=0x19 |
                 0x1c | 0x32..=0x36 | 0x3a | 0x3c..=0x3e | 0x41..=0x43),
                 "{name}:{pc:#x}: unsupported MES opcode {op:#04x}"
             );

@@ -1,0 +1,210 @@
+use super::*;
+
+#[test]
+fn native_record_commands_snapshot_restore_and_erase_tagged_slots() {
+    let mut code = Vec::new();
+    code.extend(b"\x33resource\0");
+    op(&mut code, &[7], 0x0f);
+    op(&mut code, &[90, 8], 0x0f);
+    op(&mut code, &[12, 5, 2, 7, 4, 27], 0x18);
+    op(&mut code, &[12, 5, 20, 2, 27], 0x18);
+    op(&mut code, &[12, 5, 5, 27], 0x18);
+    op(&mut code, &[12, 5, 18, 2, 27], 0x18);
+    op(&mut code, &[12, 5, 1, 8, 4, 27], 0x18);
+    op(&mut code, &[5, 6, 27], 0x18);
+    op(&mut code, &[12, 5, 18, 2, 27], 0x18);
+    code.push(0);
+    let mut vm = Machine::new(0);
+    assert_eq!(
+        vm.run(&module(code), &empty_lib(), &mut 100).unwrap(),
+        Event::End
+    );
+    assert_eq!(
+        vm.arguments(),
+        [Value::Int(1), Value::Int(0), Value::Int(0)]
+    );
+    assert_eq!(vm.vars.values[1][&20], Value::Bytes(b"resource".to_vec()));
+    assert_eq!(vm.vars.values[1][&21], Value::Int(90));
+    assert!(vm.vars.records.is_empty());
+}
+
+fn module(code: Vec<u8>) -> Module {
+    let mut bytes = vec![0; 8];
+    bytes.extend(code);
+    Module::parse("test", bytes).unwrap()
+}
+fn integer(code: &mut Vec<u8>, v: i32) {
+    code.push(0x32);
+    code.extend(v.to_be_bytes());
+}
+fn op(code: &mut Vec<u8>, values: &[i32], opcode: u8) {
+    for &v in values {
+        integer(code, v);
+    }
+    code.push(opcode);
+}
+fn empty_lib() -> Library {
+    Library::load(module(vec![0])).unwrap()
+}
+
+#[test]
+fn decode_operators_stores_and_zero_extension() {
+    let mut code = Vec::new();
+    op(&mut code, &[-1, 3], 0x0c);
+    op(&mut code, &[3], 2);
+    op(&mut code, &[2], 0x36);
+    op(&mut code, &[1], 0x3d);
+    op(&mut code, &[7], 0x0e);
+    op(&mut code, &[-2, 3], 0x0d);
+    op(&mut code, &[3], 3);
+    op(&mut code, &[7], 0x04);
+    op(&mut code, &[12, 3], 0x11);
+    code.push(0);
+    let mut vm = Machine::new(0);
+    assert_eq!(
+        vm.run(&module(code), &empty_lib(), &mut 100).unwrap(),
+        Event::End
+    );
+    assert_eq!(vm.arguments(), &[Value::Int(65534), Value::Int(511)]);
+    assert_eq!(vm.vars.byte(3), 255);
+    assert_eq!(vm.vars.extended_bytes[&3], 12);
+    for (op, expected) in [
+        (0x34, 8),
+        (0x35, 4),
+        (0x36, 12),
+        (0x3a, 1),
+        (0x3c, 2),
+        (0x3d, 6),
+        (0x3e, 0),
+        (0x41, 1),
+        (0x42, 0),
+        (0x43, 1),
+    ] {
+        assert_eq!(
+            Value::binary(Value::Int(6), Value::Int(2), op).unwrap(),
+            Value::Int(expected)
+        );
+    }
+}
+
+#[test]
+fn waiting_does_not_advance_and_only_consumes_declared_arguments() {
+    let mut code = Vec::new();
+    op(&mut code, &[23, 7, 42, 29], 0x18);
+    op(&mut code, &[18], 0x0e);
+    code.push(0);
+    let script = module(code);
+    let mut vm = Machine::new(0);
+    let library = empty_lib();
+    for _ in 0..2 {
+        assert_eq!(
+            vm.run(&script, &library, &mut 10).unwrap(),
+            Event::System(29)
+        );
+    }
+    assert_eq!(vm.pc, 20);
+    assert!(vm.complete(4, None).is_err());
+    assert_eq!(
+        vm.arguments(),
+        [Value::Int(23), Value::Int(7), Value::Int(42)]
+    );
+    vm.complete(2, Some(Value::Int(11))).unwrap();
+    assert!(vm.complete(0, None).is_err());
+    assert_eq!(vm.run(&script, &library, &mut 10).unwrap(), Event::End);
+    assert_eq!(vm.vars.values[0][&18], Value::Int(11));
+    assert_eq!(vm.arguments(), [Value::Int(23)]);
+}
+
+#[test]
+fn function_boundaries_and_loop_limit_fail_at_the_offending_pc() {
+    let looping = module(vec![0x15, 0, 0, 0, 0, 0]);
+    let mut vm = Machine::new(0);
+    assert!(
+        vm.run(&looping, &empty_lib(), &mut 20)
+            .unwrap_err()
+            .to_string()
+            .contains("test:0x0: execution budget")
+    );
+    for (code, msg) in [
+        (vec![0x02, 0], "stack underflow"),
+        (
+            vec![0x32, 255, 255, 255, 255, 0x02, 0],
+            "negative variable slot",
+        ),
+        (vec![0x01, 0, 0, 0, 0, 0], "return outside"),
+    ] {
+        assert!(
+            format!(
+                "{:#}",
+                Machine::new(0)
+                    .run(&module(code), &empty_lib(), &mut 20)
+                    .unwrap_err()
+            )
+            .contains(msg)
+        );
+    }
+    let mut lib = Vec::new();
+    integer(&mut lib, 0);
+    integer(&mut lib, 7);
+    lib.push(0x16);
+    lib.extend(26i32.to_be_bytes());
+    op(&mut lib, &[7], 0x17);
+    lib.extend([1, 0, 0, 0, 0, 0]);
+    let mut main = vec![];
+    op(&mut main, &[7], 0x17);
+    main.push(0);
+    let l = Library::load(module(lib)).unwrap();
+    assert!(
+        format!(
+            "{:#}",
+            Machine::new(0)
+                .run(&module(main), &l, &mut 1000)
+                .unwrap_err()
+        )
+        .contains("depth limit")
+    );
+}
+
+#[test]
+#[ignore = "requires the installed private Kimaten story and library"]
+fn native_library_and_story_suspend_and_return_on_the_original_branches() {
+    let dir = std::path::PathBuf::from(std::env::var_os("KIMATEN_SCENE_SCRIPTS").unwrap());
+    let load = |name: &str| Module::parse(name, std::fs::read(dir.join(name)).unwrap()).unwrap();
+    let lib = Library::load(load("LIBLARY.LIB")).unwrap();
+    assert_eq!(lib.functions.len(), 52);
+    for (side, suffix) in [(0, b"_h0007"), (1, b"_h0813")] {
+        let mut plain = Vec::new();
+        integer(&mut plain, side);
+        plain.extend(b"\x33model\0");
+        op(&mut plain, &[7], 0x17);
+        plain.push(0);
+        let mut vm = Machine::new(0);
+        assert_eq!(vm.run(&module(plain), &lib, &mut 120).unwrap(), Event::End);
+        assert_eq!(
+            vm.vars.values[0][&8],
+            Value::Bytes([b"model".as_slice(), suffix].concat())
+        );
+        assert!(vm.frames.is_empty());
+    }
+    let main = load("01.MES");
+    let mut vm = Machine::new(main.label(144).unwrap());
+    assert_eq!(vm.run(&main, &lib, &mut 150).unwrap(), Event::System(29));
+    assert_eq!((vm.pc, vm.label), (0xa3c8, Some(144)));
+    assert_eq!(vm.arguments(), [Value::Int(1), Value::Int(42)]);
+    assert_eq!(
+        (0..4).map(|i| vm.vars.byte(i)).collect::<Vec<_>>(),
+        [1, 0, 0, 0]
+    );
+    vm.complete(2, Some(Value::Int(1))).unwrap();
+    assert_eq!(vm.run(&main, &lib, &mut 150).unwrap(), Event::System(25));
+    assert_eq!(vm.frames.last().unwrap().id, 13);
+    assert_eq!(vm.vars.values[0][&18], Value::Int(1));
+    assert_eq!(
+        vm.arguments(),
+        [
+            Value::Int(0),
+            Value::Bytes(b"/Config/SceneSkip".to_vec()),
+            Value::Int(0)
+        ]
+    );
+}

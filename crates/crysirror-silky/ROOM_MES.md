@@ -10,6 +10,10 @@ The multiplication handler at `0x4a7e90` pops two values and calls the integer m
 
 ## Script and original-player observations
 
+The library registration pass derives every function's arity, entry and end from the LIB file. Execution maintains a return stack and frame-local operands. A system call can suspend with its instruction PC and arguments intact until the host supplies its result. The interpreter bounds variable indices, strings, stack size, calls and instruction count.
+
+Record service 27 uses the two low words of its key operands. Command 4 at native VA `0x4b9430` copies a range from the secondary tagged bank into the named record. Command 2 at `0x4b90f0` restores that range to a supplied starting slot, and returns 1 for a match or 0 for a missing record. Commands 5 and 6 remove one record or a whole key group. The alternate byte store `0x11` writes a separate bank at native object offset `0x30`. The normal byte bank is at `0x18`.
+
 | Site in 01.MES | Evidence |
 | --- | --- |
 | Label 142, `0xa2ee` | End of the linear opening. Control reaches the action setup through labels 143 and 144. |
