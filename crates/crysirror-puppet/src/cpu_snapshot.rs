@@ -363,6 +363,9 @@ fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend, stored_rgb: bool) {
     }
     for i in 0..3 {
         dst[i] = match mode {
+            // The stored-byte texture stage saturates straight RGB before
+            // opacity. Its premultiplied upper bound is the source alpha.
+            PartBlend::Normal if stored_rgb => src[i].clamp(0., a) + dst[i] * (1. - a),
             PartBlend::Normal | PartBlend::Pixelate { .. } => src[i] + dst[i] * (1. - a),
             PartBlend::Add => src[i] + dst[i],
             PartBlend::Subtract => dst[i] - src[i],

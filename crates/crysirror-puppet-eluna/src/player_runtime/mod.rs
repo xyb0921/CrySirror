@@ -137,12 +137,14 @@ struct PresentedPose {
     scene: Arc<EmoteStaticScene>,
     coord: [f32; 2],
     scale: f32,
+    player_rgb: [u8; 3],
 }
 
 #[derive(Debug, Clone)]
 pub struct EmoteRuntime {
     runtime: player::Player,
     presented: Option<PresentedPose>,
+    player_rgb: [u8; 3],
     decoded_textures: Arc<HashMap<u32, EmoteDecodedTexture>>,
     render_id: u64,
     version: u64,
@@ -178,6 +180,7 @@ impl EmoteRuntime {
         Ok(Self {
             runtime,
             presented: None,
+            player_rgb: [128; 3],
             decoded_textures: Arc::new(decoded),
             render_id: next_render_id(),
             version: 1,
@@ -212,6 +215,7 @@ impl EmoteRuntime {
             scene: player.shared_scene(),
             coord: player.coord(),
             scale: player.scale(),
+            player_rgb: self.player_rgb,
         });
         self.bump_version();
         Ok(())

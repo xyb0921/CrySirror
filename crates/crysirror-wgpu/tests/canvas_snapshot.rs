@@ -52,6 +52,32 @@ fn fixture() -> (tempfile::TempDir, Runtime, Renderer) {
         Renderer::new(gpu, wgpu::TextureFormat::Rgba8UnormSrgb),
     )
 }
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn rule_wipe_subtracts_the_stored_mask_byte_before_compositing_the_surface() {
+    let (root, mut rt, mut renderer) = fixture();
+    let assets = root.path().join("assets");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255u8; 4])).save(assets.join("incoming.png")).unwrap();
+    let rule = image::RgbaImage::from_fn(16, 16, |x, _| {
+        let mask = [0u8, 64, 128, 255][(x / 4) as usize];
+        image::Rgba([mask, mask, mask, 255])
+    });
+    rule.save(assets.join("rule.png")).unwrap();
+    for phase in [34i32, 238, 273, 512] {
+        submit(&mut rt, json!({"layers":[
+            {"op":"put","layer":{"id":1,"rect":[0,0,16,16],"paint":{"kind":"solid","color":[0,0,0,255]}}},
+            {"op":"put","layer":{"id":2,"order":[2,0],"rect":[0,0,16,16],"paint":{"kind":"image","asset":"incoming.png"},
+             "filter":{"mask":{"asset":"rule.png","channel":"red","scale":-1,"offset":phase}},
+             "blend":{"stored_byte":{"mode":"alpha_over255"}}}}
+        ]}));
+        let frame = capture(&mut rt, &mut renderer);
+        for (x, mask) in [(1,0), (5,64), (9,128), (13,255)] {
+            let gray = (phase - mask).clamp(0, 255) as u8;
+            assert_eq!(frame.get_pixel(x, 8).0, [gray,gray,gray,255], "phase {phase}, rule {mask}");
+        }
+    }
+}
 fn submit(rt: &mut Runtime, value: serde_json::Value) {
     let batch: ServiceBatch = serde_json::from_value(value).unwrap();
     rt.host.engine.submit(ClientId(1), &batch).unwrap();
@@ -737,6 +763,24 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
         indices: vec![0, 1, 2, 0, 2, 3], colors: vec![color; 4],
         blend, masks: vec![], invert_mask: false, visible: true,
     };
+    // Bright MODULATE2X over opaque black. Preserve the same pre-alpha
+    // saturation when this colour pass also samples a half-coverage mask.
+    for (covered, expected) in [(false, 128u8), (true, 64u8)] {
+        let mut paint = quad("bright", 0., 15., [2.,1.,0.,0.5], PartBlend::Normal);
+        let mut coverage = quad("coverage", 0., 15., [1.,1.,1.,0.5], PartBlend::Normal);
+        coverage.visible = false;
+        if covered { paint.masks.push(1); }
+        let frame = PuppetFrame {
+            stored_rgb: true, coverage_masks: true, size: [16.;2], textures: vec![asset.into()],
+            parts: vec![quad("black", 0., 15., [0.,0.,0.,1.], PartBlend::Normal), coverage, paint],
+        };
+        rt.host.engine.layers.set_dynamic_puppet(1, 1, Arc::new(frame)).unwrap();
+        renderer.set_engine_frame(rt.host.engine.frame([16;2]).unwrap()).unwrap();
+        let shot = renderer.capture(&rt.host.scene, &mut rt.assets, [16;2], [0;4]).unwrap();
+        let [r,g,b,a] = shot.get_pixel(7,7).0;
+        assert!(r.abs_diff(expected) <= 1 && g.abs_diff(expected) <= 1 && b == 0 && a == 255,
+                "stored source saturation, covered={covered}: {r},{g},{b},{a}");
+    }
     let mut mask = quad("mask", 5., 10., [1.; 4], PartBlend::Normal);
     mask.visible = false;
     let mut shade = quad("shade", 3., 14., [0.25, 1., 0.5, 0.5], PartBlend::Darken);

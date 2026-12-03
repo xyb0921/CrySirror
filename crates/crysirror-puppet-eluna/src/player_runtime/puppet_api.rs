@@ -35,6 +35,12 @@ impl crate::ElunaPuppet {
         self.runtime.progress_and_publish(windows_sdk_ticks(elapsed_ms))
     }
 
+    /// Set the opaque Windows driver colour. Like placement, a colour command
+    /// becomes visible with the next published Update. 128 is neutral RGB.
+    pub fn set_windows_player_rgb(&mut self, rgb: [u8; 3]) {
+        self.runtime.player_rgb = rgb;
+    }
+
     /// Queue an indexed SDK overlay as a parallel track. The player's next
     /// update publishes its controlled outputs and geometry.
     pub fn play_indexed_overlay(&mut self, index: usize) -> Result<String> {
@@ -105,7 +111,7 @@ impl crate::ElunaPuppet {
         };
         let scale = pose.scale;
         let [x, y] = pose.coord;
-        self.frame_from_scene(&pose.scene)?.into_canvas(size,
+        self.frame_from_scene(&pose.scene, pose.player_rgb)?.into_canvas(size,
             [scale, 0., 0., scale, size[0] * 0.5 + x, size[1] * 0.5 + y])
     }
 

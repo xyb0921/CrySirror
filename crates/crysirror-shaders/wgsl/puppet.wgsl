@@ -30,6 +30,7 @@ struct BackdropOut {
 // Stored-channel layers reproduce the legacy sampler and colour blend before
 // the final sRGB presentation. Alpha is coverage in either profile.
 override stored_channels: bool = false;
+override saturate_source: bool = false;
 override invert_coverage: bool = false;
 fn stored_tap(pixel: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
     let c = textureLoad(image, clamp(pixel, vec2<i32>(0), size - 1), 0);
@@ -53,15 +54,22 @@ fn part_sample(uv: vec2<f32>) -> vec4<f32> {
     o.color = i.color;
     return o;
 }
-@fragment fn fs_part(i: Out) -> @location(0) vec4<f32> {
+fn part_color(i: Out) -> vec4<f32> {
     let c = part_sample(i.uv) * i.color;
+    // The stored-byte source-over stage saturates MODULATE2X before the
+    // source alpha or mask attenuates its contribution to the destination.
+    if saturate_source { return clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)); }
+    return c;
+}
+@fragment fn fs_part(i: Out) -> @location(0) vec4<f32> {
+    let c = part_color(i);
     return vec4<f32>(c.rgb * c.a, c.a);
 }
 fn mask_factor(value: f32) -> f32 {
     return select(value, 1.0 - value, invert_coverage);
 }
 @fragment fn fs_covered(i: Out) -> @location(0) vec4<f32> {
-    let c = part_sample(i.uv) * i.color;
+    let c = part_color(i);
     let alpha = c.a * mask_factor(textureLoad(backdrop, vec2<i32>(i.position.xy), 0).r);
     return vec4<f32>(c.rgb * alpha, alpha);
 }

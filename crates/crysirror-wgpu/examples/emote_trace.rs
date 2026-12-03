@@ -30,6 +30,7 @@ struct Plan {
 
 #[derive(Deserialize)]
 struct Step {
+    packed_color: Option<u32>,
     coord: Option<[f32; 2]>,
     scale: Option<f32>,
     action: Option<usize>,
@@ -246,6 +247,11 @@ fn main() -> Result<()> {
             for index in indices {
                 overlays.push(puppet.play_indexed_overlay(index)?);
             }
+        }
+        if let Some(packed) = step.packed_color {
+            let [r,g,b,a] = packed.to_be_bytes();
+            ensure!(a == 255, "the Windows player RGB probe requires an opaque driver colour");
+            puppet.set_windows_player_rgb([r,g,b]);
         }
         for (key, value) in step.set {
             puppet.set_sdk_variable(&key, value)?;

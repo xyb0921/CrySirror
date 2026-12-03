@@ -162,10 +162,10 @@ impl ElunaPuppet {
             Some(sampled)
         };
         let scene = sampled.as_ref().unwrap_or(&self.runtime).current_scene();
-        self.frame_from_scene(scene)
+        self.frame_from_scene(scene, [128; 3])
     }
 
-    fn frame_from_scene(&self, scene: &EmoteStaticScene) -> Result<PuppetFrame> {
+    fn frame_from_scene(&self, scene: &EmoteStaticScene, player_rgb: [u8; 3]) -> Result<PuppetFrame> {
         let texture_slot: HashMap<u32, u32> = self.textures.iter().enumerate().map(|(i, r)| (*r, i as u32)).collect();
         let mut diag = BridgeDiagnostics::default();
         let usable = |s: &EmoteStaticSprite, diag: &mut BridgeDiagnostics| {
@@ -204,6 +204,9 @@ impl ElunaPuppet {
             pending_masks.push((i, masks, invert, empty_inside));
             let mut part = sprite_part(sprite, texture_slot[&sprite.texture_resource_index])?;
             part.visible = !is_mask;
+            if !is_mask && player_rgb != [128; 3] && matches!(sprite.blend_mode, 0x10 | 0x118) {
+                modulate_player_rgb(&mut part.colors, player_rgb);
+            }
             if part.colors.iter().all(|c| c[3] == 1.) {
                 mask_indices.insert(sprite.draw_frame_info.native_draw_key.as_slice(), i);
             }
@@ -320,6 +323,21 @@ fn corner_color(packed: u32, blend_mode: u32, opacity: f32) -> [f32; 4] {
     // 0x80 vertex byte therefore contributes 256/255; alpha has no gain.
     let gain = if blend_mode & 0xF0 == 0x10 { 2. } else { 1. };
     [c(24) * gain, c(16) * gain, c(8) * gain, (c(0) * opacity).clamp(0., 1.)]
+}
+
+// Windows modulate-2x normal and darken colour passes apply the player
+// modulation twice and saturate the diffuse byte before shader doubling.
+// Stencil, multiply and the layer's independent opacity keep their own data.
+fn modulate_player_rgb(colors: &mut [[f32; 4]], rgb: [u8; 3]) {
+    for vertex in colors {
+        for (channel, gain) in vertex[..3].iter_mut().zip(rgb) {
+            if gain != 128 {
+                let byte = *channel * (255. / 2.);
+                let factor = f32::from(gain) / 128.;
+                *channel = (byte * factor * factor).clamp(0., 255.).floor() * (2. / 255.);
+            }
+        }
+    }
 }
 fn bilerp(c: &[[f32; 4]; 4], u: f32, v: f32) -> [f32; 4] {
     let mut out = [0.; 4];

@@ -157,7 +157,12 @@ impl PuppetRenderer {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState { module: &shader, entry_point: Some(vs), buffers, compilation_options: Default::default() },
-                fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some(fs), targets: &[Some(target)], compilation_options: wgpu::PipelineCompilationOptions { constants: &[("stored_channels", f64::from(stored)), ("invert_coverage", f64::from(mask == ClipMode::InverseCoverage)), ("destination_effect", destination_effect)], ..Default::default() } }),
+                fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some(fs), targets: &[Some(target)], compilation_options: wgpu::PipelineCompilationOptions { constants: &[
+                    ("stored_channels", f64::from(stored)),
+                    ("saturate_source", f64::from(stored && mode == Some(PartBlend::Normal))),
+                    ("invert_coverage", f64::from(mask == ClipMode::InverseCoverage)),
+                    ("destination_effect", destination_effect),
+                ], ..Default::default() } }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: ds,
                 multisample: Default::default(),
