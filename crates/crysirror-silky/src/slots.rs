@@ -131,7 +131,9 @@ pub fn inspect(storage: &dyn ClientStorage, id: usize) -> Result<Slot> {
 
 pub(crate) fn load_room(storage: &dyn ClientStorage, id: usize) -> Result<crate::room::Room> {
     let data = read_all(storage.open_read(&checkpoint(id)?)?.as_ref(), crate::room::CHECKPOINT_LIMIT as u64)?;
-    crate::room::Room::decode_checkpoint(&data)
+    let mut room = crate::room::Room::decode_checkpoint(&data)?;
+    room.restore_assets(storage)?;
+    Ok(room)
 }
 
 pub(crate) fn save_room(storage: &dyn ClientStorage, id: usize, data: &[u8]) -> Result<Slot> {

@@ -206,3 +206,95 @@ fn installed_alternate_room_orders_update_only_their_own_hotspot_flags() {
         assert_eq!(room.vm.vars.byte(105), 0);
     }
 }
+
+#[test]
+#[ignore = "requires installed Kimaten scripts and their Data.arc VO members"]
+fn installed_first_talk_natural_and_early_advance_reach_the_same_authored_gate() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("KIMATEN_SCENE_SCRIPTS").unwrap());
+    let assets = std::path::PathBuf::from(std::env::var_os("KIMATEN_ROOM_CUES").unwrap());
+    let load = |name: &str| Module::parse(name, std::fs::read(root.join(name))?);
+    let script = load("01.MES")?;
+    let library = Library::load(load("LIBLARY.LIB")?)?;
+    let load_cue = |room: &mut Room, name: String| -> Result<()> {
+        let bytes = std::fs::read(assets.join(name.rsplit('/').next().unwrap()))?;
+        room.voice_loaded(&script, &library, VoiceTrack::from_bytes(name, &bytes)?)
+    };
+    for early in [true, false] {
+        let mut room = Room::enter(
+            &script,
+            &library,
+            &Scene {
+                background: "silky/layer/BG009_03.AKB".into(),
+                ..Default::default()
+            },
+        )?;
+        let mut answers = [1, 4, 2].into_iter();
+        let mut seen = false;
+        let mut reached = false;
+        for _ in 0..512 {
+            match &room.wait {
+                Wait::LoadVoice(member) => {
+                    let name = member.clone();
+                    load_cue(&mut room, name)?;
+                    continue;
+                }
+                Wait::Message if room.label() == Some(345) => {
+                    seen = true;
+                    let before = room.scene.clone();
+                    assert!(!room.tick_voice_track(50)?);
+                    if !early {
+                        assert!(!room.tick_voice_track(4820)?);
+                        assert_eq!(room.scene, before);
+                        assert!(room.tick_voice_track(4821)?);
+                        assert_eq!(
+                            room.scene.portrait.as_deref(),
+                            Some("silky/data/TA00_H0813.PSB")
+                        );
+                        assert_eq!((room.scene.face, room.scene.pose), (Some(1), Some(147)));
+                        let saved = room.checkpoint()?;
+                        room = Room::decode_checkpoint(&saved)?;
+                        room.validate(&script, &library)?;
+                        let track = room.voice_track.as_mut().unwrap();
+                        let member = track.member().to_owned();
+                        let bytes = std::fs::read(assets.join(member.rsplit('/').next().unwrap()))?;
+                        track.bind_source(VoiceTrack::from_bytes(member, &bytes)?)?;
+                        assert!(!room.tick_voice_track(50_000)?);
+                        assert!(!room.tick_voice_track(51_474)?);
+                        assert!(room.tick_voice_track(51_475)?);
+                    }
+                    room.reply(&script, &library, None)?;
+                    assert_eq!(room.label(), Some(346));
+                    assert_eq!(
+                        room.scene.portrait.as_deref(),
+                        Some("silky/data/TA00_H0007.PSB")
+                    );
+                    assert_eq!((room.scene.face, room.scene.idle), (Some(0), Some(168)));
+                    continue;
+                }
+                Wait::Action(_) | Wait::Hotspot { .. } => {
+                    if let Some(choice) = answers.next() {
+                        room.reply(&script, &library, Some(choice))?;
+                    } else {
+                        assert_eq!(room.wait, Wait::Action([true, true, false, false]));
+                        assert_eq!(
+                            (100..=106)
+                                .map(|i| room.vm.vars.byte(i))
+                                .collect::<Vec<_>>(),
+                            [0, 0, 0, 0, 1, 0, 1]
+                        );
+                        reached = true;
+                        break;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            room.reply(&script, &library, None)?;
+        }
+        assert!(
+            seen && reached,
+            "first Talk did not return to original slot 037's gate"
+        );
+    }
+    Ok(())
+}

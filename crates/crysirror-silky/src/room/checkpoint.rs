@@ -11,7 +11,10 @@ const HEADER: usize = 40;
 impl Room {
     pub(crate) fn checkpoint(&self) -> Result<Vec<u8>> {
         ensure!(
-            !matches!(self.wait, Wait::Frame),
+            matches!(
+                self.wait,
+                Wait::Action(_) | Wait::Hotspot { .. } | Wait::Message
+            ),
             "cannot save between room presentations"
         );
         let label = u32::try_from(self.vm.label.context("missing room label")?)?;
@@ -45,6 +48,20 @@ impl Room {
             "room checkpoint label mismatch"
         );
         Ok(room)
+    }
+
+    pub(crate) fn restore_assets(
+        &mut self,
+        storage: &dyn crysirror_core::service::ClientStorage,
+    ) -> Result<()> {
+        if let Some(track) = &mut self.voice_track {
+            ensure!(
+                matches!(self.wait, Wait::Message),
+                "saved VO outside a message wait"
+            );
+            track.rebind(storage)?;
+        }
+        Ok(())
     }
 
     /// Called on detached state. No input is acknowledged and no sound is dispatched here.

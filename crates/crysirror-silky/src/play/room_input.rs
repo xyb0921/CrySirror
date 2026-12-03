@@ -14,6 +14,19 @@ impl Play {
         let Some(room) = self.room.as_ref() else {
             return Ok(());
         };
+        if let Wait::LoadVoice(member) = &room.wait {
+            let storage = host.storage(client)?;
+            let member = member.clone();
+            let location = format!("room VO at {:#x}, label {:?}", room.wait_pc(), room.label());
+            self.io = Some(pool.spawn(move |cancel| {
+                cancel.check()?;
+                Ok(Completion::RoomVoice(
+                    crate::room::VoiceTrack::load(storage.as_ref(), member)
+                        .with_context(|| location)?,
+                ))
+            })?);
+            return Ok(());
+        }
         let click = input.buttons_pressed & buttons::MOUSE_LEFT != 0;
         let (x, y) = (input.pointer_x, input.pointer_y);
         let action_menu = matches!(room.wait, Wait::Action(_) | Wait::Hotspot { .. });
@@ -68,6 +81,17 @@ impl Play {
         };
         let room = self.room.as_mut().unwrap();
         room.reply(&title.opening.script, &title.library, answer)?;
+        self.room_presentation(host, client, pool, now)
+    }
+
+    pub(super) fn room_presentation(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        pool: &TaskPool,
+        now: u64,
+    ) -> Result<()> {
+        let room = self.room.as_mut().context("missing room presentation")?;
         self.entered = now;
         self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
         self.message_press_pending = false;

@@ -95,6 +95,7 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
     })
 }
 enum Completion {
+    RoomVoice(crate::room::VoiceTrack),
     RoomMouth(Vec<f32>),
     RecallMenu(crate::dynamic_cg::Menu),
     RecallPages(crate::dynamic_cg::Segment),
@@ -369,6 +370,9 @@ impl Play {
         !self.quick.is_empty() || self.slots.iter().any(|s| matches!(s, Slot::At(_) | Slot::Room(_)))
     }
     fn goto(&mut self, s: Screen, now: u64) {
+        if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
+            room.suspend_voice_clock();
+        }
         if self.screen == Screen::Recall && s != Screen::Recall {
             self.recall_ramp = None;
             self.recall_dismissals.clear();
@@ -456,6 +460,10 @@ impl Play {
     ) -> Result<()> {
         self.dirty = true;
         match result {
+            Ok(Completion::RoomVoice(track)) => {
+                self.room.as_mut().context("lost room VO request")?.voice_loaded(&title.opening.script, &title.library, track)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
             Ok(Completion::RoomMouth(samples))=>{
                 let page=self.room.as_mut().and_then(|r|r.page.as_mut()).context("lost room voice preparation")?;
                 page.mouth=samples; self.new_speech=Some(false);
@@ -515,6 +523,7 @@ impl Play {
                 self.quick = pages;
                 self.note = "クイックセーブしました".into();
             }
+            Err(e) if self.screen == Screen::Investigation => return Err(e),
             Err(e) => self.note = format!("Storage: {e:#}"),
         }
         Ok(())
@@ -628,6 +637,10 @@ impl Play {
             self.io = None;
             self.storage_complete(now, result, title, host, client, pool)?;
         } else if self.new_speech.is_none() {
+            if self.screen == Screen::Investigation && let Some(room) = &mut self.room
+                && room.page.is_some() && room.tick_voice_track(now)? {
+                self.dirty = true;
+            }
             if self.confirmed_action.is_none() {
                 self.input(title, host, client, pool, input, now)?;
             }
@@ -732,6 +745,9 @@ impl Play {
                 restored,
                 &self.settings,
             )?;
+            if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
+                self.dirty |= room.tick_voice_track(now)?;
+            }
         } else if self.screen == Screen::Recall && self.voice_repeat && self.settings.audible[3]
             && !self.sound.voice_busy(host, client)?
             && let Some(path) = self.recall_pages[self.recall_at].voice.as_deref()

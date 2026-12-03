@@ -13,6 +13,11 @@ pub(crate) struct StandingModels {
 }
 
 impl StandingModels {
+    pub(crate) fn uses(&self, banks: &[String; 2]) -> bool { self.banks == *banks }
+    pub(crate) fn cue_expression(&mut self, face: i32, blush: i32) -> Result<()> {
+        if self.face != usize::try_from(face)? { self.expression(face, blush.max(0))?; }
+        Ok(())
+    }
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(self.face < 14 && self.blush <= 1 && self.arm.is_none_or(|a| a < 3), "invalid saved standing expression");
         for bank in &self.banks {

@@ -9,7 +9,9 @@ use crysirror_core::service::ClientStorage;
 use std::collections::BTreeMap;
 mod checkpoint;
 mod highlight;
+mod voice;
 pub(crate) use highlight::ActiveHighlight;
+pub(crate) use voice::VoiceTrack;
 #[cfg(test)]
 mod tests;
 pub(crate) use checkpoint::LIMIT as CHECKPOINT_LIMIT;
@@ -102,7 +104,7 @@ impl Maps {
                 let id = *self.masks.get(member)?.get((y * CANVAS[0] + x) as usize)?;
                 (id > 0 && id <= *count).then_some(i32::from(id))
             }
-            Wait::Frame | Wait::Message => None,
+            Wait::Frame | Wait::Message | Wait::LoadVoice(_) => None,
         }
     }
 }
@@ -111,6 +113,7 @@ impl Maps {
 pub(crate) enum Wait {
     Action([bool; 4]),
     Hotspot { member: String, count: u8 },
+    LoadVoice(String),
     Frame,
     Message,
 }
@@ -129,6 +132,8 @@ pub(crate) struct Room {
     speaker: Option<String>,
     voice: Option<String>,
     lip_curve: Option<String>,
+    #[serde(default)]
+    pub(crate) voice_track: Option<VoiceTrack>,
     model: Option<(i32, crate::story::StandingModels)>,
     pending_background: Option<String>,
     staged_background: Option<String>,
@@ -138,6 +143,9 @@ pub(crate) struct Room {
 }
 
 impl Room {
+    pub(crate) fn wait_pc(&self) -> usize {
+        self.vm.pc
+    }
     pub(crate) fn current_line_read(&self) -> bool {
         self.vm
             .label
@@ -153,6 +161,7 @@ impl Room {
             Wait::Action(_) => "action",
             Wait::Hotspot { .. } => "hotspot",
             Wait::Message => "message",
+            Wait::LoadVoice(_) => "load_voice_events",
         };
         serde_json::json!({
             "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
@@ -180,6 +189,7 @@ impl Room {
             speaker: None,
             voice: None,
             lip_curve: None,
+            voice_track: None,
             model: None,
             pending_background: None,
             staged_background: None,
@@ -209,6 +219,9 @@ impl Room {
             _ => bail!("invalid input for MES wait {:?}", self.wait),
         };
         self.acknowledged = matches!(self.wait, Wait::Message);
+        if self.acknowledged {
+            self.finish_voice_track()?;
+        }
         if self.acknowledged
             && let Some(label) = self.vm.label
         {
@@ -239,6 +252,11 @@ impl Room {
                     let args = self.vm.arguments();
                     let mut result = None;
                     match (id, args) {
+                        (29, [Bytes(member), Int(0), Int(1007)]) => {
+                            self.wait = Wait::LoadVoice(resource(member, "data", ".VO")?);
+                            return Ok(());
+                        }
+                        (29, [Int(1), Int(1007)]) => self.voice_track = None,
                         (29, [Int(mode), Int(42)]) if *mode == 1 => {
                             self.wait =
                                 Wait::Action(std::array::from_fn(|i| self.vm.vars.byte(i) != 0));
@@ -439,5 +457,20 @@ impl Room {
                 }
             }
         }
+    }
+
+    pub(crate) fn voice_loaded(
+        &mut self,
+        script: &Module,
+        library: &Library,
+        track: VoiceTrack,
+    ) -> Result<()> {
+        ensure!(
+            matches!(&self.wait, Wait::LoadVoice(member) if member == track.member()),
+            "unexpected room VO completion"
+        );
+        self.voice_track = Some(track);
+        self.vm.complete(3, None)?;
+        self.drive(script, library)
     }
 }

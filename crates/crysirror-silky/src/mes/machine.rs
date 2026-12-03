@@ -125,6 +125,25 @@ pub(crate) struct Variables {
 }
 
 impl Variables {
+    pub(crate) fn replace_record(
+        &mut self,
+        group: u16,
+        slot: u16,
+        values: Option<Vec<Value>>,
+    ) -> Result<()> {
+        let key = u32::from(group) << 16 | u32::from(slot);
+        if let Some(values) = values {
+            ensure!(
+                values.len() <= 128
+                    && (self.records.len() < 512 || self.records.contains_key(&key)),
+                "record capacity exceeded"
+            );
+            self.records.insert(key, values);
+        } else {
+            self.records.remove(&key);
+        }
+        Ok(())
+    }
     pub(crate) fn byte(&self, index: usize) -> u8 {
         self.bytes.get(&index).copied().unwrap_or_default()
     }
