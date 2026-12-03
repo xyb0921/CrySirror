@@ -19,6 +19,9 @@ const INITIAL_ARTICLES: [(u32, u32); 6] = [
 ];
 pub(crate) const VISIBLE_ROWS: usize = 14;
 pub(crate) const BODY_WINDOW: u32 = 523;
+pub(crate) const TRACK_TOP: u32 = 119;
+pub(crate) const THUMB_HEIGHT: u32 = 51;
+const THUMB_TRAVEL: u32 = 508 - THUMB_HEIGHT;
 
 pub(crate) struct Notice {
     pub(crate) text: String,
@@ -102,10 +105,51 @@ impl Notebook {
         };
     }
 
+    fn scroll_limit(&self) -> u32 {
+        self.body()
+            .map_or(0, |(_, height)| height.saturating_sub(BODY_WINDOW))
+    }
+
+    pub(crate) fn thumb_y(&self) -> Option<u32> {
+        let limit = self.scroll_limit();
+        (limit > 0).then(|| TRACK_TOP + (self.scroll * THUMB_TRAVEL + limit / 2) / limit)
+    }
+
+    pub(crate) fn track_scroll(&mut self, y: i32) {
+        let y = y
+            .saturating_sub((TRACK_TOP + THUMB_HEIGHT / 2) as i32)
+            .clamp(0, THUMB_TRAVEL as i32) as u32;
+        self.scroll = (y * self.scroll_limit() + THUMB_TRAVEL / 2) / THUMB_TRAVEL;
+    }
+
     pub(crate) fn body_scroll(&mut self, offset: u32) {
-        let limit = self
-            .body()
-            .map_or(0, |(_, height)| height.saturating_sub(BODY_WINDOW));
-        self.scroll = offset.min(limit);
+        self.scroll = offset.min(self.scroll_limit());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn article_scroll_matches_original_button_and_track_positions() {
+        let mut book = Notebook {
+            selected: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(book.thumb_y(), Some(119));
+        book.body_scroll(10);
+        assert_eq!(book.thumb_y(), Some(158));
+        book.track_scroll(400);
+        assert_eq!(book.scroll, 66);
+        book.track_scroll(i32::MAX);
+        assert_eq!(book.scroll, 117);
+        assert_eq!(book.thumb_y(), Some(576));
+        book.track_scroll(i32::MIN);
+        assert_eq!(book.scroll, 0);
+        book.selected = Some(0);
+        book.body_scroll(100);
+        assert_eq!(book.scroll, 0);
+        assert_eq!(book.thumb_y(), None);
     }
 }

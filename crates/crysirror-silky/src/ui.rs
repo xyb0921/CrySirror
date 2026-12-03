@@ -58,6 +58,7 @@ impl Button {
             return match self {
                 Self::Save | Self::Settings | Self::Auto | Self::All | Self::Fold => true,
                 Self::Load => p.has_save(),
+                Self::Log => p.log_len() > 0,
                 Self::Voice => p.room.as_ref().and_then(|r|r.page.as_ref()).is_some_and(|p|p.voice.is_some()),
                 Self::Read => p.room.as_ref().is_some_and(|r|r.current_line_read()),
                 Self::Notebook => p.room.as_ref().is_some_and(|r|r.notebook_acquired()),
@@ -380,7 +381,8 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         }
         Screen::QuickList | Screen::Backlog => {
             let log = p.screen == Screen::Backlog;
-            v.pic(20, FULL, &opening.pages[p.page].scene.background);
+            let background = p.room.as_ref().map_or(&opening.pages[p.page].scene.background, |room| &room.scene.background);
+            v.pic(20, FULL, background);
             v.panel(21, FULL, [42, 19, 43, 232]);
             v.text(
                 22,
@@ -393,31 +395,19 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                     "クイックロード"
                 },
             );
-            let pages = if log {
-                &p.history[p.log_end.saturating_sub(LOG_ROWS)..p.log_end]
-            } else {
-                &p.quick[..]
-            };
-            for (row, &page) in pages.iter().enumerate() {
-                let line = &opening.pages[page];
+            let start = p.log_end.saturating_sub(LOG_ROWS);
+            let rows = if log { p.log_end - start } else { p.quick.len() };
+            for row in 0..rows {
                 let h = if log { 114 } else { 56 };
                 let y = 84 + h * row as u32;
                 let id = 30 + row as u32 * 2;
                 v.panel(id, [65, y, 1140, h - 4], [84, 47, 75, 255]);
-                let prefix = if log {
-                    line.speaker.clone().unwrap_or_default()
-                } else {
-                    format!("Q.{:02}", row + 1)
-                };
                 let text = if log {
-                    format!(
-                        "{}　{}{}",
-                        prefix,
-                        if line.voice.is_some() { "♪　" } else { "" },
-                        line.text
-                    )
+                    let Some((speaker, text, voice)) = p.log_line(title, start + row) else {continue};
+                    format!("{}　{}{}", speaker, if voice.is_some() { "♪　" } else { "" }, text)
                 } else {
-                    format!("{}　{}", prefix, line.text.lines().next().unwrap_or(""))
+                    let line = &opening.pages[p.quick[row]];
+                    format!("Q.{:02}　{}", row + 1, line.text.lines().next().unwrap_or(""))
                 };
                 v.text(
                     id + 1,
@@ -495,7 +485,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                     "MOVE_P",
                     atlas,
                     [40 + 60 * i, 679, 52, 38],
-                    [80 + 52 * i, if i < 6 { 0 } else { 114 }],
+                    [80 + 52 * i, if p.room_panel(0xf00 + i).is_some() { 0 } else { 114 }],
                 );
             }
             if !p.note.is_empty() {
@@ -528,7 +518,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                 SystemAction::ReleaseGallery => "すべてのCGを解放しますか？",
                 SystemAction::Title => "タイトルへ戻りますか？",
                 SystemAction::Exit => "ゲームを終了しますか？",
-                SystemAction::Jump(_) => "このメッセージに戻りますか？",
+                SystemAction::Jump(_) | SystemAction::JumpRoom(_) => "このメッセージに戻りますか？",
             },
         );
         v.text(

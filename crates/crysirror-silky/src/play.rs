@@ -14,6 +14,7 @@ use crysirror_tasks::{Task, TaskPool};
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+mod room_history;
 mod room_input;
 mod room_standing;
 
@@ -101,6 +102,7 @@ enum Completion {
     RoomModule(crate::mes::Module),
     RoomVoice(crate::room::VoiceTrack),
     RoomMouth(Vec<f32>),
+    RoomHistory(usize, Box<crate::room::Room>),
     RecallMenu(crate::dynamic_cg::Menu),
     RecallPages(crate::dynamic_cg::Segment),
     GalleryOpened(crate::gallery::Seen),
@@ -120,6 +122,7 @@ pub enum SystemAction {
     Title,
     Exit,
     Jump(usize),
+    JumpRoom(usize),
 }
 pub struct Play {
     pub(crate) room: Option<crate::room::Room>,
@@ -157,6 +160,7 @@ pub struct Play {
     pub forward: Forward,
     pub quick: Vec<usize>,
     pub history: Vec<usize>,
+    room_history: room_history::RoomHistory,
     pub log_end: usize,
     pub collapsed: bool,
     pub voice_repeat: bool,
@@ -215,6 +219,7 @@ impl Default for Play {
             forward: Forward::Manual,
             quick: Vec::new(),
             history: Vec::new(),
+            room_history: Default::default(),
             log_end: 0,
             collapsed: false,
             voice_repeat: false,
@@ -238,8 +243,13 @@ impl Default for Play {
     }
 }
 impl Play {
-    pub fn in_story_menu(&self) -> bool {
-        self.parent == Screen::Story
+    pub(crate) fn settings_footer_enabled(&self, id: usize) -> bool {
+        match id {
+            2..=5 if self.parent == Screen::Investigation => self.room_panel(0xf00 + id as u32).is_some(),
+            2 | 3 | 5 => self.parent == Screen::Story,
+            4 => self.has_save(),
+            _ => true,
+        }
     }
     pub(crate) fn enter_recall(&mut self, segment: crate::dynamic_cg::Segment, message: usize, now: u64) {
         self.recall_pages = segment.pages;
@@ -357,6 +367,7 @@ impl Play {
             SystemAction::Title => self.goto(Screen::Title, now),
             SystemAction::Exit => self.exit = true,
             SystemAction::Jump(page) => self.restore_quick(page, now),
+            SystemAction::JumpRoom(index) => self.restore_log_line(index, host, client, pool)?,
         }
         Ok(())
     }
@@ -411,6 +422,7 @@ impl Play {
         self.room_notices.clear();
         self.forward = Forward::Manual;
         self.history.clear();
+        self.room_history.truncate(0);
         self.page = 0;
         self.visible = 0;
         self.goto(Screen::Card(0), now);
@@ -520,9 +532,18 @@ impl Play {
                 }
                 self.install_room_slot(id, *room, now);
             }
+            Ok(Completion::RoomHistory(index, room)) => {
+                if let Err(error) = room.validate(&title.opening.script, &title.library) {
+                    self.note = format!("History: {error:#}");
+                    return Ok(());
+                }
+                self.room_history.truncate(index);
+                self.restore_room(*room, now);
+            }
             Ok(Completion::Loaded(id, state)) => {
                 self.slots[id] = state;
                 if let Slot::At(page) = state {
+                    self.room_history.truncate(0);
                     self.room=None;
                     self.forward = Forward::Manual;
                     self.message(page, now);
@@ -555,6 +576,12 @@ impl Play {
 
     pub(crate) fn install_room_slot(&mut self, id: usize, room: crate::room::Room, now: u64) {
         self.slots[id] = Slot::Room(room.label().expect("validated room checkpoint") as u32);
+        self.history.clear();
+        self.room_history.truncate(0);
+        self.restore_room(room, now);
+    }
+
+    fn restore_room(&mut self, room: crate::room::Room, now: u64) {
         self.goto(Screen::Investigation, now);
         self.visible = room.page.as_ref().map_or(0, |page| page.text.chars().count());
         self.new_speech = room.page.as_ref().map(|_| true);
@@ -784,6 +811,7 @@ impl Play {
                 &self.settings,
             )?;
             if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
+                self.room_history.publish(room)?;
                 self.dirty |= room.tick_voice_track(now)?;
             }
         } else if self.screen == Screen::Recall && self.voice_repeat && self.settings.audible[3]
@@ -936,7 +964,7 @@ impl Play {
                         self.toolbar(button, title, host, client, pool, now)?;
                     }
                 } else if input.buttons_pressed & buttons::WHEEL_UP != 0 {
-                    self.log_end = self.history.len();
+                    self.log_end = self.log_len();
                     self.menu(Screen::Backlog, now);
                 } else if back || input.buttons_pressed & buttons::F2 != 0 {
                     self.menu(Screen::Settings, now);
@@ -977,26 +1005,26 @@ impl Play {
                     self.log_end = self
                         .log_end
                         .saturating_sub(1)
-                        .max(ui::LOG_ROWS.min(self.history.len()));
+                        .max(ui::LOG_ROWS.min(self.log_len()));
                     self.dirty = true;
                 } else if input.buttons_pressed & (buttons::WHEEL_DOWN | buttons::DOWN) != 0
                     || click && (190..330).contains(&x) && y >= 666
                 {
-                    self.log_end = (self.log_end + 1).min(self.history.len());
+                    self.log_end = (self.log_end + 1).min(self.log_len());
                     self.dirty = true;
                 } else if click && (65..1205).contains(&x) && (84..654).contains(&y) {
                     let start = self.log_end.saturating_sub(ui::LOG_ROWS);
-                    if let Some(&page) = self.history
-                        [self.log_end.saturating_sub(ui::LOG_ROWS)..self.log_end]
-                        .get(((y - 84) / 114) as usize)
-                        && x > 1080
-                    {
-                        self.request(SystemAction::Jump(page), 8);
-                    } else if let Some(&page) =
-                        self.history[start..self.log_end].get(((y - 84) / 114) as usize)
-                        && let Some(path) = &title.opening.pages[page].voice
-                    {
-                        self.sound.voice(host, client, Some(path), false)?;
+                    let index = start + ((y - 84) / 114) as usize;
+                    if index < self.log_end {
+                        if x > 1080 {
+                            let action = match self.history.get(index) {
+                                Some(&page) => SystemAction::Jump(page),
+                                None => SystemAction::JumpRoom(index - self.history.len()),
+                            };
+                            self.request(action, 8);
+                        } else if let Some(path) = self.log_line(title, index).and_then(|(_, _, voice)| voice).map(str::to_owned) {
+                            self.sound.voice(host, client, Some(&path), false)?;
+                        }
                     }
                 }
             }
@@ -1248,18 +1276,24 @@ impl Play {
                         match a.id & 255 {
                             0 => self.sound_tab = false,
                             1 => self.sound_tab = true,
-                            2 if self.in_story_menu() => {
-                                self.log_end = self.history.len();
+                            2 if self.settings_footer_enabled(2) => {
+                                self.log_end = self.log_len();
                                 self.store_settings(host, client, pool, Screen::Backlog)?;
                             }
-                            3 if self.in_story_menu() => {
+                            3 if self.settings_footer_enabled(3) => {
                                 self.store_settings(host, client, pool, Screen::Save)?
                             }
                             4 if self.has_save() => {
                                 self.store_settings(host, client, pool, Screen::Load)?
                             }
-                            5 if self.in_story_menu() => {
-                                self.store_settings(host, client, pool, Screen::Story)?
+                            5 if self.settings_footer_enabled(5) => {
+                                let destination = if self.parent == Screen::Investigation {
+                                    self.notebook = Default::default();
+                                    Screen::Notebook
+                                } else {
+                                    Screen::Story
+                                };
+                                self.store_settings(host, client, pool, destination)?
                             }
                             6 => self.settings.reset_tab(self.sound_tab),
                             8 if self.parent != Screen::Title => {
@@ -1332,6 +1366,7 @@ impl Play {
     }
 
     fn restore_quick(&mut self, page: usize, now: u64) {
+        self.room_history.truncate(0);
         self.room=None;
         self.forward = Forward::Manual;
         self.message(page, now);
@@ -1394,7 +1429,7 @@ impl Play {
                 self.message(dest, now);
             }
             Button::Log => {
-                self.log_end = self.history.len();
+                self.log_end = self.log_len();
                 self.menu(Screen::Backlog, now);
             }
             Button::Auto | Button::Read | Button::All => {

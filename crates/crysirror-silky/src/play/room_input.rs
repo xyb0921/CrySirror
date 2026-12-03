@@ -2,11 +2,42 @@ use super::*;
 use crate::room::Wait;
 
 impl Play {
-    pub(super) fn open_notebook(&mut self, now: u64) {
-        if self.room.as_ref().is_some_and(|r| r.notebook_acquired()) {
-            self.notebook = Default::default();
-            self.menu(Screen::Notebook, now);
+    pub(crate) fn room_panel(&self, id: u32) -> Option<Screen> {
+        match id {
+            0xf00 | 0xf01 => Some(Screen::Settings),
+            0xf02 if self.log_len() != 0 => Some(Screen::Backlog),
+            0xf03 => Some(Screen::Save),
+            0xf04 if self.has_save() => Some(Screen::Load),
+            0xf05
+                if self
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.notebook_acquired()) =>
+            {
+                Some(Screen::Notebook)
+            }
+            _ => None,
         }
+    }
+
+    fn switch_room_panel(&mut self, id: u32, now: u64) {
+        let Some(screen) = self.room_panel(id) else {
+            return;
+        };
+        if self.screen == Screen::Investigation {
+            self.parent = self.screen;
+        }
+        match screen {
+            Screen::Backlog => self.log_end = self.log_len(),
+            Screen::Settings => self.sound_tab = id == 0xf01,
+            Screen::Notebook => self.notebook = Default::default(),
+            _ => {}
+        }
+        self.goto(screen, now);
+    }
+
+    pub(super) fn open_notebook(&mut self, now: u64) {
+        self.switch_room_panel(0xf05, now);
     }
 
     pub(super) fn notebook_input(
@@ -29,6 +60,10 @@ impl Play {
             self.back(now);
             return Ok(());
         }
+        if click && let Some(id @ 0xf00..=0xf04) = hit {
+            self.switch_room_panel(id, now);
+            return Ok(());
+        }
         let wheel = pressed & (buttons::WHEEL_DOWN | buttons::WHEEL_UP);
         let down = wheel == buttons::WHEEL_DOWN;
         if click && let Some(row @ 0..14) = hit {
@@ -44,16 +79,12 @@ impl Play {
             let down = if click { hit == Some(0x101) } else { down };
             let scroll = self.notebook.scroll;
             self.notebook.body_scroll(if down {
-                scroll.saturating_add(30)
+                scroll.saturating_add(10)
             } else {
-                scroll.saturating_sub(30)
+                scroll.saturating_sub(10)
             });
         } else if hit == Some(0x102) && input.buttons_down & buttons::MOUSE_LEFT != 0 {
-            let max = self.notebook.body().map_or(0, |(_, h)| {
-                h.saturating_sub(crate::room::notebook::BODY_WINDOW)
-            });
-            self.notebook
-                .body_scroll((input.pointer_y - 119).clamp(0, 507) as u32 * max / 507);
+            self.notebook.track_scroll(input.pointer_y);
         } else {
             return Ok(());
         }
@@ -201,8 +232,12 @@ impl Play {
             self.menu(Screen::Load, now);
             return Ok(());
         }
-        if command == Some(0xf00) {
-            self.menu(Screen::Settings, now);
+        if let Some(id @ 0xf00..=0xf05) = command {
+            self.switch_room_panel(id, now);
+            return Ok(());
+        }
+        if input.buttons_pressed & buttons::F2 != 0 {
+            self.switch_room_panel(0xf00, now);
             return Ok(());
         }
         let answer = match &room.wait {
@@ -290,6 +325,10 @@ impl Play {
         if self.message_hidden {
             return Ok(false);
         }
+        if input.buttons_pressed & buttons::WHEEL_UP != 0 && self.log_len() > 0 {
+            self.switch_room_panel(0xf02, now);
+            return Ok(false);
+        }
         let hover = ui::button_at(x, y, self.collapsed);
         if hover != self.hover {
             self.hover = hover;
@@ -332,5 +371,33 @@ impl Play {
             click,
             input.buttons_down & buttons::MOUSE_LEFT != 0,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn investigation_panels_return_to_the_running_interpreter() {
+        let mut play = Play::default();
+        play.screen = Screen::Investigation;
+        play.history.push(4);
+        play.switch_room_panel(0xf01, 10);
+        assert_eq!(play.screen, Screen::Settings);
+        assert!(play.sound_tab);
+        play.back(11);
+        assert_eq!(play.screen, Screen::Investigation);
+        play.menu(Screen::Notebook, 12);
+        play.switch_room_panel(0xf03, 13);
+        assert_eq!(play.screen, Screen::Save);
+        play.back(14);
+        assert_eq!(play.screen, Screen::Investigation);
+        play.switch_room_panel(0xf02, 15);
+        assert_eq!(play.log_end, 1);
+        play.back(16);
+        assert_eq!(play.screen, Screen::Investigation);
+        play.switch_room_panel(0xf05, 17);
+        assert_eq!(play.screen, Screen::Investigation);
     }
 }

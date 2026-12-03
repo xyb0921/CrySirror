@@ -53,14 +53,33 @@ impl View {
                     };
                     [
                         604 + (id - 0x100) * 49,
-                        152 + 44 * if disabled { 2 } else { u32::from(hover) },
+                        152 + 44 * if disabled { 3 } else { u32::from(hover) },
                     ]
                 }
                 0x200 => [312, 38 * u32::from(hover)],
-                0xf00..=0xf05 => [(id - 0xf00) * 52, if id == 0xf05 { 76 } else { 114 }],
+                0xf00..=0xf05 => {
+                    let state = if id == 0xf05 {
+                        2
+                    } else if p.room_panel(id).is_none() {
+                        3
+                    } else {
+                        u32::from(hover)
+                    };
+                    [(id - 0xf00) * 52, state * 38]
+                }
                 _ => continue,
             };
             self.atlas(100 + id, "ARCHIVE00_P", [1480, 920], area.rect, src);
+        }
+        if let Some(y) = book.thumb_y() {
+            let state = u32::from(book.hover == Some(0x102));
+            self.atlas(
+                410,
+                "ARCHIVE00_P",
+                [1480, 920],
+                [1211, y, 49, crate::room::notebook::THUMB_HEIGHT],
+                [702, 152 + state * crate::room::notebook::THUMB_HEIGHT],
+            );
         }
         if let Some(row) = book.selected
             && let Some((asset_height, height)) = book.body()
