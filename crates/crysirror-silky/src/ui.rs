@@ -95,6 +95,12 @@ pub const LOG_ROWS: usize = 5;
 mod tests {
     use super::*;
     #[test]
+    fn hotspot_tint_blends_in_the_stored_background_space() {
+        let mut view = View(BTreeMap::new());
+        view.room_highlight([3, 5, 9, 11], "mask");
+        assert_eq!(view.0[&21]["layer"]["blend"], json!({"stored_byte":{"mode":"alpha_over255"}}));
+    }
+    #[test]
     fn toolbar_hits_visible_cells_and_preserves_gaps() {
         for (i, &button) in BUTTONS.iter().enumerate() {
             let x = 591 + 48 * i as i32;
@@ -119,6 +125,10 @@ impl View {
     }
     fn pic(&mut self, id: u32, r: Rect, asset: &str) {
         self.layer(id, r, json!({"kind":"image","asset":asset}), None);
+    }
+    fn room_highlight(&mut self, r: Rect, asset: &str) {
+        let op = self.layer(21, r, json!({"kind":"image","asset":asset}), None);
+        op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
     }
     fn atlas(
         &mut self,
@@ -446,7 +456,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                     }
                 }
             } else if matches!(room.wait,crate::room::Wait::Hotspot{..}) {
-                if let Some(h)=&p.room_highlight {v.pic(21,h.rect,&h.path);}
+                if let Some(h)=&p.room_highlight {v.room_highlight(h.rect,&h.path);}
                 v.atlas(22, "MOVE_P", atlas, [860, 29, 419, 100], [1143, 654]);
                 if let Some(area)=title.room_maps.hotspot_controls.iter().find(|a|a.id==256){
                     v.atlas(41,"MOVE_P",atlas,area.rect,[1143,854+57*u32::from(room.hover==Some(100))]);
