@@ -2,6 +2,29 @@ use super::*;
 use crate::story::Scene;
 
 #[test]
+#[ignore = "requires installed Kimaten scripts"]
+fn installed_module_boundary_dispatches_the_cafe_prelude_before_label_zero() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var_os("KIMATEN_SCENE_SCRIPTS").unwrap());
+    let load = |name: &str| Module::parse(name, std::fs::read(root.join(name))?);
+    let opening = load("01.MES")?;
+    let library = Library::load(load("LIBLARY.LIB")?)?;
+    let mut room = Room::enter(&opening, &library, &Scene::default())?;
+    // A module-boundary diagnostic, independent of the normal New Game route.
+    room.vm = Machine::new(0x32346);
+    room.read_labels.insert(144);
+    room.drive(&opening, &library)?;
+    assert_eq!(room.wait, Wait::LoadModule("silky/script/01_02.MES".into()));
+    assert_eq!(room.vm.pc, 0x3235b);
+    room.module_loaded(&opening, &library, load("01_02.MES")?)?;
+    assert_eq!(room.scenario, "01_02.MES");
+    assert_eq!(room.vm.label, None);
+    assert!(room.read_labels.is_empty());
+    assert!(room.previous_reads["01.MES"].contains(&144));
+    assert_eq!((room.vm.pc, &room.wait), (0x75, &Wait::Frame));
+    Ok(())
+}
+
+#[test]
 fn input_uses_authored_hit_rects_and_numbered_pixels_without_advancing_blank_cells() {
     let mut bytes = vec![0u8; (CANVAS[0] * CANVAS[1]) as usize];
     bytes[4 * 1280 + 7] = 3;

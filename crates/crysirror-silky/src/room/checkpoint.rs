@@ -54,6 +54,12 @@ impl Room {
         &mut self,
         storage: &dyn crysirror_core::service::ClientStorage,
     ) -> Result<()> {
+        if self.scenario != "01.MES" {
+            self.loaded_module = Some(std::sync::Arc::new(Self::read_module(
+                storage,
+                &format!("silky/script/{}", self.scenario),
+            )?));
+        }
         if let Some(track) = &mut self.voice_track {
             ensure!(
                 matches!(self.wait, Wait::Message),
@@ -67,6 +73,7 @@ impl Room {
     /// Called on detached state. No input is acknowledged and no sound is dispatched here.
     pub(crate) fn validate(&self, scenario: &Module, library: &Library) -> Result<()> {
         use Value::{Bytes, Int};
+        let scenario = self.loaded_module.as_deref().unwrap_or(scenario);
         ensure!(
             self.scenario == scenario.name(),
             "room checkpoint belongs to a different scenario"

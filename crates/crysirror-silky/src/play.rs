@@ -95,6 +95,7 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
     })
 }
 enum Completion {
+    RoomModule(crate::mes::Module),
     RoomVoice(crate::room::VoiceTrack),
     RoomMouth(Vec<f32>),
     RecallMenu(crate::dynamic_cg::Menu),
@@ -460,6 +461,10 @@ impl Play {
     ) -> Result<()> {
         self.dirty = true;
         match result {
+            Ok(Completion::RoomModule(module)) => {
+                self.room.as_mut().context("lost scenario transfer")?.module_loaded(&title.opening.script, &title.library, module)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
             Ok(Completion::RoomVoice(track)) => {
                 self.room.as_mut().context("lost room VO request")?.voice_loaded(&title.opening.script, &title.library, track)?;
                 self.room_presentation(host, client, pool, now)?;

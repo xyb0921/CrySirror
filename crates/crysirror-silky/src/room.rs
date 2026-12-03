@@ -104,7 +104,7 @@ impl Maps {
                 let id = *self.masks.get(member)?.get((y * CANVAS[0] + x) as usize)?;
                 (id > 0 && id <= *count).then_some(i32::from(id))
             }
-            Wait::Frame | Wait::Message | Wait::LoadVoice(_) => None,
+            Wait::Frame | Wait::Message | Wait::LoadVoice(_) | Wait::LoadModule(_) => None,
         }
     }
 }
@@ -114,6 +114,7 @@ pub(crate) enum Wait {
     Action([bool; 4]),
     Hotspot { member: String, count: u8 },
     LoadVoice(String),
+    LoadModule(String),
     Frame,
     Message,
 }
@@ -121,6 +122,10 @@ pub(crate) enum Wait {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Room {
     scenario: String,
+    #[serde(skip)]
+    loaded_module: Option<std::sync::Arc<Module>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    previous_reads: BTreeMap<String, std::collections::BTreeSet<i32>>,
     #[serde(default)]
     read_labels: std::collections::BTreeSet<i32>,
     vm: Machine,
@@ -156,12 +161,14 @@ impl Room {
     }
 
     pub(crate) fn diagnostics(&self, script: &Module, library: &Library) -> serde_json::Value {
+        let script = self.loaded_module.as_deref().unwrap_or(script);
         let wait = match &self.wait {
             Wait::Frame => "frame",
             Wait::Action(_) => "action",
             Wait::Hotspot { .. } => "hotspot",
             Wait::Message => "message",
             Wait::LoadVoice(_) => "load_voice_events",
+            Wait::LoadModule(_) => "load_scenario",
         };
         serde_json::json!({
             "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
@@ -180,6 +187,8 @@ impl Room {
         scene.portrait = None;
         let mut room = Self {
             scenario: script.name().to_owned(),
+            loaded_module: None,
+            previous_reads: Default::default(),
             read_labels: Default::default(),
             vm: Machine::new(script.label(crate::story::MESSAGES)?),
             wait: Wait::Frame,
@@ -235,6 +244,13 @@ impl Room {
 
     fn drive(&mut self, script: &Module, library: &Library) -> Result<()> {
         use Value::{Bytes, Int};
+        let loaded = self.loaded_module.clone();
+        let script = loaded.as_deref().unwrap_or(script);
+        ensure!(
+            self.scenario == script.name(),
+            "missing active MES module {}",
+            self.scenario
+        );
         let mut budget = 65_536;
         loop {
             match self.vm.run(script, library, &mut budget)? {
@@ -252,6 +268,11 @@ impl Room {
                     let args = self.vm.arguments();
                     let mut result = None;
                     match (id, args) {
+                        (21, [Bytes(file), Int(0)]) => {
+                            let member = resource(file, "script", ".MES")?;
+                            self.wait = Wait::LoadModule(member);
+                            return Ok(());
+                        }
                         (29, [Bytes(member), Int(0), Int(1007)]) => {
                             self.wait = Wait::LoadVoice(resource(member, "data", ".VO")?);
                             return Ok(());
@@ -472,5 +493,47 @@ impl Room {
         self.voice_track = Some(track);
         self.vm.complete(3, None)?;
         self.drive(script, library)
+    }
+
+    pub(crate) fn read_module(storage: &dyn ClientStorage, path: &str) -> Result<Module> {
+        ensure!(
+            path == "silky/script/01_02.MES",
+            "unreviewed Kimaten transfer target {path}"
+        );
+        let bytes = read(storage, path, 2 << 20)?;
+        verify_bytes(
+            &bytes,
+            "f59a46dfb45072fca36d5acd0804080c7e42790817307fcde437e232e5a21175",
+            path,
+        )?;
+        Module::parse("01_02.MES", bytes)
+    }
+
+    pub(crate) fn module_loaded(
+        &mut self,
+        opening: &Module,
+        library: &Library,
+        module: Module,
+    ) -> Result<()> {
+        let Wait::LoadModule(path) = &self.wait else {
+            bail!("unexpected scenario completion")
+        };
+        ensure!(
+            path.strip_prefix("silky/script/") == Some(module.name()),
+            "loaded a different scenario"
+        );
+        self.vm.transfer(&module)?;
+        let reads = self
+            .previous_reads
+            .remove(module.name())
+            .unwrap_or_default();
+        self.previous_reads.insert(
+            self.scenario.clone(),
+            std::mem::replace(&mut self.read_labels, reads),
+        );
+        self.scenario = module.name().to_owned();
+        self.loaded_module = Some(std::sync::Arc::new(module));
+        self.acknowledged = false;
+        self.drive(opening, library)
     }
 }

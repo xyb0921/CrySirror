@@ -376,6 +376,27 @@ impl Machine {
         Ok(())
     }
 
+    /// System 21/0 enters the new scenario at byte zero. No return address
+    /// from the outgoing module is valid in the new code image.
+    pub(crate) fn transfer(&mut self, next: &Module) -> Result<()> {
+        let Some((21, _)) = self.pending else {
+            bail!("no pending scenario transfer")
+        };
+        let [Value::Bytes(name), Value::Int(0)] = self.stack.as_slice() else {
+            bail!("invalid scenario transfer operands")
+        };
+        ensure!(
+            self.frames.is_empty() && name.eq_ignore_ascii_case(next.name().as_bytes()),
+            "invalid scenario transfer target or stack"
+        );
+        next.fetch(0)?;
+        self.stack.clear();
+        self.pc = 0;
+        self.label = None;
+        self.pending = None;
+        Ok(())
+    }
+
     pub(crate) fn run<'a>(
         &mut self,
         scenario: &'a Module,

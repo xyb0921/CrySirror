@@ -14,6 +14,23 @@ impl Play {
         let Some(room) = self.room.as_ref() else {
             return Ok(());
         };
+        if let Wait::LoadModule(path) = &room.wait {
+            let storage = host.storage(client)?;
+            let path = path.clone();
+            let location = format!(
+                "room transfer at {:#x}, label {:?}",
+                room.wait_pc(),
+                room.label()
+            );
+            self.io = Some(pool.spawn(move |cancel| {
+                cancel.check()?;
+                Ok(Completion::RoomModule(
+                    crate::room::Room::read_module(storage.as_ref(), &path)
+                        .with_context(|| location)?,
+                ))
+            })?);
+            return Ok(());
+        }
         if let Wait::LoadVoice(member) = &room.wait {
             let storage = host.storage(client)?;
             let member = member.clone();

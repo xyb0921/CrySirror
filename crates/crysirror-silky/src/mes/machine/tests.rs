@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn scenario_transfer_enters_the_new_code_and_preserves_global_state() {
+    let mut old = Vec::new();
+    op(&mut old, &[4, 104], 0x0c);
+    old.extend(b"\x33second.mes\0");
+    op(&mut old, &[0, 21], 0x18);
+    old.push(0);
+    let mut body = Vec::new();
+    op(&mut body, &[104], 0x02);
+    body.push(0);
+    let mut second = module(body);
+    second.name = "SECOND.MES".into();
+    let mut vm = Machine::new(0);
+    assert_eq!(
+        vm.run(&module(old), &empty_lib(), &mut 32).unwrap(),
+        Event::System(21)
+    );
+    assert!(vm.transfer(&module(vec![0])).is_err());
+    vm.transfer(&second).unwrap();
+    assert_eq!((vm.pc, vm.label), (0, None));
+    assert_eq!(vm.run(&second, &empty_lib(), &mut 32).unwrap(), Event::End);
+    assert_eq!(vm.arguments(), &[Value::Int(4)]);
+}
+
+#[test]
 fn native_record_commands_snapshot_restore_and_erase_tagged_slots() {
     let mut code = Vec::new();
     code.extend(b"\x33resource\0");
