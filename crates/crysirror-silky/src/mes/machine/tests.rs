@@ -72,6 +72,88 @@ fn empty_lib() -> Library {
 }
 
 #[test]
+fn registered_call_reads_and_rewrites_only_its_own_arguments() {
+    let mut lib = Vec::new();
+    integer(&mut lib, 2);
+    integer(&mut lib, 4);
+    let registration = lib.len();
+    lib.extend([0x16, 0, 0, 0, 0]);
+    // Local zero is the last supplied argument. Subtraction checks the order.
+    op(&mut lib, &[0], 0x06);
+    op(&mut lib, &[1], 0x06);
+    lib.push(0x35);
+    op(&mut lib, &[1], 0x10);
+    op(&mut lib, &[1], 0x06);
+    op(&mut lib, &[7], 0x0f);
+    lib.extend([0x01, 0, 0, 0, 0]);
+    let end = lib.len() as u32;
+    lib[registration + 1..registration + 5].copy_from_slice(&end.to_be_bytes());
+    lib.push(0);
+    let library = Library::load(module(lib)).unwrap();
+
+    let mut code = Vec::new();
+    op(&mut code, &[77, 3, 8, 4], 0x17);
+    op(&mut code, &[7], 0x05);
+    code.push(0x00);
+    let mut vm = Machine::new(0);
+    assert_eq!(
+        vm.run(&module(code), &library, &mut 64).unwrap(),
+        Event::End
+    );
+    assert_eq!(vm.arguments(), [Value::Int(77), Value::Int(5)]);
+    assert!(vm.frames.is_empty());
+}
+
+#[test]
+fn branches_suspend_on_each_authored_text_or_newline() {
+    let library = empty_lib();
+    for condition in [0, 1] {
+        let mut code = Vec::new();
+        integer(&mut code, condition);
+        let branch = code.len();
+        code.extend([0x14, 0, 0, 0, 0]);
+        code.extend([0x0a, 0x21, 0, 0x1c, 0]);
+        let jump = code.len();
+        code.extend([0x15, 0, 0, 0, 0]);
+        let otherwise = code.len() as u32;
+        code.extend([0x0b, b'x', 0]);
+        let end = code.len() as u32;
+        code.push(0);
+        code[branch + 1..branch + 5].copy_from_slice(&otherwise.to_be_bytes());
+        code[jump + 1..jump + 5].copy_from_slice(&end.to_be_bytes());
+        let scenario = module(code);
+        let mut vm = Machine::new(0);
+        let mut budget = 32;
+        let event = vm.run(&scenario, &library, &mut budget).unwrap();
+        if condition == 0 {
+            assert_eq!(
+                event,
+                Event::Text {
+                    compact: false,
+                    bytes: b"x"
+                }
+            );
+        } else {
+            assert_eq!(
+                event,
+                Event::Text {
+                    compact: true,
+                    bytes: &[0x21]
+                }
+            );
+            assert_eq!(
+                vm.run(&scenario, &library, &mut budget).unwrap(),
+                Event::Newline(0)
+            );
+        }
+        assert_eq!(
+            vm.run(&scenario, &library, &mut budget).unwrap(),
+            Event::End
+        );
+    }
+}
+
+#[test]
 fn decode_operators_stores_and_zero_extension() {
     let mut code = Vec::new();
     op(&mut code, &[-1, 3], 0x0c);

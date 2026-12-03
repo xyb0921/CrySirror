@@ -27,3 +27,13 @@ flowchart TD
 | Next observed boundary in this executable | Continued skip reached the notebook unlock at message 183. It stopped explicitly at syscall 29, group 44, pending PC 0x9f60. Notebook playback requires the later implementation and a separate replay. |
 
 The installed-MES tests also ran the three valid initial targets and three orders of the four later targets, including repeat visits, cancellation and the locked movement gate. A subsequent native-engine or host change requires a new candidate identity and replay. Private tracks, raw native saves, images and runtime reports are kept outside Git.
+
+## Windows candidate at 0327a5a9
+
+The locked Release built from clean commit `0327a5a9a4488bf67322b858b59dc17386fab5e8` has SHA-256 `f39142511b97d5fd3d0270cafd1fc61ccd8e8255229338790bad47cf13a11195`. This executable replayed both the four-Talk and wall route and an alternate bag, bag, floor route from empty states. On the latter route, an ordinary save at the hotspot chooser matched original slot 034 on module, label 160, available actions and all seven investigation flags.
+
+The candidate wrote its own café slot through the Save UI. Three separate title loads reproduced café lines 84, 85 and 86. A normal window with device audio also loaded the café slot through the title and advanced twice. Its renderer reported an RTX 4060 Laptop on Vulkan, driver 591.74. The offscreen replays measured script state; the window captures show the displayed lines.
+
+Continuing to message 184 acquired six notebook entries. Reading the first and clicking a locked row kept the selection on the first entry. An ordinary save retained the read flags. The candidate also reproduced second-article offsets 10 and 66 after a down-button and track click. System and audio settings, load, save and history were reachable from the notebook. Returning from settings or history restored the same pending message. The six shipped BAT files were invoked with isolated state copies; the normal entry reached the title and the five diagnostic entries opened their expected saved states.
+
+See the [operation inventory and coverage matrix](silky-kimaten-r22-control-flow.md) for the limits of the native comparisons and the next script boundary.
