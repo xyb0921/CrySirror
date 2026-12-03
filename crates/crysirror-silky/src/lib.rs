@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod gallery;
 pub mod dynamic_cg;
+mod mes;
 mod motion;
 mod play;
 mod portrait;

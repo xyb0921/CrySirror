@@ -1,5 +1,6 @@
 //! Straight-line MES execution profile up to the first room-action dispatch.
-use super::profile::{code, dimensions, member, read, verify_bytes};
+use super::mes::{Instruction, Module};
+use super::profile::{dimensions, member, read, verify_bytes};
 use anyhow::{Context, Result, ensure};
 use crysirror_core::service::ClientStorage;
 use encoding_rs::SHIFT_JIS;
@@ -58,17 +59,6 @@ pub struct Opening {
     pub pages: Vec<Page>,
 }
 
-fn string_at<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8]> {
-    let end = bytes
-        .iter()
-        .take(1024)
-        .position(|&c| c == 0)
-        .context("unterminated MES text")?;
-    let (field, rest) = bytes.split_at(end);
-    *bytes = &rest[1..];
-    Ok(field)
-}
-
 pub(crate) fn decode(bytes: &[u8], compact: bool) -> Result<String> {
     let mut sjis = Vec::with_capacity(bytes.len() * 2);
     let mut iter = bytes.iter().copied();
@@ -88,61 +78,10 @@ pub(crate) fn decode(bytes: &[u8], compact: bool) -> Result<String> {
         .context("invalid Silky Shift-JIS")
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Instruction<'a> {
-    pub(crate) pc: usize,
-    pub(crate) op: u8,
-    pub(crate) integer: i32,
-    pub(crate) string: &'a [u8],
-}
-
-impl Instruction<'_> {
-    pub(crate) fn int(self, expected: i32) -> bool {
-        self.op == 0x32 && self.integer == expected
-    }
-}
-
-pub(crate) fn instruction<'a>(code: &'a [u8], pc: usize, cursor: &mut &'a [u8]) -> Result<Instruction<'a>> {
-    let (&op, rest) = cursor.split_first().context("truncated MES instruction")?;
-    *cursor = rest;
-    let mut ins = Instruction {
-        pc,
-        op,
-        ..Default::default()
-    };
-    match op {
-        10 | 11 | 51 => ins.string = string_at(cursor)?,
-        1 | 20 | 21 | 22 | 25 | 26 | 27 | 50 => {
-            let (argument, rest) = cursor.split_at_checked(4).context("short MES operand")?;
-            ins.integer = i32::from_be_bytes(argument.try_into()?);
-            *cursor = rest;
-        }
-        16 | 28 | 54 => {
-            let (&argument, rest) = cursor.split_first().context("short MES byte")?;
-            ins.integer = i32::from(argument);
-            *cursor = rest;
-        }
-        _ => {}
-    }
-    ensure!(pc < code.len(), "MES instruction outside module");
-    Ok(ins)
-}
-
-fn label_pc(module: &[u8], id: usize) -> Result<usize> {
-    let at = 8 + 4 * id;
-    Ok(u32::from_le_bytes(
-        module
-            .get(at..at + 4)
-            .context("missing MES label")?
-            .try_into()?,
-    ) as usize)
-}
-
-fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> {
-    let boundary = label_pc(module, MESSAGES)?;
-    let mut cursor = code
-        .get(start..boundary)
-        .context("invalid opening instruction range")?;
+fn opening_pages(module: &Module, start: usize) -> Result<Vec<Page>> {
+    let boundary = module.label(MESSAGES)?;
+    let code = module.code();
+    let mut next_pc = start;
     let mut pages = Vec::with_capacity(MESSAGES);
     let mut scene = Scene::default();
     let mut standing = StandingPlane::default();
@@ -154,9 +93,10 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
     let mut effect = None;
     let mut stop_effect = false;
     let mut text = String::new();
-    while !cursor.is_empty() {
-        let pc = boundary - cursor.len();
-        let ins = instruction(code, pc, &mut cursor)?;
+    while next_pc < boundary {
+        let pc = next_pc;
+        let (ins, end) = module.fetch(pc)?;
+        next_pc = end;
         let [.., b, c, d] = prev;
         standing.apply(code, ins, &prev, &mut scene)?;
         match ins.op {
@@ -164,7 +104,7 @@ fn opening_pages(module: &[u8], code: &[u8], start: usize) -> Result<Vec<Page>> 
                 ensure!(
                     next_label.is_none()
                         && ins.integer == pages.len() as i32
-                        && pc == label_pc(module, pages.len())?,
+                        && pc == module.label(pages.len())?,
                     "unexpected opening branch at {pc:#x}"
                 );
                 next_label = Some(pc);
@@ -243,7 +183,8 @@ impl Opening {
     pub fn load(storage: &dyn ClientStorage, main: &[u8]) -> Result<Self> {
         let script = read(storage, &member(main, 0xdb0, "script", ".MES")?, 2 << 20)?;
         verify_bytes(&script, MODULE, "opening MES")?;
-        let code = code(&script)?;
+        let module = Module::parse("01.MES", script)?;
+        let code = module.code();
         let cards = [0x21d, 0x426, 0x564, 0x7a1]
             .into_iter()
             .map(|pc| member(code, pc, "layer", ".AKB"))
@@ -255,7 +196,7 @@ impl Opening {
                 "opening canvas mismatch"
             );
         }
-        let mut pages = opening_pages(&script, code, 0x91e)?;
+        let mut pages = opening_pages(&module, 0x91e)?;
         load_mouth_curves(storage, &mut pages)?;
         Ok(Self { cards, pages })
     }
@@ -327,7 +268,12 @@ mod tests {
             }
         }
         offset(&mut labels, &code);
-        let pages = opening_pages(&labels, &code, 0).unwrap();
+        code.push(0x19);
+        code.extend((MESSAGES as u32).to_be_bytes());
+        labels[..4].copy_from_slice(&((MESSAGES + 1) as u32).to_le_bytes());
+        labels.extend(code);
+        let module = Module::parse("synthetic opening", labels).unwrap();
+        let pages = opening_pages(&module, 0).unwrap();
         assert_eq!(pages[0].scene.background, "silky/layer/BG.AKB");
         assert!(pages[0].effect.is_none());
         assert_eq!(pages[1].effect.as_deref(), Some("silky/effect/CHIME.WAV"));
