@@ -169,6 +169,8 @@ internal static class NativeTrace
                 int stage = 0;
                 foreach (JObject step in plan["steps"])
                 {
+                    if (step["packed_color"] != null)
+                        player.SetColor((uint)step["packed_color"], 0, 0);
                     if (step["scale"] != null) player.SetScale((float)step["scale"], 0, 0);
                     if (step["coord"] != null)
                         player.SetCoord((float)step["coord"][0], (float)step["coord"][1], 0, 0);
@@ -228,6 +230,7 @@ internal static class NativeTrace
                             weights[timeline] = player.GetTimelineBlendRatio(timeline);
                         }
                         log.WriteLine(JsonConvert.SerializeObject(new {
+                            packed_color = player.GetColor(),
                             stage, frame = n, elapsed_ms = timeMs(from+n),
                             action = previous, active, values, weights, requested,
                             gains = new { hair = player.GetHairScale(), bust = player.GetBustScale(), parts = player.GetPartsScale() }

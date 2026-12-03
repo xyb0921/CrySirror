@@ -33,6 +33,12 @@ The sample plan uses the blue checked front-view model with expression 1. Timeli
 indices are zero based. `action` selects a main timeline with the viewer's 24-tick
 fade. `stop_previous` requests immediate release. `overlays` replaces the parallel
 difference timelines. Each step can set variables, player coordinates and scale.
+The native reference accepts an optional unsigned `packed_color` on a step
+and records the driver's colour readback with its samples. The input order is
+`0xRRGGBBAA`. For colour comparisons, run the same motion with the same
+positive-time updates after each change. A capture before the next publication
+can still show the previous colour.
+
 Optional `physics_scale` sets all three secondary-motion output gains; an omitted
 value preserves the driver defaults. `read_variables` requests the native getters
 for named outputs, including hidden physics channels missing from enumeration.
