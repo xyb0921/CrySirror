@@ -110,6 +110,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fade_dispatch_only_dismisses_standing_on_a_taken_outgoing_fade() {
+        let ins = |op, integer| Instruction { op, integer, ..Default::default() };
+        for (name, arm, mode, expected) in [
+            (b"fo", b"fo", 1, true), (b"fo", b"wo", 2, false),
+            (b"fi", b"fo", 1, false), (b"fi", b"fi", 0, false),
+            (b"wo", b"wo", 2, true), (b"wi", b"wi", 0, false),
+        ] {
+            let mut code = [ins(0x33, 0), ins(0x33, 0), ins(0x42, 0), ins(0x14, 90),
+                ins(0x32, mode), ins(0x32, 19)];
+            code[0].string = name;
+            code[1].string = arm;
+            assert_eq!(fades_out(&code, 89), expected);
+        }
+    }
+
+    #[test]
     fn generated_banks_use_the_named_temporaries_and_confine_resource_names() {
         let op = |op| Instruction {
             op,
@@ -155,6 +171,23 @@ mod tests {
 #[derive(Default)]
 pub(crate) struct StandingPlane(Option<StandingModels>);
 
+// LIB 19 supplies the default duration and calls LIB 20. Its fade-in arm
+// returns before LIB 38; both fade-out arms run the standing-plane dismissal.
+// The caller emits all four string comparisons, including the untaken arms.
+pub(crate) fn fades_out(previous: &[Instruction<'_>], pc: usize) -> bool {
+    let [.., left, right, compare, jump, mode, library] = previous else { return false };
+    if !(mode.int(1) || mode.int(2)) {
+        return false;
+    }
+    if library.int(19) && left.op == 0x33 && right.op == 0x33
+        && compare.op == 0x42 && jump.op == 0x14
+        && usize::try_from(jump.integer).is_ok_and(|target| target > pc)
+    {
+        return left.string == right.string;
+    }
+    library.int(20) && jump.op == 0x32
+}
+
 impl StandingPlane {
     pub(crate) fn apply(
         &mut self,
@@ -192,7 +225,7 @@ impl StandingPlane {
             };
             model.publish(scene);
             self.0 = Some(model);
-        } else if ins.op == 0x17 && (call.int(38) || call.int(39)) {
+        } else if ins.op == 0x17 && (call.int(38) || call.int(39) || fades_out(previous, ins.pc)) {
             self.0 = None;
             scene.portrait = None;
         } else if ins.op == 0x18

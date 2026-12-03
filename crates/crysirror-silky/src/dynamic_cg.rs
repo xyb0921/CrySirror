@@ -584,6 +584,14 @@ mod tests {
         assert_eq!(first.scene.overlays, [Some(10), Some(7)]);
         assert_eq!(first.lip_curve.as_deref(), Some("silky/data/KT_A1808.CSV"));
         assert!(segment.pages[2].scene.portrait.is_none());
+        let before = &segment.pages[205];
+        let closeup = &segment.pages[206];
+        assert_eq!(before.scene.portrait.as_deref(), Some("silky/data/TA00_H0007.PSB"));
+        assert_eq!(closeup.pc, 0x16ea6);
+        assert_eq!(closeup.scene.background, "silky/layer/HG010600_00.AKB");
+        assert!(closeup.scene.portrait.is_none());
+        assert!(closeup.lip_curve.is_none());
+        assert!(segment.pages[207].scene.portrait.is_none());
         let first_cg = segment.pages.iter().position(|p| p.scene.cg_load_pc.is_some())
             .context("first CG following the standing prologue")?;
         assert_eq!(first_cg, 23);
