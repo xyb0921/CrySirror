@@ -79,6 +79,8 @@ impl Room {
             "room checkpoint belongs to a different scenario"
         );
         let id = self.vm.validate_wait(scenario, library)?;
+        ensure!(self.notices.len() <= 32 && self.notices.iter().all(|s|s.len() <= 1536),
+            "oversized saved notebook notifications");
         let args = self.vm.arguments();
         let matches_wait = match (&self.wait, id, args) {
             (Wait::Action(options), 29, [Int(1), Int(42)]) => {

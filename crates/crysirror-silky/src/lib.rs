@@ -109,7 +109,7 @@ impl TitleController {
                     cancel.check()?;
                     let title = Title::load(storage.as_ref(), &exe)?;
                     cancel.check()?;
-                    let review = review::load(storage.as_ref(), &title.recall_flag_ids)?;
+                    let review = review::load(storage.as_ref(), &title)?;
                     Ok((title, play::initial(storage.as_ref())?, review))
                 })?);
             }
@@ -119,10 +119,17 @@ impl TitleController {
                 self.play.settings = library.settings;
                 self.play.quick = library.quick;
                 self.play.read = library.read;
-                if let Some(review) = review {
-                    self.review_entry = Some(review.request);
-                    self.play.recall_menu = Some(review.menu);
-                    self.play.enter_recall(review.segment, review.request.message, h.now_ms());
+                match review {
+                    Some(review::Prepared::Recall {scene, message, menu, segment}) => {
+                        self.review_entry = Some(review::Request::Recall {scene, message});
+                        self.play.recall_menu = Some(menu);
+                        self.play.enter_recall(segment, message, h.now_ms());
+                    }
+                    Some(review::Prepared::Investigation {id, room}) => {
+                        self.review_entry = Some(review::Request::Investigation {room_slot:id+1});
+                        self.play.install_room_slot(id, *room, h.now_ms());
+                    }
+                    None => {}
                 }
                 self.pending = None;
             }
@@ -265,7 +272,7 @@ impl VmAdapter for TitleController {
         Err(Error::Unsupported("Silky title restore"))
     }
     fn diagnostics(&self) -> Vec<u8> {
-        let room = self.play.room.as_ref().filter(|_| self.play.screen == Screen::Investigation);
+        let room = self.play.room.as_ref().filter(|_| matches!(self.play.screen, Screen::Investigation | Screen::Notebook));
         let recall = self.play.screen == Screen::Recall;
         let page_index = if recall { self.play.recall_at } else { self.play.page };
         let page = if let Some(room) = room { room.page.as_ref() }
@@ -274,6 +281,10 @@ impl VmAdapter for TitleController {
         json!({"profile":"kimaten-patch-title","phase":if self.title.is_none(){"preparing".into()}else{format!("{:?}",self.play.screen).to_lowercase()},
             "message":if let Some(room)=room {room.page.as_ref().and_then(|_|room.label())}else{Some(page_index as i32)},"message_pc":page.map(|p|p.pc),"local_review_entry":self.review_entry,
             "room":room.zip(self.title.as_ref()).map(|(r,t)|r.diagnostics(&t.opening.script,&t.library)),
+            "notebook":(self.play.screen==Screen::Notebook).then(||json!({
+                "first":self.play.notebook.first,"selected":self.play.notebook.selected,
+                "scroll":self.play.notebook.scroll,"hover":self.play.notebook.hover
+            })),
             "recall_opacity_ramp":self.play.recall_ramp,
             "recall_previous_portrait":self.play.previous_portrait.active(),
             "recall_choice":self.play.recall_choice(),

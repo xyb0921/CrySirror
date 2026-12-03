@@ -63,7 +63,7 @@ The desktop build from `bfb21365`, SHA-256 `cb0551868015b79dbf43948a90fa599a8cdc
 
 Native service 21/0 pops a scoped script name at `0x4b99e0` and installs the new module via `0x4b9a80`. The adapter suspends at the transfer instruction, reads and verifies the target on the storage worker, preserves the VM's variable banks and library records, then starts executing at the first instruction of the new module. Reading history is keyed by module. A restored café checkpoint reopens the named script before validating the saved PC and return frames.
 
-The installed-module boundary test starts at the actual operand at `01.MES:0x32346`, crosses the dispatch at `0x3235b` and enters `01_02.MES` before its first label. The prelude reaches the LIB frame wait at `0x75`. End-to-end movement from the room to the original café dialogue still needs a desktop replay.
+The installed-module boundary test starts at the actual operand at `01.MES:0x32346`, crosses the dispatch at `0x3235b` and enters `01_02.MES` before its first label. The prelude reaches the LIB frame wait at `0x75`. The desktop replay subsequently reached the original café comparison point and restored a cold save there. See the [route evidence](../../docs/validation/silky-kimaten-r22-room-route.md).
 
 ### Fourth Talk colour reference
 
@@ -83,4 +83,6 @@ At label 475, LIB stages BG002_01 over BG002_02 on surface 6. Service 19 edits t
 
 The first room's action menu and the café comparison point precede acquisition. At label 183 in 01_02.MES the installed script sets byte 899 and writes 2 to bytes 900–905 and 1900–1905. It queues the unlock notification and six authored entry notifications through group 44. The original window still displayed them when sampled at label 232. The native row table at `0x535eb0` maps the first six rows to 900–905. Selecting a row at `0x48220d` writes 1 to its flag, then opens ARCHIVE_W followed by the two-digit row number (starting at 01). The notebook hit areas come from NOTEBOOK.AREA.
 
-In the isolated original window the first six entries initially displayed NEW. Selecting the first removed its marker and displayed its article. Clicking locked row seven kept the first article selected. These observations concern the original notebook; the CrySirror menu needs its own replay.
+In the isolated original window the first six entries initially displayed NEW. Selecting the first removed its marker and displayed its article. Clicking locked row seven kept the first article selected. The first six article images have different visible heights before any later evidence is unlocked. Rows read from and write back to the same scenario byte bank saved in an SK02 checkpoint.
+
+Group 44 collects notification text, clears the pending list, and publishes batches. The native presenter at `0x46d0d0` measures the longest CP932 string in a batch. At `0x46cc15` the timer compares against 4,000 ms. Group 10/15 temporarily highlights the toolbar's notebook button. Native routine `0x475170` runs up to five 400 ms intervals, redrawing the normal and active button cells. The script plays its notification on effect lane 4. The installed-script test reaches acquisition after the café, selects read and locked entries, bounds article scrolling, and round-trips the edited flags. Later article expansions have separate native content rules.

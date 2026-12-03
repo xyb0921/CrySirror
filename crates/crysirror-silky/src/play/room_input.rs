@@ -2,6 +2,65 @@ use super::*;
 use crate::room::Wait;
 
 impl Play {
+    pub(super) fn open_notebook(&mut self, now: u64) {
+        if self.room.as_ref().is_some_and(|r| r.notebook_acquired()) {
+            self.notebook = Default::default();
+            self.menu(Screen::Notebook, now);
+        }
+    }
+
+    pub(super) fn notebook_input(
+        &mut self,
+        title: &Title,
+        input: InputFrame,
+        now: u64,
+    ) -> Result<()> {
+        let hit = title
+            .room_maps
+            .notebook_controls
+            .iter()
+            .find(|a| a.hit(input.pointer_x, input.pointer_y))
+            .map(|a| a.id);
+        self.dirty |= self.notebook.hover != hit;
+        self.notebook.hover = hit;
+        let pressed = input.buttons_pressed;
+        let click = pressed & buttons::MOUSE_LEFT != 0;
+        if pressed & (buttons::ESCAPE | buttons::MOUSE_RIGHT) != 0 || click && hit == Some(0x200) {
+            self.back(now);
+            return Ok(());
+        }
+        let wheel = pressed & (buttons::WHEEL_DOWN | buttons::WHEEL_UP);
+        let down = wheel == buttons::WHEEL_DOWN;
+        if click && let Some(row @ 0..14) = hit {
+            self.notebook.select(
+                self.room.as_mut().context("missing notebook state")?,
+                row as usize,
+            )?;
+        } else if click && matches!(hit, Some(0x300 | 0x301)) || wheel != 0 && input.pointer_x < 336
+        {
+            self.notebook
+                .list_scroll(if click { hit == Some(0x301) } else { down });
+        } else if click && matches!(hit, Some(0x100 | 0x101)) || wheel != 0 {
+            let down = if click { hit == Some(0x101) } else { down };
+            let scroll = self.notebook.scroll;
+            self.notebook.body_scroll(if down {
+                scroll.saturating_add(30)
+            } else {
+                scroll.saturating_sub(30)
+            });
+        } else if hit == Some(0x102) && input.buttons_down & buttons::MOUSE_LEFT != 0 {
+            let max = self.notebook.body().map_or(0, |(_, h)| {
+                h.saturating_sub(crate::room::notebook::BODY_WINDOW)
+            });
+            self.notebook
+                .body_scroll((input.pointer_y - 119).clamp(0, 507) as u32 * max / 507);
+        } else {
+            return Ok(());
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
     pub(super) fn room_input(
         &mut self,
         title: &Title,
@@ -46,6 +105,18 @@ impl Play {
         }
         let skip = self.forward == Forward::All
             || input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip;
+        if room.wait == Wait::ShowNotices {
+            self.room_notices
+                .extend(crate::room::notebook::present_notices(&room.notices, now));
+        }
+        if room.wait == Wait::NotebookHint {
+            let step = (now.saturating_sub(self.entered) / 400).min(5) as u8;
+            self.dirty |= step != self.notebook_hint_step;
+            self.notebook_hint_step = step;
+            if step < 5 && !skip {
+                return Ok(());
+            }
+        }
         if room.wait == Wait::Surface {
             let (incoming, tween) = room.surface_tween().context("missing surface rule")?;
             if self.room_rule.is_none() {
@@ -95,6 +166,8 @@ impl Play {
             | Wait::Delay(_)
             | Wait::PlayEffect { .. }
             | Wait::StopEffect { .. }
+            | Wait::ShowNotices
+            | Wait::NotebookHint
             | Wait::AutoRead => {
                 let answer = (room.wait == Wait::AutoRead).then(|| i32::from(self.settings.auto));
                 self.room

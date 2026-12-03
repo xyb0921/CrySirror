@@ -147,6 +147,10 @@ impl Variables {
     pub(crate) fn byte(&self, index: usize) -> u8 {
         self.bytes.get(&index).copied().unwrap_or_default()
     }
+
+    pub(crate) fn set_byte(&mut self, index: usize, value: u8) {
+        self.bytes.insert(index, value);
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -507,7 +511,7 @@ impl Machine {
                 let val = self.pop()?;
                 match ins.op {
                     0x0c => {
-                        self.vars.bytes.insert(i, val.number()? as u8);
+                        self.vars.set_byte(i, val.number()? as u8);
                     }
                     0x0d => {
                         self.vars.words.insert(i, val.number()? as u16);

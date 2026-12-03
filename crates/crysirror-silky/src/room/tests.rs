@@ -52,6 +52,7 @@ fn input_uses_authored_hit_rects_and_numbered_pixels_without_advancing_blank_cel
         masks,
         actions,
         hotspot_controls,
+        notebook_controls: Vec::new(),
         highlights: Default::default(),
     };
     let wait = Wait::Action([true, false, false, false]);
@@ -339,7 +340,9 @@ fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() 
     let mut saw_move_dialogue = false;
     let mut saw_wipe = false;
     let mut cafe_labels = Vec::new();
-    for _ in 0..4096 {
+    let mut notice_batches = Vec::new();
+    let mut hint_seen = false;
+    for _ in 0..8192 {
         if let Some(change) = &mut room.standing_change {
             let old = change.source.portrait.clone().unwrap();
             let new = room.scene.portrait.clone().unwrap();
@@ -357,6 +360,17 @@ fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() 
             room.standing_change = None;
         }
         match &room.wait {
+            Wait::ShowNotices => {
+                assert!(room.notebook_acquired());
+                assert_eq!(room.scenario, "01_02.MES");
+                notice_batches.push(room.notices.clone());
+                room.reply(&script, &library, None)?;
+            }
+            Wait::NotebookHint => {
+                assert_eq!(notice_batches.len(), 1);
+                hint_seen = true;
+                room.reply(&script, &library, None)?;
+            }
             Wait::AutoRead => room.reply(&script, &library, Some(0))?,
             Wait::Surface => {
                 let (destination, tween) = room.surface_tween().unwrap();
@@ -415,6 +429,36 @@ fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() 
                     cafe_labels.push(room.label());
                     if room.label() == Some(85) {
                         assert!(cafe_labels.ends_with(&[Some(83), Some(84), Some(85)]));
+                        assert!(!room.notebook_acquired());
+                    }
+                    if room.label() == Some(184) {
+                        assert!(hint_seen);
+                        assert_eq!(
+                            notice_batches.iter().map(Vec::len).collect::<Vec<_>>(),
+                            [1, 6]
+                        );
+                        assert!(notice_batches[0][0].contains("捜査手帳"));
+                        assert_eq!(
+                            (0..7).map(|row| room.entry_status(row)).collect::<Vec<_>>(),
+                            [2, 2, 2, 2, 2, 2, 0]
+                        );
+                        let mut book = notebook::Notebook::default();
+                        book.select(&mut room, 0)?;
+                        book.select(&mut room, 6)?;
+                        assert_eq!(book.selected, Some(0));
+                        assert_eq!(book.body(), Some((991, 276)));
+                        book.select(&mut room, 1)?;
+                        book.body_scroll(5000);
+                        assert_eq!(book.scroll, 117);
+                        let mut saved = Room::decode_checkpoint(&room.checkpoint()?)?;
+                        saved.loaded_module = room.loaded_module.clone();
+                        saved.validate(&script, &library)?;
+                        assert_eq!(
+                            (0..7)
+                                .map(|row| saved.entry_status(row))
+                                .collect::<Vec<_>>(),
+                            [1, 1, 2, 2, 2, 2, 0]
+                        );
                         return Ok(());
                     }
                 }

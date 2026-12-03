@@ -34,6 +34,7 @@ pub enum Screen {
     QuickList,
     Backlog,
     Investigation,
+    Notebook,
 }
 #[derive(Default, PartialEq, Eq, Copy, Clone, Debug)]
 pub enum Forward {
@@ -124,6 +125,9 @@ pub struct Play {
     pub(crate) room: Option<crate::room::Room>,
     pub(crate) room_highlight: Option<crate::room::ActiveHighlight>,
     pub(crate) room_rule: Option<(u8, String)>,
+    pub(crate) notebook: crate::room::notebook::Notebook,
+    pub(crate) notebook_hint_step: u8,
+    pub(crate) room_notices: Vec<crate::room::notebook::Notice>,
     pub(crate) recall_menu: Option<crate::dynamic_cg::Menu>,
     pub(crate) recall_pages: Vec<super::story::Page>,
     recall_choices: BTreeMap<usize, String>,
@@ -179,6 +183,9 @@ impl Default for Play {
             room: None,
             room_highlight: None,
             room_rule: None,
+            notebook: Default::default(),
+            notebook_hint_step: 0,
+            room_notices: Vec::new(),
             recall_menu: None,
             recall_pages: Vec::new(),
             recall_choices: BTreeMap::new(),
@@ -401,6 +408,7 @@ impl Play {
     }
     pub fn start(&mut self, now: u64) {
         self.room = None;
+        self.room_notices.clear();
         self.forward = Forward::Manual;
         self.history.clear();
         self.page = 0;
@@ -510,12 +518,7 @@ impl Play {
                     self.note = format!("Storage: {error:#}");
                     return Ok(());
                 }
-                self.slots[id] = Slot::Room(room.label().unwrap() as u32);
-                self.goto(Screen::Investigation,now);
-                self.visible = room.page.as_ref().map_or(0,|page|page.text.chars().count());
-                self.new_speech = room.page.as_ref().map(|_|true);
-                self.voice_repeat = false;
-                self.room = Some(*room);
+                self.install_room_slot(id, *room, now);
             }
             Ok(Completion::Loaded(id, state)) => {
                 self.slots[id] = state;
@@ -548,6 +551,16 @@ impl Play {
     }
     pub fn is_read(&self, page: usize) -> bool {
         self.read[page / 8] & (1 << (page % 8)) != 0
+    }
+
+    pub(crate) fn install_room_slot(&mut self, id: usize, room: crate::room::Room, now: u64) {
+        self.slots[id] = Slot::Room(room.label().expect("validated room checkpoint") as u32);
+        self.goto(Screen::Investigation, now);
+        self.visible = room.page.as_ref().map_or(0, |page| page.text.chars().count());
+        self.new_speech = room.page.as_ref().map(|_| true);
+        self.voice_repeat = false;
+        self.room_notices.clear();
+        self.room = Some(room);
     }
     fn persist_read(
         &mut self,
@@ -640,6 +653,9 @@ impl Play {
         input: InputFrame,
     ) -> Result<()> {
         let now = host.now_ms();
+        let notices = self.room_notices.len();
+        self.room_notices.retain(|notice| notice.until > now);
+        self.dirty |= self.room_notices.len() != notices;
         let skip_cg = input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip
             || self.forward == Forward::All;
         self.persist_read(host, client, pool)?;
@@ -1290,6 +1306,7 @@ impl Play {
                 }
             }
             Screen::Investigation => self.room_input(title, host, client, pool, input, now)?,
+            Screen::Notebook => self.notebook_input(title, input, now)?,
             Screen::Title => {}
             Screen::ExitPrompt => self.goto(Screen::Title, now),
         }
@@ -1398,7 +1415,7 @@ impl Play {
                 self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
             }
             Button::Fold => self.collapsed = !self.collapsed,
-            Button::Notebook => {}
+            Button::Notebook => self.open_notebook(now),
         }
         Ok(())
     }

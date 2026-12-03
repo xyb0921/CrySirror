@@ -60,6 +60,7 @@ impl Button {
                 Self::Load => p.has_save(),
                 Self::Voice => p.room.as_ref().and_then(|r|r.page.as_ref()).is_some_and(|p|p.voice.is_some()),
                 Self::Read => p.room.as_ref().is_some_and(|r|r.current_line_read()),
+                Self::Notebook => p.room.as_ref().is_some_and(|r|r.notebook_acquired()),
                 _ => false,
             };
         }
@@ -268,6 +269,9 @@ pub(crate) fn recall_choice_hit(x: i32, y: i32) -> bool {
 
 pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
     let mut v = View(BTreeMap::new());
+    if p.screen == Screen::Investigation {
+        v.notices(p);
+    }
     let opening = &title.opening;
     let room_page = p.room.as_ref().filter(|_|p.screen==Screen::Investigation).and_then(|r|r.page.as_ref());
     match if room_page.is_some() { Screen::Story } else {p.screen} {
@@ -366,6 +370,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         }
         Screen::Gallery => v.gallery(p, title),
         Screen::Viewer => v.viewer(p, title),
+        Screen::Notebook => v.notebook(p, title),
         Screen::Save | Screen::Load => {
             v.slots(p, title);
             if p.screen == Screen::Load && p.confirm.is_none() && !p.quick.is_empty() {
@@ -460,6 +465,10 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                 return v.0;
             }
             if !matches!(room.wait, crate::room::Wait::Action(_) | crate::room::Wait::Hotspot { .. }) {
+                if room.wait == crate::room::Wait::NotebookHint {
+                    v.atlas(36, "MESSAGE_P", [1480,920], [591 + 48*11,682,44,36],
+                        [682 + 44*11, if p.notebook_hint_step % 2 == 0 {512} else {440}]);
+                }
                 return v.0;
             }
             let atlas = [1600, 1200];
@@ -536,3 +545,5 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
 mod controls;
 #[path = "ui_gallery.rs"]
 mod gallery;
+#[path = "ui_notebook.rs"]
+mod notebook;

@@ -9,6 +9,7 @@ use crysirror_core::service::ClientStorage;
 use std::collections::BTreeMap;
 mod checkpoint;
 mod highlight;
+pub(crate) mod notebook;
 mod surface;
 pub(crate) use surface::read_rule;
 mod voice;
@@ -21,6 +22,7 @@ pub(crate) use checkpoint::LIMIT as CHECKPOINT_LIMIT;
 pub(crate) struct Maps {
     pub(crate) actions: Vec<Area>,
     pub(crate) hotspot_controls: Vec<Area>,
+    pub(crate) notebook_controls: Vec<Area>,
     masks: BTreeMap<String, Vec<u8>>,
     highlights: BTreeMap<(String, u8), highlight::Highlight>,
 }
@@ -71,6 +73,7 @@ impl Maps {
         Ok(Self {
             actions,
             hotspot_controls,
+            notebook_controls: areas(storage, "NOTEBOOK", "9d72a66aa13e7de918ff395f6c7d29a12730df3bfc206e9ab815a69de02aef7b")?,
             masks,
             highlights,
         })
@@ -113,6 +116,7 @@ impl Maps {
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Wait {
+    Dispatch,
     Action([bool; 4]),
     Hotspot { member: String, count: u8 },
     LoadVoice(String),
@@ -122,6 +126,8 @@ pub(crate) enum Wait {
     PlayEffect { lane: u8, path: String },
     StopEffect { lane: u8, fade_steps: Option<u32> },
     AutoRead,
+    ShowNotices,
+    NotebookHint,
     Surface,
     Frame,
     Message,
@@ -173,6 +179,8 @@ pub(crate) struct Room {
     cover: Option<u32>,
     acknowledged: bool,
     pub(crate) page: Option<crate::story::Page>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notices: Vec<String>,
 }
 
 impl Room {
@@ -217,6 +225,7 @@ impl Room {
     pub(crate) fn diagnostics(&self, script: &Module, library: &Library) -> serde_json::Value {
         let script = self.loaded_module.as_deref().unwrap_or(script);
         let wait = match &self.wait {
+            Wait::Dispatch => "dispatch",
             Wait::Frame => "frame",
             Wait::Action(_) => "action",
             Wait::Hotspot { .. } => "hotspot",
@@ -228,10 +237,13 @@ impl Room {
             Wait::Surface => "rule_wipe",
             Wait::PlayEffect { .. } | Wait::StopEffect { .. } => "sound_effect",
             Wait::AutoRead => "auto_read_setting",
+            Wait::ShowNotices => "show_notices",
+            Wait::NotebookHint => "notebook_hint",
         };
         serde_json::json!({
             "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
             "wait":wait, "hover":self.hover, "flags_100_106":(100..=106).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
+            "notebook_acquired":self.notebook_acquired(), "first_six_entries":(0..6).map(|row|self.entry_status(row)).collect::<Vec<_>>(),
             "actions":if let Wait::Action(enabled)=&self.wait {Some(enabled)}else{None},
             "map":if let Wait::Hotspot{member,..}=&self.wait {Some(member)}else{None},
             "background":self.scene.background,"portrait":self.scene.portrait,"music":self.scene.music,
@@ -271,6 +283,7 @@ impl Room {
             cover: None,
             acknowledged: false,
             page: None,
+            notices: Vec::new(),
         };
         room.drive(script, library)?;
         Ok(room)
@@ -290,6 +303,7 @@ impl Room {
                 3
             }
             (Wait::Frame, None) => 2,
+            (Wait::ShowNotices | Wait::NotebookHint, None) => 2,
             (Wait::Cover { rgb, reveal, steps, step }, None) if steps == step => {
                 self.cover = (!reveal).then_some(*rgb);
                 if *reveal { 2 } else { 3 }
@@ -327,6 +341,7 @@ impl Room {
             self.scenario
         );
         let mut budget = 65_536;
+        self.wait = Wait::Dispatch;
         let mut replaced_standing = None;
         loop {
             match self.vm.run(script, library, &mut budget)? {
@@ -386,7 +401,7 @@ impl Room {
                                 .context("unknown room music")?;
                             self.scene.music = Some(track.parse()?);
                         }
-                        (16, [Int(lane @ 0..=2), Bytes(file), Int(1)]) => {
+                        (16, [Int(lane @ (0..=2 | 4)), Bytes(file), Int(1)]) => {
                             self.wait = Wait::PlayEffect { lane: *lane as u8, path: resource(file, "effect", ".WAV")? };
                             return Ok(());
                         }
@@ -401,6 +416,19 @@ impl Room {
                         (29, [Int(4), Int(10)]) => {
                             self.text.clear();
                             self.speaker = None;
+                        }
+                        (29, [Int(3), Int(44)]) => self.notices.clear(),
+                        (29, [Bytes(text), Int(0), Int(44)]) => {
+                            ensure!(self.notices.len() < 32 && text.len() <= 512, "oversized notebook notification list");
+                            self.notices.push(crate::story::decode(text, false)?);
+                        }
+                        (29, [Int(1), Int(44)]) => {
+                            self.wait = Wait::ShowNotices;
+                            return Ok(());
+                        }
+                        (29, [Int(15), Int(10)]) => {
+                            self.wait = Wait::NotebookHint;
+                            return Ok(());
                         }
                         (29, [Int(14)]) => {
                             self.page = None;

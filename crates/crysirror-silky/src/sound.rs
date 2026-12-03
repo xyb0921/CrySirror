@@ -8,9 +8,9 @@ use crysirror_core::{
 
 #[derive(Default)]
 pub struct Sound {
-    pending: [Option<(u64, String)>; 5],
+    pending: [Option<(u64, String)>; 7],
     pub music: Option<u8>,
-    gain: [Option<f32>; 5],
+    gain: [Option<f32>; 7],
     actor: usize,
     pub prepared: [u64; 3],
 }
