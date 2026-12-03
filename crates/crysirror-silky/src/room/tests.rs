@@ -132,3 +132,77 @@ fn installed_menu_cancel_and_positive_click_follow_the_real_script() {
     restored.vm.pc += 1;
     assert!(restored.validate(&script, &library).is_err());
 }
+
+#[test]
+#[ignore = "requires installed Kimaten scenario and library"]
+fn installed_alternate_room_orders_update_only_their_own_hotspot_flags() {
+    let root = std::path::PathBuf::from(std::env::var_os("KIMATEN_SCENE_SCRIPTS").unwrap());
+    let load = |name: &str| Module::parse(name, std::fs::read(root.join(name)).unwrap()).unwrap();
+    let script = load("01.MES");
+    let library = Library::load(load("LIBLARY.LIB")).unwrap();
+    let scene = Scene {
+        background: "silky/layer/BG009_03.AKB".into(),
+        ..Default::default()
+    };
+    let settle = |room: &mut Room| {
+        let mut pages = Vec::new();
+        for _ in 0..256 {
+            match room.wait {
+                Wait::Message => pages.push(room.label().unwrap()),
+                Wait::Frame => {}
+                _ => return pages,
+            }
+            room.reply(&script, &library, None).unwrap();
+        }
+        panic!("investigation did not reach a choice");
+    };
+    // All three labels actually present in the initial map. Label 3 only exists later.
+    for (initial, first, order) in [
+        (1, 146, [1, 4, 3, 2]),
+        (2, 149, [2, 3, 4, 1]),
+        (4, 149, [4, 1, 2, 3]),
+    ] {
+        let mut room = Room::enter(&script, &library, &scene).unwrap();
+        settle(&mut room);
+        room.reply(&script, &library, Some(1)).unwrap();
+        settle(&mut room);
+        room.reply(&script, &library, Some(initial)).unwrap();
+        assert_eq!(settle(&mut room).first(), Some(&first));
+        assert_eq!(room.wait, Wait::Action([true, true, false, false]));
+        room.reply(&script, &library, Some(1)).unwrap();
+        settle(&mut room);
+        for id in order {
+            let flag = [103, 100, 101, 102][id as usize - 1];
+            let mut first_visit = Vec::new();
+            for visit in 1..=2 {
+                let before = (100..104)
+                    .map(|slot| room.vm.vars.byte(slot))
+                    .collect::<Vec<_>>();
+                room.reply(&script, &library, Some(id)).unwrap();
+                let pages = settle(&mut room);
+                assert!(!pages.is_empty());
+                if visit == 1 {
+                    first_visit = pages;
+                } else {
+                    assert_ne!(pages, first_visit);
+                }
+                assert!(matches!(room.wait, Wait::Hotspot { .. }));
+                for slot in 100..104 {
+                    assert_eq!(
+                        room.vm.vars.byte(slot),
+                        if slot == flag {
+                            visit
+                        } else {
+                            before[slot - 100]
+                        }
+                    );
+                }
+            }
+        }
+        room.reply(&script, &library, Some(100)).unwrap();
+        settle(&mut room);
+        assert_eq!(room.wait, Wait::Action([true, true, false, false]));
+        assert_eq!(room.vm.vars.byte(104), 0);
+        assert_eq!(room.vm.vars.byte(105), 0);
+    }
+}
