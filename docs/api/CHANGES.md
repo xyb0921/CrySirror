@@ -1,5 +1,19 @@
 # API change log
 
+## `51069f842951d109` (2026-12-04) — Puppet clipping and destination color
+
+Existing serialized rigs and frames default to linear-light composition and
+binary stencil clipping. Set `stored_rgb` for encoded-color filtering and
+composition or `coverage_masks` for fractional mask coverage. Rust callers
+constructing rigs or frames with struct literals must supply both fields.
+
+`PartBlend` adds `darken`, `color_dodge`, `overlay`, `hard_light` and
+`{"pixelate":{"columns":52}}`. Pixelation uses a positive target-wide column
+count. Destination reads preserve canvas alpha. The Scene stored-byte mode
+`alpha_over255` uses normalized tint and accumulates source-over alpha.
+Exhaustive Rust matches must cover the new blend variants. The previous
+upstream fingerprint was `7fd94ad2ac7009e1`.
+
 ## `7fd94ad2ac7009e1` (2026-12-02) — World lines, orthographic cameras, material effects, distance laws
 
 * `Geometry::lines` (`positions`, `colors`, `overlay`): unlit one-pixel line
