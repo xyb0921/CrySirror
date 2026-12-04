@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 pub mod embedded;
+mod frame_clock;
+use frame_clock::FrameClock;
 pub(crate) use crysirror_launch::core::{Core, load_fonts, materialize_canvases, settle_vm_preparations};
 use crate::audio::Audio;
 use anyhow::{Context, Result, bail, ensure};
@@ -231,8 +233,7 @@ pub struct App {
     focused: bool,
     ime_composing: bool,
     text_input: crate::text_input::Presenter,
-    last_tick: Instant,
-    remainder: Duration,
+    frame_clock: FrameClock,
     presented: u64,
     error: Option<anyhow::Error>,
     /// OS menu bar mirroring engine menu bars (default; opt out with
@@ -402,8 +403,23 @@ fn capture_ready_with_renderer(
         .unwrap_or(serde_json::Value::Null);
     Ok(stats)
 }
+pub(crate) fn write_profile(
+    path: &Path,
+    mut report: serde_json::Value,
+    profiler: &crysirror_tasks::profile::Profiler,
+) -> Result<()> {
+    let mut trace = report.as_object_mut().and_then(|m| m.remove("cpu_trace"))
+        .unwrap_or_else(|| profiler.chrome_trace());
+    trace["engine_profile"] = report;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_vec(&trace)?)?;
+    Ok(())
+}
+
 impl App {
-    pub fn run(core: Core, options: RunOptions) -> Result<()> {
+    pub fn run(mut core: Core, options: RunOptions) -> Result<()> {
         let audio = Audio::new(options.muted);
         #[cfg(feature = "gamepad")]
         let gamepad = match crate::gamepad::Backend::new() {
@@ -430,6 +446,7 @@ impl App {
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let event_loop = EventLoop::new()?;
+        let frame_clock = FrameClock::new(Instant::now(), core.rt().now_ms());
         let mut app = Self {
             core,
             options,
@@ -446,8 +463,7 @@ impl App {
             focused: true,
             ime_composing: false,
             text_input: Default::default(),
-            last_tick: Instant::now(),
-            remainder: Duration::ZERO,
+            frame_clock,
             presented: 0,
             native_menu: None,
             cursor: Default::default(),
@@ -458,7 +474,7 @@ impl App {
         event_result?;
         shutdown_result?;
         if let Some(path) = &app.options.profile_path {
-            let mut report = match &mut app.window {
+            let report = match &mut app.window {
                 Some(w) => {
                     let mut r = w.renderer.profile_report_offline()?;
                     r["hardware_rt_stats"] = w
@@ -469,17 +485,7 @@ impl App {
                 }
                 None => serde_json::json!({"timings":app.core.rt().profiler.snapshot()}),
             };
-            let mut trace = report
-                .as_object_mut()
-                .and_then(|m| m.remove("cpu_trace"))
-                .unwrap_or_else(|| app.core.rt().profiler.chrome_trace());
-            trace["engine_profile"] = report;
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent)?;
-                }
-            }
-            std::fs::write(path, serde_json::to_vec(&trace)?)?;
+            write_profile(path, report, &app.core.rt().profiler)?;
         }
         match app.error {
             Some(e) => Err(e),
@@ -632,6 +638,7 @@ impl App {
             caps.alpha_modes
         );
         let mut renderer = Renderer::new(gpu, format);
+        renderer.set_intermediate_gpu_profiling(self.options.profile_path.is_some());
         self.core.rt().set_canvas_image_presenter(true);
         if std::env::var_os("CRYSIRROR_CPU_FRAME_HISTORY").is_none() {
             self.core.rt().host.mesh_frame_history = Some(renderer.mesh_frame_history_provider());
@@ -655,8 +662,7 @@ impl App {
             applied_fullscreen_request: None,
         });
         self.core.rt().host.note_pointer_activity()?;
-        self.last_tick = Instant::now();
-        self.remainder = Duration::ZERO;
+        self.frame_clock.reanchor(Instant::now());
         self.audio.resume()?;
         Ok(())
     }
@@ -686,8 +692,7 @@ impl App {
         let bytes = vfs::read_limited(&dir, "quick.save").map_err(|e| anyhow::anyhow!("{e}"))?;
         self.core.rt().restore(&bytes)?;
         self.input.buttons_pressed = 0;
-        self.last_tick = Instant::now();
-        self.remainder = Duration::ZERO;
+        self.frame_clock = FrameClock::new(Instant::now(), self.core.rt().now_ms());
         log::info!("restored quick.save; audio restarts at sample zero");
         Ok(())
     }
@@ -702,28 +707,13 @@ impl App {
         }
         self.audio.poll_device()?;
         if self.audio.device_opening() {
-            self.last_tick = Instant::now();
-            self.remainder = Duration::ZERO;
+            self.frame_clock.reanchor(Instant::now());
             w.window.request_redraw();
             return Ok(());
         }
         if !self.core.frame_pending(&self.audio) {
-            let now = Instant::now();
-            let delta = now
-                .duration_since(self.last_tick)
-                .min(Duration::from_millis(250))
-                + self.remainder;
-            self.last_tick = now;
-            let ms = if self.options.frames.is_some() {
-                16
-            } else {
-                delta.as_millis() as u64
-            };
-            self.remainder = if self.options.frames.is_some() {
-                Duration::ZERO
-            } else {
-                delta - Duration::from_millis(ms)
-            };
+            let (ms, presentation_ms) =
+                self.frame_clock.sample(Instant::now(), self.options.frames.is_some());
             if let Some(menu) = &mut self.native_menu {
                 if menu.drain(&mut self.core.rt().host.engine.ui)?.quit && !self.core.rt().request_close() {
                     el.exit();
@@ -765,6 +755,7 @@ impl App {
             #[cfg(feature="gamepad")]
             if let Some(gamepad)=&self.gamepad{sources.controller_backend=true;sources.controllers=gamepad.controller_samples();}
             self.core.rt().host.publish_input_sources(sources)?;
+            self.core.rt().host.presentation_clock_ms = presentation_ms;
             self.core.begin_tick(
                 &mut self.audio,
                 if self.presented == 0 { 0 } else { ms },
@@ -995,7 +986,13 @@ impl App {
             }
             WindowEvent::RedrawRequested => self.redraw(el)?,
             WindowEvent::Resized(size) => {
+                let now = Instant::now();
                 if let Some(w) = self.window.as_mut() {
+                    if w.minimized || self.audio.device_opening() {
+                        self.frame_clock.reanchor(now);
+                    } else {
+                        self.frame_clock.finish_active_interval(now);
+                    }
                     w.minimized = size.width == 0 || size.height == 0;
                     if !w.minimized {
                         ensure!(
@@ -1015,8 +1012,6 @@ impl App {
                         );
                     }
                 }
-                self.last_tick = Instant::now();
-                self.remainder = Duration::ZERO;
             }
             WindowEvent::ThemeChanged(theme) => {
                 crysirror_scene::ui::theme::set_dark(theme == winit::window::Theme::Dark);
@@ -1288,6 +1283,9 @@ impl ApplicationHandler for App {
         }
     }
     fn suspended(&mut self, el: &ActiveEventLoop) {
+        if self.window.as_ref().is_some_and(|w| !w.minimized) && !self.audio.device_opening() {
+            self.frame_clock.finish_active_interval(Instant::now());
+        }
         self.core.rt().host.text_input.set_presenter_available(false);
         self.text_input.reset();
         self.window = None;
