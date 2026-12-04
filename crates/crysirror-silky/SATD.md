@@ -1,5 +1,9 @@
 # Silky integration scope
 
+## First investigation and café, 2026-12-03
+
+The normal New Game route now reaches the first interactive investigation, the authored Move gate and the café in `01_02.MES`. [Investigation contracts](ROOM_MES.md) and the [desktop replay](../../docs/validation/silky-kimaten-r22-room-route.md) give the actual input, slot flags and comparison boundaries. Later chapters, notebook expansions and complete native save interchange remain open. The dated entries below describe their respective builds.
+
 ## SATD-silky-mes-boot
 
 2026-11-30. `src/profile.rs` loads the verified Kimagure Temptation title checkpoint. `src/lib.rs` presents the first-visit menu through shared services. The preceding MES instructions do not run, so pre-title transitions and system flags from previous sessions are unavailable. Selections stop at the title boundary.

@@ -1,6 +1,6 @@
 # Silky MES
 
-Mode: `adopt`. The `kimaten-patch-title` profile enters the title controller and plays the opening of Kimagure Temptation up to the first room investigation. Select the reviewed `kimaten_patch.exe` with the ordinary `crysirror play` entry point. Detection reads the executable as data and mounts the installation's script, data, layer, music, voice and effect ARC archives under separate asset roots.
+Mode: `adopt`. The `kimaten-patch-title` profile enters the title controller and plays the Kimagure Temptation opening, the first room investigation and the following café sequence. Select the reviewed `kimaten_patch.exe` with the ordinary `crysirror play` entry point. Detection reads the executable as data and mounts the installation's script, data, layer, music, voice and effect ARC archives under separate asset roots.
 
 ## Native contract
 
@@ -12,9 +12,9 @@ The native title update at 0x493940 staggers the six button entrances by 100 ms.
 
 ## Scope
 
-The New Game branch in MAIN names the opening module at 0xdb0. The profile checks the module digest and decodes the four opening cards and message labels 0 through 141. Each little-endian label points to a 0x19 instruction carrying the matching big-endian message ID. The reader interprets compact hiragana, Shift-JIS, speaker operands and line breaks. It applies the visual and audio cues between successive message waits to the next page. At the end of this segment, label 142 enters the room controller. Its first input wait displays the native room-action artwork for 「見る・調べる」. Investigation hotspots and subsequent branches remain in [SATD](SATD.md).
+The New Game branch in MAIN names the opening module at 0xdb0. The profile checks the module digest and decodes the four opening cards and message labels 0 through 141. Each little-endian label points to a 0x19 instruction carrying the matching big-endian message ID. The reader interprets compact hiragana, Shift-JIS, speaker operands and line breaks. It applies the visual and audio cues between successive message waits to the next page. At the end of this segment, label 142 enters the room controller. Its first input wait displays the native room-action artwork for 「見る・調べる」. The room uses the MES interpreter for action and hotspot dispatch, event flags, library waits and the café transfer. See the [room contract](ROOM_MES.md) and [desktop route evidence](../../docs/validation/silky-kimaten-r22-room-route.md).
 
-Library 13 selects the music track. Native syscall groups 15, 16 and 18 control music stops, effects and speech. The profile routes those resources to three independent shared audio channels. Restoring a reading position reconstructs its background, music, active character and current voice. A one-shot effect that led into that line plays on forward traversal only.
+Library 13 selects the music track. Native syscall groups 15, 16 and 18 control music stops, effects and speech. The profile routes those resources through shared audio with separate music, speech and authored effect lanes. Restoring a reading position reconstructs its background, music, active character and current voice. A one-shot effect that led into that line plays on forward traversal only.
 
 Library 35 selects the character view and authored scale. The shared Eluna puppet service decodes the E-mote model and plays its indexed main pose and difference expression. The adapter samples the authored mouth curve at 60 Hz against the voice playback cursor. The two observed views are prepared on a bounded worker and cached per session. Backgrounds, portraits and messages are presented as separate shared layers.
 
