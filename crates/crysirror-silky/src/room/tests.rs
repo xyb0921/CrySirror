@@ -1,6 +1,8 @@
 use super::*;
 use crate::story::Scene;
 
+mod message_services;
+
 #[test]
 #[ignore = "requires installed Kimaten scripts"]
 fn installed_module_boundary_dispatches_the_cafe_prelude_before_label_zero() -> Result<()> {
@@ -325,6 +327,17 @@ fn installed_first_talk_natural_and_early_advance_reach_the_same_authored_gate()
 #[test]
 #[ignore = "requires installed Kimaten MES, LIB and voice cues"]
 fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() -> Result<()> {
+    run_installed_investigation(false)
+}
+
+#[test]
+#[ignore = "requires installed Kimaten scripts and their Data.arc VO members"]
+fn installed_repeated_inspection_selects_the_other_authored_story_branch() -> Result<()> {
+    run_installed_investigation(true)
+}
+
+fn run_installed_investigation(repeat: bool) -> Result<()> {
+    let _trace = crate::mes::machine::trace::capture_from_env()?;
     let root = std::path::PathBuf::from(std::env::var_os("KIMATEN_SCENE_SCRIPTS").unwrap());
     let cues = std::path::PathBuf::from(std::env::var_os("KIMATEN_ROOM_CUES").unwrap());
     let load = |name: &str| Module::parse(name, std::fs::read(root.join(name))?);
@@ -335,7 +348,12 @@ fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() 
         ..Default::default()
     };
     let mut room = Room::enter(&script, &library, &scene)?;
-    let mut answers = [1, 4, 2, 2, 2, 2, 1, 4, 3].into_iter().peekable();
+    let route: &[i32] = if repeat {
+        &[1, 4, 1, 3, 3, 3, 100, 2, 2, 2, 2, 1, 4, 3]
+    } else {
+        &[1, 4, 2, 2, 2, 2, 1, 4, 3]
+    };
+    let mut answers = route.iter().copied().peekable();
     let mut changes = Vec::new();
     let mut saw_move_dialogue = false;
     let mut saw_wipe = false;
@@ -360,6 +378,17 @@ fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() 
             room.standing_change = None;
         }
         match &room.wait {
+            Wait::CutIn { entering, step } => {
+                assert_eq!(*step, 0);
+                room.wait = Wait::CutIn { entering: *entering, step: 8 };
+                room.reply(&script, &library, None)?;
+            }
+            Wait::MessageFaceFade { steps, .. } => {
+                let len = *steps;
+                let Wait::MessageFaceFade { step, .. } = &mut room.wait else { unreachable!() };
+                *step = len;
+                room.reply(&script, &library, None)?;
+            }
             Wait::ShowNotices => {
                 assert!(room.notebook_acquired());
                 assert_eq!(room.scenario, "01_02.MES");
@@ -405,13 +434,13 @@ fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() 
                     assert_eq!(changes[1].0, 0x298b0);
                     assert!(changes[0].1.contains("TA00_") && changes[0].2.contains("TB01_"));
                     assert!(changes[1].1.contains("TB01_") && changes[1].2.contains("TB00_"));
-                } else if answers.peek() == Some(&3) {
+                } else if answers.len() == 1 && answers.peek() == Some(&3) {
                     assert_eq!(room.wait, Wait::Action([true, true, true, false]));
                     assert_eq!(
                         (100..=106)
                             .map(|i| room.vm.vars.byte(i))
                             .collect::<Vec<_>>(),
-                        [0, 0, 1, 0, 4, 1, 1]
+                        [0, if repeat { 3 } else { 0 }, 1, 0, 4, 1, 1]
                     );
                 }
                 room.reply(
@@ -459,6 +488,60 @@ fn installed_move_requires_the_wall_and_four_talks_then_transfers_to_the_cafe() 
                                 .collect::<Vec<_>>(),
                             [1, 1, 2, 2, 2, 2, 0]
                         );
+                        room = saved;
+                    }
+                    let label = room.label().unwrap();
+                    if label == 215 && repeat {
+                        let before = room.message_face.as_ref().unwrap().scene.clone();
+                        assert!(!room.tick_voice_track(1_000)?);
+                        assert!(!room.tick_voice_track(4_749)?);
+                        assert_eq!(room.message_face.as_ref().unwrap().scene, before);
+                        let mut restored = Room::decode_checkpoint(&room.checkpoint()?)?;
+                        restored.loaded_module = room.loaded_module.clone();
+                        restored.validate(&script, &library)?;
+                        let track = restored.voice_track.as_mut().unwrap();
+                        let name = track.member().to_owned();
+                        let bytes = std::fs::read(cues.join(name.rsplit('/').next().unwrap()))?;
+                        track.bind_source(VoiceTrack::from_bytes(name, &bytes)?)?;
+                        assert!(!restored.tick_voice_track(50_000)?);
+                        assert!(restored.tick_voice_track(50_001)?);
+                        let face = &restored.message_face.as_ref().unwrap().scene;
+                        assert_eq!(face.idle, Some(172));
+                        assert!(!restored.tick_voice_track(50_002)?);
+                        room = restored;
+                    }
+                    if matches!(label, 204 | 205 | 206 | 224 | 237 | 238) {
+                        match label {
+                            204 | 206 | 238 => assert!(room.message_face.is_none()),
+                            205 | 237 => {
+                                let face = room.message_face.as_ref().unwrap();
+                                assert!(face.visible);
+                                assert_eq!(face.scene.face, Some(if label == 205 { 0 } else { 5 }));
+                                assert_eq!(face.scene.pose, Some(if label == 205 { 110 } else { 183 }));
+                            }
+                            224 => assert!(room.scene.portrait.is_some()),
+                            _ => unreachable!(),
+                        }
+                        let mut restored = Room::decode_checkpoint(&room.checkpoint()?)?;
+                        restored.loaded_module = room.loaded_module.clone();
+                        restored.validate(&script, &library)?;
+                        room = restored;
+                    }
+                    if label == 238 {
+                        assert_eq!(room.scene.background, "silky/layer/BG009_00B.AKB");
+                        assert_eq!(room.cut_in_layer.as_deref(), Some("silky/layer/HG020400_01.AKB"));
+                        assert!(!repeat);
+                        assert!(cafe_labels.ends_with(&[Some(234), Some(237), Some(238)]), "scenario waits: {cafe_labels:?}");
+                        assert_eq!((0..6).map(|row| room.entry_status(row)).collect::<Vec<_>>(), [1,1,2,2,2,2]);
+                    }
+                    if label == 242 {
+                        assert!(room.cut_in_layer.is_none());
+                        let branch: Vec<_> = cafe_labels.iter().flatten().copied().filter(|v| (234..=242).contains(v)).collect();
+                        assert_eq!(branch, if repeat {
+                            vec![234, 235, 236, 242]
+                        } else {
+                            vec![234, 237, 238, 239, 240, 241, 242]
+                        });
                         return Ok(());
                     }
                 }

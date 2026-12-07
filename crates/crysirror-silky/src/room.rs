@@ -8,6 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::service::ClientStorage;
 use std::collections::BTreeMap;
 mod checkpoint;
+mod message_face;
+pub(crate) use message_face::MessageFace;
 mod highlight;
 pub(crate) mod notebook;
 mod surface;
@@ -128,6 +130,11 @@ pub(crate) enum Wait {
     AutoRead,
     ShowNotices,
     NotebookHint,
+    LoadCutInSurface(String),
+    PrepareCutInLayer(String),
+    CutIn { entering: bool, step: u8 },
+    MessageFaceLoad,
+    MessageFaceFade { show: bool, step: u8, steps: u8 },
     Surface,
     Frame,
     Message,
@@ -172,6 +179,20 @@ pub(crate) struct Room {
     model: Option<(i32, crate::story::StandingModels)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) standing_change: Option<StandingChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) message_face: Option<MessageFace>,
+    #[serde(default)]
+    face_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) outgoing_face: Option<MessageFace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut_in_surface: Option<String>,
+    #[serde(skip)]
+    pub(crate) cut_in_surface_bounds: Option<[u32; 4]>,
+    #[serde(skip)]
+    pub(crate) cut_in_layer_bounds: Option<[u32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cut_in_layer: Option<String>,
     pending_background: Option<String>,
     staged_background: Option<String>,
     #[serde(skip)]
@@ -239,6 +260,10 @@ impl Room {
             Wait::AutoRead => "auto_read_setting",
             Wait::ShowNotices => "show_notices",
             Wait::NotebookHint => "notebook_hint",
+            Wait::LoadCutInSurface(_) | Wait::PrepareCutInLayer(_) => "cut_in_load",
+            Wait::CutIn { .. } => "cut_in_slide",
+            Wait::MessageFaceLoad => "message_portrait_load",
+            Wait::MessageFaceFade { .. } => "message_portrait_fade",
         };
         serde_json::json!({
             "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
@@ -247,6 +272,11 @@ impl Room {
             "actions":if let Wait::Action(enabled)=&self.wait {Some(enabled)}else{None},
             "map":if let Wait::Hotspot{member,..}=&self.wait {Some(member)}else{None},
             "background":self.scene.background,"portrait":self.scene.portrait,"music":self.scene.music,
+            "cut_in": self.cut_in_layer, "standing_offset": self.scene.standing_offset,
+            "message_portrait":self.message_face.as_ref().map(|face| serde_json::json!({
+                "visible":face.visible, "banks":face.models.banks(), "current":face.scene.portrait,
+                "face":face.scene.face,"overlays":face.scene.overlays,"pose":face.scene.pose,"idle":face.scene.idle
+            })),
             "standing_change":self.standing_change.as_ref().map(|c| serde_json::json!({
                 "pc":c.pc,"step":c.step,"steps":c.steps,"from":c.source.portrait,
                 "outgoing_alpha":c.channel(255,0),"incoming_alpha":c.channel(0,255),
@@ -277,6 +307,13 @@ impl Room {
             voice_track: None,
             model: None,
             standing_change: None,
+            message_face: None,
+            face_generation: 0,
+            outgoing_face: None,
+            cut_in_surface: None,
+            cut_in_surface_bounds: None,
+            cut_in_layer_bounds: None,
+            cut_in_layer: None,
             pending_background: None,
             staged_background: None,
             surface: Default::default(),
@@ -303,6 +340,24 @@ impl Room {
                 3
             }
             (Wait::Frame, None) => 2,
+            (Wait::LoadCutInSurface(path), None) => {
+                self.cut_in_surface = Some(path.clone());
+                3
+            }
+            (Wait::PrepareCutInLayer(path), None) => {
+                self.pending_background = Some(path.clone());
+                3
+            }
+            (Wait::CutIn { entering, step: 8 }, None) => {
+                if !entering { self.cut_in_layer = None; self.cut_in_layer_bounds = None; }
+                2
+            }
+            (Wait::MessageFaceLoad, None) => 4,
+            (Wait::MessageFaceFade { show, step, steps }, None) if step == steps => {
+                if !show { self.message_face = None; }
+                self.outgoing_face = None;
+                2
+            }
             (Wait::ShowNotices | Wait::NotebookHint, None) => 2,
             (Wait::Cover { rgb, reveal, steps, step }, None) if steps == step => {
                 self.cover = (!reveal).then_some(*rgb);
@@ -426,6 +481,57 @@ impl Room {
                             self.wait = Wait::ShowNotices;
                             return Ok(());
                         }
+                        (29, [Bytes(second), Bytes(first), Int(6), Int(10)]) => {
+                            let banks = [
+                                resource(first, "data", ".PSB")?,
+                                resource(second, "data", ".PSB")?,
+                            ];
+                            if !self.message_face.as_ref().is_some_and(|face| face.models.uses(&banks)) {
+                                self.outgoing_face = self.message_face.take().filter(|face| face.visible);
+                                self.face_generation = self.face_generation.checked_add(1).context("message model generation overflow")?;
+                                self.message_face = Some(MessageFace::new(banks, self.face_generation));
+                            }
+                            self.wait = Wait::MessageFaceLoad;
+                            return Ok(());
+                        }
+                        (29, [Int(blush), Int(face), Int(7), Int(10)]) => {
+                            self.message_face.as_mut().context("message expression without model")?
+                                .expression(*face, *blush)?;
+                        }
+                        (29, [Int(arm), Int(16), Int(10)]) => {
+                            self.message_face.as_mut().context("message arm without model")?.arm(*arm)?;
+                        }
+                        (29, [Int(action), Int(op @ (13 | 17)), Int(10)]) => {
+                            let face = self.message_face.as_mut().context("message motion without model")?;
+                            let index = usize::try_from(*action).ok();
+                            if *op == 13 {
+                                face.scene.pose = index;
+                                face.scene.pose_pc = Some(self.vm.pc);
+                                face.scene.idle = None;
+                                face.scene.idle_pc = None;
+                            } else {
+                                face.scene.idle = index;
+                                face.scene.idle_pc = Some(self.vm.pc);
+                            }
+                        }
+                        (29, [Int(9), Int(10)]) => {
+                            let face = self.message_face.as_mut().context("presenting an unloaded message model")?;
+                            if !face.visible {
+                                face.visible = true;
+                                self.wait = Wait::MessageFaceFade {
+                                    show: true, step: 0, steps: if self.outgoing_face.is_some() { 8 } else { 16 },
+                                };
+                                return Ok(());
+                            }
+                        }
+                        (29, [Int(11 | 12), Int(10)]) => {
+                            if args[0] == Int(11) && self.message_face.as_ref().is_some_and(|f| f.visible) {
+                                self.wait = Wait::MessageFaceFade { show: false, step: 0, steps: 16 };
+                                return Ok(());
+                            }
+                            self.message_face = None;
+                            self.outgoing_face = None;
+                        }
                         (29, [Int(15), Int(10)]) => {
                             self.wait = Wait::NotebookHint;
                             return Ok(());
@@ -498,6 +604,26 @@ impl Room {
                                 self.scene.background = source.clone();
                             }
                         }
+                        (19, [Int(2), Bytes(file), Int(1)]) => {
+                            self.wait = Wait::LoadCutInSurface(resource(file, "layer", ".AKB")?);
+                            return Ok(());
+                        }
+                        (29, [Int(0), Int(999)]) => {
+                            self.cut_in_layer = Some(self.cut_in_surface.clone().context("cut-in source surface 2 has not been loaded")?);
+                            self.cut_in_layer_bounds = self.cut_in_surface_bounds;
+                            self.wait = Wait::CutIn { entering: true, step: 0 };
+                            return Ok(());
+                        }
+                        (29, [Int(1), Int(999)]) => {
+                            if self.cut_in_layer.is_some() {
+                                self.wait = Wait::CutIn { entering: false, step: 0 };
+                                return Ok(());
+                            }
+                        }
+                        (29, [Bytes(file), Int(10), Int(12)]) => {
+                            self.wait = Wait::PrepareCutInLayer(resource(file, "layer", ".AKB")?);
+                            return Ok(());
+                        }
                         (19, [Int(0), Int(6), Int(0), Int(0), Int(0), Int(720), Int(1280), Int(0), Int(0), Int(3)])
                             if matches!(self.surface, surface::SurfaceTask::Released) => {
                             self.scene.background = self.staged_background.clone().context("missing surface 6")?;
@@ -523,7 +649,7 @@ impl Room {
                         // Finish the background preparation. In this path its full
                         // surface has already been copied by 19/3 under the cover.
                         (29, [Int(11), Int(12)]) if self.pending_background.as_ref()
-                            .is_none_or(|path| path == &self.scene.background) => {
+                            .is_none_or(|path| path == &self.scene.background || Some(path) == self.cut_in_layer.as_ref()) => {
                             self.pending_background = None;
                         }
                         (29, [Int(2), Int(12)]) => {
@@ -559,6 +685,7 @@ impl Room {
                             ]);
                             self.scene.scale = u8::try_from(*scale)?;
                             self.scene.standing_plane = *plane as u8;
+                            self.scene.standing_offset = [0, 0];
                             self.scene.pose = None;
                             self.scene.idle = None;
                             self.scene.pose_pc = None;
@@ -579,6 +706,12 @@ impl Room {
                             if let Some((_, m)) = self.model.as_mut().filter(|(p, _)| p == plane) {
                                 m.expression(*face, *blush)?;
                                 m.publish(&mut self.scene);
+                            }
+                        }
+                        (29, [Int(dy), Int(dx), Int(plane), Int(8), Int(40)]) => {
+                            if self.model.as_ref().is_some_and(|(p, _)| p == plane) {
+                                let [x, y] = self.scene.standing_offset;
+                                self.scene.standing_offset = [x.wrapping_add(*dx), y.wrapping_add(*dy)];
                             }
                         }
                         (29, [Int(arm), Int(plane), Int(14), Int(40)]) => {
@@ -643,10 +776,10 @@ impl Room {
                             return Ok(());
                         }
                         _ => bail!(
-                            "{}:{:#x} label {:?}: unsupported syscall {id}, arguments {args:?}",
+                            "{}:{:#x} label {:?}: unsupported syscall {id}, execution state {}",
                             self.vm.module_name(script, library),
                             self.vm.pc,
-                            self.vm.label
+                            self.vm.label, self.vm.context()
                         ),
                     }
                     self.vm.complete(args.len(), result)?;

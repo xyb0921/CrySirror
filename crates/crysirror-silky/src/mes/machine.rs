@@ -181,7 +181,33 @@ pub(crate) struct Machine {
     fault: Option<String>,
 }
 
+#[cfg(test)]
+pub(crate) mod trace;
+
 impl Machine {
+    /// Bound diagnostics even for an untrusted script that fills every stack slot.
+    pub(crate) fn context(&self) -> serde_json::Value {
+        use serde_json::json;
+        let brief = |v: &Value| match v {
+            Value::Int(n) => json!(n),
+            Value::Bytes(b) => json!({"bytes": b.len(), "prefix": &b[..b.len().min(32)]}),
+        };
+        let tail = self.stack.len().saturating_sub(12);
+        json!({
+            "label": self.label, "pc": self.pc, "pending": self.pending,
+            "stack_depth": self.stack.len(), "stack_tail": self.stack[tail..].iter().map(brief).collect::<Vec<_>>(),
+            "calls": self.frames.iter().map(|f| json!({"function": f.id, "return_pc": f.return_to,
+                "base": f.base, "local_count": f.locals.len(),
+                "locals": f.locals.iter().take(8).map(brief).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "byte_variables": self.vars.bytes.iter().take(32).collect::<Vec<_>>(),
+            "word_variables": self.vars.words.iter().take(16).collect::<Vec<_>>(),
+            "value_variables": self.vars.values.each_ref().map(|bank| bank.iter().take(8)
+                .map(|(k,v)| (*k,brief(v))).collect::<Vec<_>>()),
+            "extended_bytes": self.vars.extended_bytes.iter().take(16).collect::<Vec<_>>(),
+            "record_keys": self.vars.records.keys().take(32).collect::<Vec<_>>(),
+        })
+    }
+
     pub(crate) fn new(pc: usize) -> Self {
         Self {
             pc,
@@ -410,7 +436,11 @@ impl Machine {
         if let Some(error) = &self.fault {
             bail!("{error}");
         }
-        let result = self.run_until_event(scenario, library, budget);
+        let result = self.run_until_event(scenario, library, budget).map_err(|error| {
+            let detail = format!("{error} ({} MES execution state {})",
+                                 self.module_name(scenario, library), self.context());
+            error.context(detail)
+        });
         if let Err(error) = &result {
             self.fault = Some(format!("{error:#}"));
         }
@@ -450,9 +480,11 @@ impl Machine {
                 );
             }
             let frame = self.frames.last().map(|f| f.id);
+            #[cfg(test)]
+            trace::instruction(self, module.name(), ins, frame)?;
             let step = self.execute(ins, next, library).with_context(|| format!(
-                "{}:{pc:#x}: opcode {:#04x}, immediate {}, label {:?}, function {frame:?}, operands {:?}",
-                module.name, ins.op, ins.integer, self.label, self.arguments()
+                "{}:{pc:#x}: opcode {:#04x}, immediate {}, label {:?}, function {frame:?}",
+                module.name, ins.op, ins.integer, self.label
             ))?;
             if let Some(event) = step {
                 return Ok(event);

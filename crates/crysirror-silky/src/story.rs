@@ -32,11 +32,14 @@ pub struct Scene {
     /// Standing plane from group 40. Opening and Viewer use plane zero.
     #[serde(default)]
     pub(crate) standing_plane: u8,
+    /// Native group 40/8 adds these logical pixels to the current plane origin.
+    #[serde(default)]
+    pub(crate) standing_offset: [i32; 2],
 }
 
 impl Scene {
     pub(crate) fn standing_x(&self) -> f32 {
-        match self.standing_plane {
+        self.standing_offset[0] as f32 + match self.standing_plane {
             1 => -400.,
             2 | 3 => 400.,
             _ => 0.,
@@ -45,7 +48,7 @@ impl Scene {
     /// Story and Viewer create these standing models about the same scaled pivot.
     pub fn model_origin_y(&self) -> f32 {
         let scale = f32::from(self.scale) / 100.;
-        super::profile::CANVAS[1] as f32 * 0.5 + ((1. - scale) * -50. + scale * 400.).trunc()
+        self.standing_offset[1] as f32 + super::profile::CANVAS[1] as f32 * 0.5 + ((1. - scale) * -50. + scale * 400.).trunc()
     }
 }
 

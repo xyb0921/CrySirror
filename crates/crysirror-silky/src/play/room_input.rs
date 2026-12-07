@@ -136,6 +136,44 @@ impl Play {
         }
         let skip = self.forward == Forward::All
             || input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip;
+        if let Wait::LoadCutInSurface(path) | Wait::PrepareCutInLayer(path) = &room.wait {
+            let storage = host.storage(client)?;
+            let images = host.image_metadata(client)?;
+            let path = path.clone();
+            self.io = Some(pool.spawn(move |cancel| {
+                cancel.check()?;
+                let size = images.size(&path).with_context(|| format!("reading cut-in surface {path}"))?;
+                ensure!(size == crate::profile::CANVAS, "unexpected cut-in surface dimensions {size:?}");
+                cancel.check()?;
+                let bounds = crate::profile::cut_in_bounds(storage.as_ref(), &path)?;
+                Ok(Completion::RoomCutInReady(path, bounds))
+            })?);
+            return Ok(());
+        }
+        if let Wait::CutIn { entering, step } = room.wait {
+            if step < 8 {
+                self.room.as_mut().unwrap().wait = Wait::CutIn { entering, step: if skip { 8 } else { step + 1 } };
+                self.dirty = true;
+                return Ok(());
+            }
+            self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
+        if matches!(room.wait, Wait::MessageFaceLoad | Wait::MessageFaceFade { .. }) {
+            let face = room.message_face.as_ref().context("message portrait wait without a model")?;
+            if !self.message_faces.ready(face) { return Ok(()); }
+            if let Wait::MessageFaceFade { show, step, steps } = room.wait {
+                if show && !self.message_faces.presented(face) { return Ok(()); }
+                if step < steps {
+                    self.room.as_mut().unwrap().wait = Wait::MessageFaceFade {
+                        show, step: if skip { steps } else { step + 1 }, steps,
+                    };
+                    return Ok(());
+                }
+            }
+            self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
         if room.wait == Wait::ShowNotices {
             self.room_notices
                 .extend(crate::room::notebook::present_notices(&room.notices, now));
@@ -341,6 +379,9 @@ impl Play {
             return Ok(false);
         }
         let room = self.room.as_ref().context("missing room")?;
+        if room.message_face.as_ref().is_some_and(|face| face.visible && !self.message_faces.presented(face)) {
+            return Ok(false);
+        }
         let page = room.page.as_ref().context("message wait without a page")?;
         let total = page.text.chars().count();
         let elapsed = now.saturating_sub(self.entered);

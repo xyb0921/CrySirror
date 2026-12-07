@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 mod room_history;
 mod room_input;
 mod room_standing;
+mod message_face;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -103,6 +104,7 @@ enum Completion {
     RoomVoice(crate::room::VoiceTrack),
     RoomMouth(Vec<f32>),
     RoomHistory(usize, Box<crate::room::Room>),
+    RoomCutInReady(String, [u32; 4]),
     RecallMenu(crate::dynamic_cg::Menu),
     RecallPages(crate::dynamic_cg::Segment),
     GalleryOpened(crate::gallery::Seen),
@@ -142,6 +144,7 @@ pub struct Play {
     pub(crate) previous_portrait: super::portrait::Portrait,
     previous_recall_page: Option<usize>,
     room_pair_pc: Option<usize>,
+    message_faces: message_face::Players,
     pub(crate) remember_recall_exit: bool,
     pub screen: Screen,
     pub sound: super::sound::Sound,
@@ -200,6 +203,7 @@ impl Default for Play {
             recall_ramp: None,
             previous_portrait: super::portrait::Portrait::alternate_plane(),
             room_pair_pc: None,
+            message_faces: Default::default(),
             previous_recall_page: None,
             remember_recall_exit: false,
             screen: Screen::Title,
@@ -487,6 +491,17 @@ impl Play {
     ) -> Result<()> {
         self.dirty = true;
         match result {
+            Ok(Completion::RoomCutInReady(path, bounds)) => {
+                let room = self.room.as_mut().context("missing room after cut-in decode")?;
+                ensure!(matches!(&room.wait, crate::room::Wait::LoadCutInSurface(name)
+                    | crate::room::Wait::PrepareCutInLayer(name) if name == &path),
+                    "cut-in preparation no longer matches the suspended call");
+                if matches!(room.wait, crate::room::Wait::LoadCutInSurface(_)) {
+                    room.cut_in_surface_bounds = Some(bounds);
+                }
+                room.reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
             Ok(Completion::RoomRule(rule, image)) => {
                 ensure!(self.room.as_ref().and_then(|room| room.surface_tween())
                     .is_some_and(|(_, tween)| tween.rule == rule) && self.room_rule.is_none(),
@@ -582,6 +597,8 @@ impl Play {
     }
 
     fn restore_room(&mut self, room: crate::room::Room, now: u64) {
+        self.message_faces.invalidate();
+        self.message_hidden = false;
         self.goto(Screen::Investigation, now);
         self.visible = room.page.as_ref().map_or(0, |page| page.text.chars().count());
         self.new_speech = room.page.as_ref().map(|_| true);
@@ -740,6 +757,10 @@ impl Play {
             self.sound.voice(host, client, None, false)?;
             self.voice_repeat = false;
         }
+        self.message_faces.update(
+            self.room.as_ref(), self.screen == Screen::Investigation && !self.message_hidden,
+            self.settings.stand_animation, self.new_speech.is_none(), host, client, pool,
+        )?;
         self.prepare_room_standing(host, client, pool)?;
         let model = if self.screen == Screen::Recall {
             self.recall_pages.get(self.recall_at)

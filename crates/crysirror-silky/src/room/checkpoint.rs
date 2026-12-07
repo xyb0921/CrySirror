@@ -60,6 +60,13 @@ impl Room {
                 &format!("silky/script/{}", self.scenario),
             )?));
         }
+        self.cut_in_surface_bounds = self.cut_in_surface.as_deref().map(|path|
+            crate::profile::cut_in_bounds(storage, path)).transpose()?;
+        self.cut_in_layer_bounds = if self.cut_in_layer == self.cut_in_surface {
+            self.cut_in_surface_bounds
+        } else {
+            self.cut_in_layer.as_deref().map(|path| crate::profile::cut_in_bounds(storage, path)).transpose()?
+        };
         if let Some(track) = &mut self.voice_track {
             ensure!(
                 matches!(self.wait, Wait::Message),
@@ -123,9 +130,21 @@ impl Room {
             .pending_background
             .iter()
             .chain(&self.staged_background)
+            .chain(&self.cut_in_surface)
+            .chain(&self.cut_in_layer)
         {
             check_asset(path, "layer", ".AKB")?;
         }
+        ensure!(self.message_face.as_ref().is_none_or(|face|
+            face.generation != 0 && face.generation == self.face_generation),
+            "invalid saved message portrait generation");
+        for face in self.message_face.iter().chain(self.outgoing_face.iter()) {
+            face.validate()?;
+            for pc in [face.scene.pose_pc, face.scene.idle_pc].into_iter().flatten() {
+                ensure!(scenario.fetch(pc)?.0.op == 0x18, "invalid saved message motion PC");
+            }
+        }
+        ensure!(self.outgoing_face.is_none(), "unfinished message transition in stable checkpoint");
         if let Some((plane, model)) = &self.model {
             ensure!((0..4).contains(plane), "invalid saved standing plane");
             model.validate()?;

@@ -49,7 +49,10 @@ fn advance_pose(
 }
 #[derive(Default)]
 pub struct Portrait {
-    alternate_plane: bool,
+    plane: u8,
+    // Message-window banks continue evaluating while only the selected bank draws.
+    sample_only: bool,
+    layer_present: bool,
     cache: BTreeMap<String, Model>,
     pending: Option<(String, Task<Prepared>)>,
     shown: Option<String>,
@@ -73,10 +76,43 @@ pub struct Portrait {
 }
 impl Portrait {
     pub(crate) fn alternate_plane() -> Self {
-        Self { alternate_plane: true, ..Default::default() }
+        Self { plane: 1, ..Default::default() }
+    }
+    pub(crate) fn message_plane(slot: u8) -> Self {
+        Self { plane: 2 + slot, ..Default::default() }
+    }
+    pub(crate) fn contains(&self, member: &str) -> bool {
+        self.cache.contains_key(member)
+    }
+    pub(crate) fn release(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        self.pending.take();
+        self.shown = None;
+        if self.layer_present {
+            host.submit_engine(client, 1, &serde_json::to_vec(&json!({
+                "layers":[{"op":"remove","id":self.layer()}]
+            }))?)?;
+        }
+        self.layer_present = false;
+        for model in std::mem::take(&mut self.cache).into_values() {
+            for texture in model.textures { host.release_image_resource(client, &texture)?; }
+        }
+        self.action_label = None;
+        self.face_label = None;
+        self.overlays = [None, None];
+        Ok(())
+    }
+    pub(crate) fn set_sampling_only(&mut self, hidden: bool) {
+        self.sample_only = hidden;
+    }
+    pub(crate) fn message_composition(&self, host: &mut dyn HostServices, client: ClientId, previous: bool, alpha: u8) -> Result<()> {
+        host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[
+            {"op":"set_order","id":self.layer(),"order":[22,if previous {1} else {2}]},
+            {"op":"set_opacity","id":self.layer(),"opacity":alpha}
+        ]}))?)?;
+        Ok(())
     }
     fn layer(&self) -> u32 {
-        LAYER + u32::from(self.alternate_plane)
+        LAYER + u32::from(self.plane)
     }
     pub(crate) fn move_behind_incoming(&self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
         host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[{
@@ -119,14 +155,16 @@ impl Portrait {
         let wanted = scene.and_then(|scene| scene.portrait.as_deref());
         let cg_generation = scene.and_then(|scene| scene.cg_load_pc);
         let replacing_cg = self.cg_generation.is_some() && self.cg_generation != cg_generation;
-        if (self.shown.as_deref() != wanted || replacing_cg) && self.shown.is_some() {
+        let rebind = self.shown.as_deref() != wanted || replacing_cg;
+        if self.layer_present && (rebind || self.sample_only) {
             host.submit_engine(
                 client,
                 1,
                 &serde_json::to_vec(&json!({"layers":[{"op":"remove","id":layer}]}))?,
             )?;
-            self.shown = None;
+            self.layer_present = false;
         }
+        if rebind { self.shown = None; }
         if replacing_cg {
             self.pending.take();
             for model in std::mem::take(&mut self.cache).into_values() {
@@ -141,8 +179,8 @@ impl Portrait {
             let (path, _) = self.pending.take().unwrap();
             let mut textures = Vec::new();
             for (w, h, pixels) in prepared.textures {
-                let slot = self.texture_slot.checked_mul(2)
-                    .and_then(|n| n.checked_add(0x5200_0000 + u32::from(self.alternate_plane)))
+                let slot = self.texture_slot.checked_mul(8)
+                    .and_then(|n| n.checked_add(0x5200_0000 + u32::from(self.plane)))
                     .context("Silky portrait texture handles exhausted")?;
                 match host.upload_rgba(client, slot, w, h, &pixels) {
                     Ok(id) => textures.push(id.relative().to_owned()),
@@ -205,6 +243,7 @@ impl Portrait {
         };
         let scene = scene.context("portrait scene missing")?;
         let changed = self.shown.is_none();
+        let create_layer = !self.sample_only && !self.layer_present;
         let (now, elapsed) = playback_sample(
             self.last_ms,
             host.presentation_time_ms(),
@@ -229,7 +268,10 @@ impl Portrait {
         let view = viewer.map(|v| (v.revision, v.zoom));
         let [width, height] = super::profile::CANVAS;
         let scale = f32::from(scene.scale) / 100.;
-        let coord = if cg_generation.is_some() {
+        let coord = if self.plane >= 2 {
+            // CMesWnd supplies this position directly, bypassing the standing-plane pivot.
+            [-542., 400.]
+        } else if cg_generation.is_some() {
             super::dynamic_cg::initial_placement(&model.puppet)?
         } else {
             let origin_y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
@@ -299,11 +341,11 @@ impl Portrait {
         self.applied = expression;
         // Eye and secondary-motion controllers keep ticking between MES messages,
         // including after a non-looping expression has settled.
-        if !animate && !updated {
+        if !animate && !updated && !create_layer {
             self.last_ms = now;
             return Ok(());
         }
-        if !updated && now >= self.last_ms && elapsed < 16 {
+        if !updated && !create_layer && now >= self.last_ms && elapsed < 16 {
             return Ok(());
         }
         if cg_generation.is_none() && (changed || mouth_changed) {
@@ -313,21 +355,23 @@ impl Portrait {
         model.puppet.set_windows_player_rgb([self.player_gain.unwrap_or(128); 3]);
         self.applied_gain = self.player_gain;
         advance_pose(&mut model.puppet, elapsed, &mut self.action_label, &mut self.pending_idle)?;
+        self.last_ms = now;
+        self.last_view = view;
+        self.animation = animate;
+        self.shown = Some(path.to_owned());
+        if self.sample_only { return Ok(()); }
         let mut frame = model.puppet.frame_on_canvas([width as f32, height as f32])?;
         frame.stored_rgb = true;
         frame.coverage_masks = true;
         frame.textures = model.textures.clone();
-        if changed {
+        if create_layer {
             let rect = [0, 0, width, height];
             host.submit_engine(client,1,&serde_json::to_vec(&json!({"layers":[{"op":"put","layer":{
                 "id":layer,"order":[20,if cg_generation.is_some() { 2 } else { 1 }],"rect":rect,"blend":{"stored_byte":{"mode":"alpha_over255"}},
                 "paint":{"kind":"solid","color":[0,0,0,0]}}}]}))?)?;
         }
         host.present_puppet_frame(client, layer, &serde_json::to_vec(&frame)?)?;
-        self.last_ms = now;
-        self.last_view = view;
-        self.animation = animate;
-        self.shown = Some(path.to_owned());
+        self.layer_present = true;
         Ok(())
     }
 }

@@ -11,6 +11,7 @@ const LIMIT: usize = 128;
 
 #[derive(Debug)]
 struct Cue {
+    message_window: bool,
     enabled: bool,
     next: Option<usize>,
     time: u32,
@@ -38,7 +39,7 @@ fn parse(mut bytes: &[u8]) -> Result<Vec<Cue>> {
     let mut linked = vec![false; count];
     for i in 0..count {
         let kind = integer(&mut bytes)?;
-        ensure!(kind == 3, "unsupported VO event type {kind} at record {i}");
+        ensure!(matches!(kind, 3 | 4), "unsupported VO event type {kind} at record {i}");
         let enabled = integer(&mut bytes)?;
         ensure!(
             enabled == i32::from(!linked[i]),
@@ -93,6 +94,7 @@ fn parse(mut bytes: &[u8]) -> Result<Vec<Cue>> {
             *name = field[..end].to_vec();
         }
         events.push(Cue {
+            message_window: kind == 4,
             enabled: enabled != 0,
             next,
             time,
@@ -208,12 +210,33 @@ impl Cue {
             resource_name(&self.banks[0], "data", ".PSB")?,
             resource_name(&self.banks[1], "data", ".PSB")?,
         ];
+        if self.message_window {
+            let face = room.message_face.as_mut().context("message VO without a loaded portrait")?;
+            ensure!(face.models.uses(&banks), "message VO refers to different expression banks");
+            if self.face >= 0 { face.models.cue_expression(self.face, self.blush)?; }
+            if self.arm >= 0 { face.models.arm(self.arm)?; }
+            face.publish_expression();
+            if let Ok(action) = usize::try_from(self.pose)
+                && face.scene.pose != Some(action)
+            {
+                face.scene.pose = Some(action);
+                face.scene.pose_pc = Some(room.vm.pc);
+                face.scene.idle = None;
+                face.scene.idle_pc = None;
+            }
+            if let Ok(idle) = usize::try_from(self.idle) {
+                face.scene.idle = Some(idle);
+                face.scene.idle_pc = Some(room.vm.pc);
+            }
+            return Ok(());
+        }
         if !room
             .model
             .as_ref()
             .is_some_and(|(p, m)| *p == self.plane && m.uses(&banks))
         {
             room.model = Some((self.plane, crate::story::StandingModels::new(banks)));
+            room.scene.standing_offset = [0, 0];
             room.scene.pose = None;
             room.scene.idle = None;
             room.scene.pose_pc = None;
@@ -251,6 +274,16 @@ impl Cue {
     fn record(&self, room: &mut Room) -> Result<()> {
         use Value::Int;
         let vars = &mut room.vm.vars;
+        if self.message_window {
+            // The native type-4 writer rebuilds keys 90..96 at slot zero.
+            for group in 90..=96 { vars.replace_record(group, 0, None)?; }
+            vars.replace_record(90, 0, Some(self.banks.iter().cloned().map(Value::Bytes).collect()))?;
+            for (group, value) in [(91, self.face), (93, self.arm), (92, self.blush),
+                                   (94, self.pose), (95, self.idle)] {
+                if value != -1 { vars.replace_record(group, 0, Some(vec![Int(value)]))?; }
+            }
+            return Ok(());
+        }
         let plane = self.plane as u16;
         for group in [32, 35, 34, 36, 38, 39, 40, 37, 41] {
             vars.replace_record(group, plane, None)?;

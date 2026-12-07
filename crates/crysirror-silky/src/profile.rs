@@ -151,9 +151,9 @@ fn buttons(area: &[u8], positions: &[u8], sizes: &[u8], atlas: [u32; 2]) -> Resu
         .collect()
 }
 
-pub(crate) fn dimensions(storage: &dyn ClientStorage, path: &str) -> Result<[u32; 2]> {
+fn akb_header<const N: usize>(storage: &dyn ClientStorage, path: &str) -> Result<[u8; N]> {
     let image = storage.open_asset(&VfsPath::new(Mount::Asset, path)?)?;
-    let mut head = [0; 8];
+    let mut head = [0; N];
     let mut offset = 0;
     while offset < head.len() {
         let n = image.read_at(offset as u64, &mut head[offset..])?;
@@ -163,11 +163,52 @@ pub(crate) fn dimensions(storage: &dyn ClientStorage, path: &str) -> Result<[u32
         );
         offset += n;
     }
-    ensure!(&head[..4] == b"AKB ", "expected native title AKB at {path}");
+    ensure!(&head[..4] == b"AKB ", "expected native AKB at {path}");
+    Ok(head)
+}
+
+pub(crate) fn dimensions(storage: &dyn ClientStorage, path: &str) -> Result<[u32; 2]> {
+    let head = akb_header::<8>(storage, path)?;
     Ok([
         u16::from_le_bytes([head[4], head[5]]) as u32,
         u16::from_le_bytes([head[6], head[7]]) as u32,
     ])
+}
+
+/// Destination rectangle written by a script-directed AKB surface load.
+pub(crate) fn cut_in_bounds(storage: &dyn ClientStorage, path: &str) -> Result<[u32; 4]> {
+    check_asset(path, "layer", ".AKB")?;
+    cut_in_header_bounds(&akb_header::<32>(storage, path)?)
+}
+
+fn cut_in_header_bounds(header: &[u8; 32]) -> Result<[u32; 4]> {
+    let size = [u16::from_le_bytes([header[4],header[5]]), u16::from_le_bytes([header[6],header[7]])];
+    ensure!(size.map(u32::from) == CANVAS, "cut-in logical canvas does not match the profile");
+    let [left, top, right, bottom] = [16, 20, 24, 28].map(|at| u32::from_le_bytes(header[at..at+4].try_into().unwrap()));
+    ensure!(left < right && top < bottom && right <= CANVAS[0] && bottom <= CANVAS[1], "invalid cut-in source rectangle");
+    Ok([left, top, right-left, bottom-top])
+}
+
+#[cfg(test)]
+mod cut_in_tests {
+    use super::*;
+
+    #[test]
+    fn cut_in_blits_only_the_coded_rectangle_of_a_24_bit_canvas() {
+        let mut header = [0; 32];
+        header[..4].copy_from_slice(b"AKB ");
+        header[4..6].copy_from_slice(&1280u16.to_le_bytes());
+        header[6..8].copy_from_slice(&720u16.to_le_bytes());
+        header[11] = 0xc0;
+        for (i, value) in [12u32, 15, 1264, 606].into_iter().enumerate() {
+            header[16 + i * 4..20 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        assert_eq!(cut_in_header_bounds(&header).unwrap(), [12, 15, 1252, 591]);
+        for right in [12u32, 11, 1281, u32::MAX] {
+            header[24..28].copy_from_slice(&right.to_le_bytes());
+            assert!(cut_in_header_bounds(&header).is_err());
+        }
+    }
 }
 
 pub struct Area {

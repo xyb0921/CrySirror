@@ -97,6 +97,15 @@ pub const LOG_ROWS: usize = 5;
 mod tests {
     use super::*;
     #[test]
+    fn cut_in_enters_from_the_right_and_exits_to_the_left() {
+        assert_eq!(cut_in_sample(true, 0), (1280, 0));
+        assert_eq!(cut_in_sample(true, 4), (640, 127));
+        assert_eq!(cut_in_sample(true, 8), (0, 255));
+        assert_eq!(cut_in_sample(false, 0), (0, 255));
+        assert_eq!(cut_in_sample(false, 4), (-640, 128));
+        assert_eq!(cut_in_sample(false, 8), (-1280, 0));
+    }
+    #[test]
     fn hotspot_tint_blends_in_the_stored_background_space() {
         let mut view = View(BTreeMap::new());
         view.room_highlight([3, 5, 9, 11], "mask");
@@ -120,6 +129,15 @@ pub fn hide_message_at(x: i32, y: i32) -> bool {
     (1227..1260).contains(&x) && (560..593).contains(&y)
 }
 
+fn cut_in_sample(entering: bool, step: u8) -> (i32, u8) {
+    let t = i32::from(step.min(8));
+    if entering {
+        ((8 - t) * 160, (255 * t / 8) as u8)
+    } else {
+        (-t * 160, (255 - 255 * t / 8) as u8)
+    }
+}
+
 struct View(BTreeMap<u32, Value>);
 impl View {
     fn layer(&mut self, id: u32, r: Rect, paint: Value, uv: Option<[f32; 4]>) -> &mut Value {
@@ -127,6 +145,25 @@ impl View {
     }
     fn pic(&mut self, id: u32, r: Rect, asset: &str) {
         self.layer(id, r, json!({"kind":"image","asset":asset}), None);
+    }
+    fn cut_in(&mut self, room: &crate::room::Room) {
+        let Some((asset, [left, top, width, height])) = room.cut_in_layer.as_ref().zip(room.cut_in_layer_bounds) else { return };
+        let (x, opacity) = match room.wait {
+            crate::room::Wait::CutIn { entering, step } => cut_in_sample(entering, step),
+            _ => (0, 255),
+        };
+        // Service 19/1 writes only the coded rectangle into surface 2.
+        // The shared decoder correctly supplies opaque padding for a 24-bit AKB;
+        // that padding is outside the script blit and must not cover the room.
+        self.0.get_mut(&20).unwrap()["layer"]["order"] = json!([19, 0]);
+        let uv = [left as f32 / 1280., top as f32 / 720.,
+                  (left + width) as f32 / 1280., (top + height) as f32 / 720.];
+        let op = self.layer(88, [left, top, width, height],
+                            json!({"kind":"image","asset":asset}), Some(uv));
+        op["layer"]["order"] = json!([20, 0]);
+        op["layer"]["rect"][0] = json!(i64::from(left) + i64::from(x));
+        op["layer"]["opacity"] = json!(opacity);
+        op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
     }
     fn room_highlight(&mut self, r: Rect, asset: &str) {
         let op = self.layer(21, r, json!({"kind":"image","asset":asset}), None);
@@ -281,6 +318,9 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         Screen::Story | Screen::Recall => {
             let page = if let Some(page)=room_page {page} else if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
             v.pic(20, FULL, &page.scene.background);
+            if room_page.is_some() && let Some(room) = &p.room {
+                v.cut_in(room);
+            }
             if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
                 return v.0;
             }
@@ -441,6 +481,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         Screen::Investigation => {
             let Some(room)=p.room.as_ref() else {return v.0;};
             v.pic(20, FULL, &room.scene.background);
+            v.cut_in(room);
             if let Some((background, tween)) = room.surface_tween() {
                 if let Some((_, path)) = &p.room_rule {
                     let op = v.layer(21, FULL, json!({"kind":"image","asset":background}), None);
