@@ -420,6 +420,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reading_panels_retain_only_their_own_investigation_clock() {
+        for panel in [Screen::Settings, Screen::Notebook, Screen::Backlog, Screen::Save, Screen::Load] {
+            assert!(panel.runs_investigation_events(Screen::Investigation));
+            assert!(!panel.runs_investigation_events(Screen::Story));
+        }
+        assert!(!Screen::Title.runs_investigation_events(Screen::Investigation));
+        assert!(Screen::Investigation.runs_investigation_events(Screen::Title));
+    }
+
+    #[test]
     fn investigation_panels_return_to_the_running_interpreter() {
         let mut play = Play::default();
         play.screen = Screen::Investigation;

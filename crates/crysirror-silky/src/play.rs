@@ -38,6 +38,13 @@ pub enum Screen {
     Investigation,
     Notebook,
 }
+impl Screen {
+    fn runs_investigation_events(self, parent: Self) -> bool {
+        self == Self::Investigation || parent == Self::Investigation
+            && matches!(self, Self::Settings | Self::Notebook | Self::Backlog | Self::Save | Self::Load)
+    }
+}
+
 #[derive(Default, PartialEq, Eq, Copy, Clone, Debug)]
 pub enum Forward {
     #[default]
@@ -399,7 +406,7 @@ impl Play {
         !self.quick.is_empty() || self.slots.iter().any(|s| matches!(s, Slot::At(_) | Slot::Room(_)))
     }
     fn goto(&mut self, s: Screen, now: u64) {
-        if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
+        if !s.runs_investigation_events(self.parent) && let Some(room) = &mut self.room {
             room.suspend_voice_clock();
         }
         if self.screen == Screen::Recall && s != Screen::Recall {
@@ -705,6 +712,14 @@ impl Play {
         self.persist_read(host, client, pool)?;
         self.sound.poll(host, client)?;
         self.sound.update_gains(host, client, &self.settings)?;
+        // The original keeps the waiting message's event controller live behind
+        // reading panels. Only the investigation screen presents that scene.
+        if self.new_speech.is_none() && self.screen.runs_investigation_events(self.parent)
+            && let Some(room) = &mut self.room && room.page.is_some()
+            && room.tick_voice_track(now)? && self.screen == Screen::Investigation
+        {
+            self.dirty = true;
+        }
         let last_screen = self.screen;
         if let Some(io) = self.io.as_mut() {
             let result = match io.try_take() {
@@ -715,10 +730,6 @@ impl Play {
             self.io = None;
             self.storage_complete(now, result, title, host, client, pool)?;
         } else if self.new_speech.is_none() {
-            if self.screen == Screen::Investigation && let Some(room) = &mut self.room
-                && room.page.is_some() && room.tick_voice_track(now)? {
-                self.dirty = true;
-            }
             if self.confirmed_action.is_none() {
                 self.input(title, host, client, pool, input, now)?;
             }
