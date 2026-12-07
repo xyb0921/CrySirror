@@ -10,6 +10,20 @@ use std::collections::BTreeMap;
 
 const LAYER: u32 = 90;
 
+/// The host plane number only namespaces layer IDs and uploaded textures.
+/// A message bank has a fixed window origin. CG players use their PSB bounds.
+fn coordinates(
+    fixed: Option<[f32; 2]>,
+    scene: &super::story::Scene,
+    viewer: Option<&super::viewer::Viewer>,
+    cg_origin: impl FnOnce() -> Result<[f32; 2]>,
+) -> Result<[f32; 2]> {
+    if let Some(origin) = fixed { return Ok(origin); }
+    if scene.cg_load_pc.is_some() { return cg_origin(); }
+    let y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
+    Ok([scene.standing_x(), y - super::profile::CANVAS[1] as f32 * 0.5])
+}
+
 // Bound the native 1.1-tick procedural substeps in a single VM visit. A
 // continuing model retains its playback cursor and consumes the rest later.
 const MAX_PLAYBACK_STEP_MS: u64 = 10_000;
@@ -50,6 +64,7 @@ fn advance_pose(
 #[derive(Default)]
 pub struct Portrait {
     plane: u8,
+    fixed_origin: Option<[f32; 2]>,
     // Message-window banks continue evaluating while only the selected bank draws.
     sample_only: bool,
     layer_present: bool,
@@ -82,7 +97,7 @@ impl Portrait {
         Self { plane: 6 + slot as u8, ..Default::default() }
     }
     pub(crate) fn message_plane(slot: u8) -> Self {
-        Self { plane: 2 + slot, ..Default::default() }
+        Self { plane: 2 + slot, fixed_origin: Some([-542., 400.]), ..Default::default() }
     }
     pub(crate) fn contains(&self, member: &str) -> bool {
         self.cache.contains_key(member)
@@ -283,15 +298,9 @@ impl Portrait {
         let view = viewer.map(|v| (v.revision, v.zoom));
         let [width, height] = super::profile::CANVAS;
         let scale = f32::from(scene.scale) / 100.;
-        let coord = if self.plane >= 2 {
-            // CMesWnd supplies this position directly, bypassing the standing-plane pivot.
-            [-542., 400.]
-        } else if cg_generation.is_some() {
-            super::dynamic_cg::initial_placement(&model.puppet)?
-        } else {
-            let origin_y = viewer.map_or_else(|| scene.model_origin_y(), |v| v.model_origin_y());
-            [scene.standing_x(), origin_y - height as f32 * 0.5]
-        };
+        let coord = coordinates(self.fixed_origin, scene, viewer, || {
+            super::dynamic_cg::initial_placement(&model.puppet)
+        })?;
         let moved = model.puppet.set_placement(coord, scale)?;
         let view_changed = view != self.last_view;
         let replay = viewer.is_some() && view.map(|v| v.0) != self.last_view.map(|v| v.0);
@@ -394,6 +403,21 @@ impl Portrait {
 #[cfg(test)]
 mod tests {
     use super::playback_sample;
+
+    #[test]
+    fn main_and_recall_cg_planes_share_the_asset_origin_and_message_banks_keep_their_anchor() -> anyhow::Result<()> {
+        let scene = crate::story::Scene { cg_load_pc: Some(42), ..Default::default() };
+        for player in [super::Portrait::default(), super::Portrait::alternate_plane(),
+            super::Portrait::cg_plane(0), super::Portrait::cg_plane(1)] {
+            assert_eq!(super::coordinates(player.fixed_origin, &scene, None, || Ok([17., -23.]))?, [17., -23.]);
+        }
+        for slot in 0..4 {
+            let message = super::Portrait::message_plane(slot);
+            assert_eq!(super::coordinates(message.fixed_origin, &Default::default(), None,
+                || panic!("a message bank must not query CG bounds"))?, [-542., 400.]);
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires KIMATEN_PORTRAIT_MODELS with the original standing models"]
