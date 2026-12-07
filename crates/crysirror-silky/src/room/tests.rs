@@ -1,7 +1,7 @@
 use super::*;
 use crate::story::Scene;
 
-mod message_services;
+pub(super) mod message_services;
 
 #[test]
 #[ignore = "requires installed Kimaten scripts"]
@@ -557,3 +557,4 @@ fn run_installed_investigation(repeat: bool) -> Result<()> {
     }
     anyhow::bail!("room movement did not reach the original café checkpoint")
 }
+mod voice_sequence;

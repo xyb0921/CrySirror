@@ -21,7 +21,7 @@ fn banks(code: &mut Vec<u8>, first: &str, second: &str) {
     call(code, &[6, 10, 29]);
 }
 
-fn scenario(body: Vec<u8>) -> Result<Module> {
+pub(in crate::room) fn scenario(body: Vec<u8>) -> Result<Module> {
     let count = crate::story::MESSAGES as u32 + 1;
     let mut bytes = count.to_le_bytes().to_vec();
     bytes.extend([0; 4]);

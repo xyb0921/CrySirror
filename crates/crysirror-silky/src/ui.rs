@@ -146,6 +146,15 @@ impl View {
     fn pic(&mut self, id: u32, r: Rect, asset: &str) {
         self.layer(id, r, json!({"kind":"image","asset":asset}), None);
     }
+    fn room_images(&mut self, room: &crate::room::Room) {
+        if let Some((asset, alpha)) = room.voice_track.as_ref().and_then(|track| track.background_layer()) {
+            let layer = &mut self.layer(89, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
+            layer["order"] = json!([20, 1]);
+            layer["opacity"] = json!(alpha);
+            layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+        }
+        self.cut_in(room);
+    }
     fn cut_in(&mut self, room: &crate::room::Room) {
         let Some((asset, [left, top, width, height])) = room.cut_in_layer.as_ref().zip(room.cut_in_layer_bounds) else { return };
         let (x, opacity) = match room.wait {
@@ -319,7 +328,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             let page = if let Some(page)=room_page {page} else if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
             v.pic(20, FULL, &page.scene.background);
             if room_page.is_some() && let Some(room) = &p.room {
-                v.cut_in(room);
+                v.room_images(room);
             }
             if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
                 return v.0;
@@ -481,7 +490,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         Screen::Investigation => {
             let Some(room)=p.room.as_ref() else {return v.0;};
             v.pic(20, FULL, &room.scene.background);
-            v.cut_in(room);
+            v.room_images(room);
             if let Some((background, tween)) = room.surface_tween() {
                 if let Some((_, path)) = &p.room_rule {
                     let op = v.layer(21, FULL, json!({"kind":"image","asset":background}), None);

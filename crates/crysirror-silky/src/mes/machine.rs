@@ -125,6 +125,10 @@ pub(crate) struct Variables {
 }
 
 impl Variables {
+    pub(crate) fn clear_record_group(&mut self, group: u16) {
+        self.records.retain(|key, _| key >> 16 != u32::from(group));
+    }
+
     pub(crate) fn replace_record(
         &mut self,
         group: u16,
