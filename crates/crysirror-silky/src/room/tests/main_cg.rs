@@ -24,6 +24,7 @@ fn installed_main_cg_routes_enter_the_next_scenario() -> Result<()> {
                 .map(|d| fs::File::create(d.join(format!("main-{flag}-{animation}.jsonl"))))
                 .transpose()?;
             let mut calls = Vec::new();
+            assert_eq!(room.recall_grants(&[3101, 3102, 3103, 3104, 3105, 3106, 3107, 3108]), 0);
             let mut transferred = false;
             for _ in 0..24_000 {
                 calls.append(&mut room.cg_calls);
@@ -118,6 +119,7 @@ fn installed_main_cg_routes_enter_the_next_scenario() -> Result<()> {
             assert!(transferred && room.scenario == "02.MES" && room.wait == Wait::Message);
             assert_eq!((room.label(), room.wait_pc()), (Some(1), 0x2d9));
             assert!(room.cg.planes.iter().all(Option::is_none));
+            assert_eq!(room.recall_grants(&[3101, 3102, 3103, 3104, 3105, 3106, 3107, 3108]), 1);
             assert_eq!(room.scene.background, "silky/layer/BG009_00.AKB");
         }
     }

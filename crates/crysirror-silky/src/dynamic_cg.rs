@@ -189,6 +189,22 @@ pub(crate) fn unlocks(data: &[u8], flag_ids: &[u32]) -> Result<Vec<bool>> {
         .collect()
 }
 
+fn recall_marker(flag: u32) -> Result<crysirror_core::path::VfsPath> {
+    use crysirror_core::path::{Mount, VfsPath};
+    Ok(VfsPath::new(Mount::Save, &format!("silky-kimaten-recall-{flag}-v1"))?)
+}
+
+/// One monotonic marker per authored scene flag. Independent writers can never
+/// discard a different scene grant or overwrite an imported native system file.
+pub(crate) fn save_grants(
+    storage: &dyn crysirror_core::service::ClientStorage, flags: &[u32; 8], grants: u8,
+) -> Result<()> {
+    for (index, &flag) in flags.iter().enumerate() {
+        if grants & (1 << index) != 0 { storage.write_atomic(&recall_marker(flag)?, &[1])?; }
+    }
+    Ok(())
+}
+
 pub(crate) struct Menu {
     pub controls: Vec<crate::profile::Area>,
     pub modules: Vec<String>,
@@ -212,7 +228,7 @@ impl Menu {
             modules.len() == flags.len(),
             "recall menu and script dispatch differ"
         );
-        let unlocked = if storage.metadata(Mount::Save, "FLAG000")?.is_some() {
+        let mut unlocked = if storage.metadata(Mount::Save, "FLAG000")?.is_some() {
             let p = VfsPath::new(Mount::Save, "FLAG000")?;
             unlocks(
                 &crysirror_resource::read_all(storage.open_read(&p)?.as_ref(), 14848)?,
@@ -221,6 +237,14 @@ impl Menu {
         } else {
             vec![false; flags.len()]
         };
+        for (seen, &flag) in unlocked.iter_mut().zip(flags) {
+            let path = recall_marker(flag)?;
+            if !*seen && storage.metadata(Mount::Save, path.relative())?.is_some() {
+                let value = crysirror_resource::read_all(storage.open_read(&path)?.as_ref(), 1)?;
+                ensure!(value == [1], "invalid saved recall grant {flag}");
+                *seen = true;
+            }
+        }
         Ok(Self {
             controls,
             modules,

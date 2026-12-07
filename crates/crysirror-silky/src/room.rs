@@ -245,6 +245,12 @@ impl Room {
     pub(crate) fn wait_pc(&self) -> usize {
         self.vm.pc
     }
+    pub(crate) fn recall_grants(&self, flags: &[u32; 8]) -> u8 {
+        flags.iter().enumerate().fold(0, |mask, (i, &flag)| {
+            mask | (u8::from(self.vm.vars.byte(flag as usize) != 0) << i)
+        })
+    }
+
     pub(crate) fn current_line_read(&self) -> bool {
         self.vm
             .label

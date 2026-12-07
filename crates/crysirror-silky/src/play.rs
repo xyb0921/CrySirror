@@ -114,6 +114,7 @@ enum Completion {
     RoomHistory(usize, Box<crate::room::Room>),
     RoomCutInReady(String, [u32; 4]),
     RecallMenu(crate::dynamic_cg::Menu),
+    RecallGrants(u8),
     RecallPages(crate::dynamic_cg::Segment),
     GalleryOpened(crate::gallery::Seen),
     GalleryReleased(crate::gallery::Seen),
@@ -168,6 +169,7 @@ pub struct Play {
     next_skip: u64,
     pub read: ReadBits,
     read_dirty: bool,
+    saved_recall_grants: u8,
     read_task: Option<Task<()>>,
     pub forward: Forward,
     pub quick: Vec<usize>,
@@ -229,6 +231,7 @@ impl Default for Play {
             next_skip: 0,
             read: Default::default(),
             read_dirty: false,
+            saved_recall_grants: 0,
             read_task: None,
             forward: Forward::Manual,
             quick: Vec::new(),
@@ -531,6 +534,7 @@ impl Play {
                 let page=self.room.as_mut().and_then(|r|r.page.as_mut()).context("lost room voice preparation")?;
                 page.mouth=samples; self.new_speech=Some(false);
             }
+            Ok(Completion::RecallGrants(grants)) => self.saved_recall_grants |= grants,
             Ok(Completion::RecallMenu(menu)) => {
                 self.recall_menu = Some(menu);
                 self.goto(Screen::RecallMenu, now);
@@ -725,6 +729,20 @@ impl Play {
             self.dirty = true;
         }
         if let Some(room) = &mut self.room { room.alternate_cg_data = title.alternate_cg_data; }
+        // The original sets the first recall flag immediately before the chapter
+        // transfer. Publish earned flags before the next host call or menu input.
+        if self.io.is_none() && let Some(room) = &self.room {
+            let flags = title.recall_flag_ids;
+            let grants = room.recall_grants(&flags) & !self.saved_recall_grants;
+            if grants != 0 {
+                let storage = host.storage(client)?;
+                self.io = Some(pool.spawn(move |cancel| {
+                    cancel.check()?;
+                    crate::dynamic_cg::save_grants(storage.as_ref(), &flags, grants)?;
+                    Ok(Completion::RecallGrants(grants))
+                })?);
+            }
+        }
         let last_screen = self.screen;
         if let Some(io) = self.io.as_mut() {
             let result = match io.try_take() {
