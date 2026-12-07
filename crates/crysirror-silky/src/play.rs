@@ -15,6 +15,7 @@ use crysirror_tasks::{Task, TaskPool};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod room_history;
+mod room_cg;
 mod room_input;
 mod room_standing;
 mod message_face;
@@ -148,6 +149,7 @@ pub struct Play {
     recall_boundary: Option<usize>,
     recall_dismissals: BTreeMap<usize, crate::dynamic_cg::Dismissal>,
     pub(crate) recall_ramp: Option<crate::dynamic_cg::OpacityRamp>,
+    room_cg: room_cg::Players,
     pub(crate) previous_portrait: super::portrait::Portrait,
     previous_recall_page: Option<usize>,
     room_pair_pc: Option<usize>,
@@ -209,6 +211,7 @@ impl Default for Play {
             recall_dismissals: BTreeMap::new(),
             recall_ramp: None,
             previous_portrait: super::portrait::Portrait::alternate_plane(),
+            room_cg: Default::default(),
             room_pair_pc: None,
             message_faces: Default::default(),
             previous_recall_page: None,
@@ -285,7 +288,7 @@ impl Play {
     fn begin_cg_presentation(&mut self, pc: usize) {
         // Group 48/2 presents the current object over the previous one.
         // The native controller uses a 32-update ramp even with no predecessor.
-        self.recall_ramp = Some(crate::dynamic_cg::OpacityRamp::new(pc, 0, 255, 32));
+        self.recall_ramp = Some(crate::dynamic_cg::OpacityRamp::present(pc));
     }
 
     fn next_recall_message(&mut self, host: &mut dyn HostServices, client: ClientId, now: u64, skip: bool) -> Result<()> {
@@ -605,6 +608,7 @@ impl Play {
 
     fn restore_room(&mut self, room: crate::room::Room, now: u64) {
         self.message_faces.invalidate();
+        self.room_cg.invalidate();
         self.message_hidden = false;
         self.goto(Screen::Investigation, now);
         self.visible = room.page.as_ref().map_or(0, |page| page.text.chars().count());
@@ -720,6 +724,7 @@ impl Play {
         {
             self.dirty = true;
         }
+        if let Some(room) = &mut self.room { room.alternate_cg_data = title.alternate_cg_data; }
         let last_screen = self.screen;
         if let Some(io) = self.io.as_mut() {
             let result = match io.try_take() {
@@ -772,6 +777,8 @@ impl Play {
             self.room.as_ref(), self.screen == Screen::Investigation && !self.message_hidden,
             self.settings.stand_animation, self.new_speech.is_none(), host, client, pool,
         )?;
+        let cg_ready = self.room_cg.update(self.room.as_ref(), self.screen == Screen::Investigation,
+            self.settings.cg_animation, host, client, pool)?;
         self.prepare_room_standing(host, client, pool)?;
         let model = if self.screen == Screen::Recall {
             self.recall_pages.get(self.recall_at)
@@ -812,7 +819,7 @@ impl Play {
         )?;
         let waiting_for_main = model.is_some_and(|p| p.scene.portrait.as_deref() != self.portrait.active());
         let ready = self.present_room_standing(host, client, pool, skip_cg)?;
-        if waiting_for_main || !ready {
+        if waiting_for_main || !ready || !cg_ready {
             self.entered = now;
             self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
             return Ok(());

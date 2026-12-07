@@ -78,6 +78,9 @@ impl Portrait {
     pub(crate) fn alternate_plane() -> Self {
         Self { plane: 1, ..Default::default() }
     }
+    pub(crate) fn cg_plane(slot: usize) -> Self {
+        Self { plane: 6 + slot as u8, ..Default::default() }
+    }
     pub(crate) fn message_plane(slot: u8) -> Self {
         Self { plane: 2 + slot, ..Default::default() }
     }
@@ -86,6 +89,7 @@ impl Portrait {
     }
     pub(crate) fn release(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
         self.pending.take();
+        self.cg_generation = None;
         self.shown = None;
         if self.layer_present {
             host.submit_engine(client, 1, &serde_json::to_vec(&json!({
@@ -101,6 +105,17 @@ impl Portrait {
         self.overlays = [None, None];
         Ok(())
     }
+    /// Group 40/31 drops the preload store. Live model references stay valid.
+    pub(crate) fn clear_idle(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
+        self.pending.take();
+        let retained = self.shown.as_ref().and_then(|name| self.cache.remove_entry(name));
+        for model in std::mem::take(&mut self.cache).into_values() {
+            for texture in model.textures { host.release_image_resource(client, &texture)?; }
+        }
+        self.cache.extend(retained);
+        Ok(())
+    }
+
     pub(crate) fn set_sampling_only(&mut self, hidden: bool) {
         self.sample_only = hidden;
     }

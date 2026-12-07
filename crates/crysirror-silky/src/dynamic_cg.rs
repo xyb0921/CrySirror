@@ -3,7 +3,9 @@
 use crate::mes::{Instruction, instruction};
 use anyhow::{Context, Result, ensure};
 use crysirror_puppet_eluna::ElunaPuppet;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+mod controller;
+pub(crate) use controller::{CgController, CgPhase};
 
 /// Kimaten saves adjacent top-level configuration sections, with numeric tag
 /// names in some unrelated sections. Read only the original loader's field.
@@ -302,7 +304,7 @@ pub(crate) struct Dismissal {
     pub steps: u32,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct OpacityRamp {
     pub source_pc: usize,
     pub from: u8,
@@ -312,12 +314,18 @@ pub(crate) struct OpacityRamp {
 }
 
 impl OpacityRamp {
+    pub(crate) fn present(pc: usize) -> Self { Self::new(pc, 0, 255, 32) }
+
     pub fn new(source_pc: usize, from: u8, to: u8, steps: u32) -> Self {
         Self { source_pc, from, to, steps: steps.max(1), step: 0 }
     }
 
     pub fn advance(&mut self, skip: bool) -> u8 {
         self.step = if skip { self.steps } else { self.step.saturating_add(1).min(self.steps) };
+        self.opacity()
+    }
+
+    pub(crate) fn opacity(&self) -> u8 {
         let start = i64::from(self.from);
         (start + (i64::from(self.to) - start) * i64::from(self.step) / i64::from(self.steps)) as u8
     }
@@ -373,27 +381,13 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
             .then_some(&CgCommand::Transition(32)));
         if let Some(command) = command {
             match command {
-                CgCommand::Load(stem) => {
-                    standing = Default::default();
-                    scene = Scene {
-                        background: scene.background,
-                        music: scene.music,
-                        portrait: Some(model_path(stem, alternate)?),
-                        cg_load_pc: Some(pc),
-                        scale: 100,
-                        ..Scene::default()
-                    };
-                    lip_curve = None;
+                CgCommand::Load(_) | CgCommand::Main(_) | CgCommand::Difference(_) | CgCommand::Present => {
+                    if matches!(command, CgCommand::Load(_)) {
+                        standing = Default::default();
+                        lip_curve = None;
+                    }
+                    command.configure(&mut scene, pc, alternate)?;
                 }
-                CgCommand::Main(index) => {
-                    scene.pose = Some(*index);
-                    scene.pose_pc = Some(pc);
-                }
-                CgCommand::Difference(index) => {
-                    scene.face = Some(*index);
-                    scene.cg_face_pc = Some(pc);
-                }
-                CgCommand::Present => scene.cg_present_pc = Some(pc),
                 CgCommand::Transition(ticks) => {
                     if scene.cg_load_pc.is_some() {
                         dismissals.insert(pages.len(), Dismissal { pc, steps: (*ticks).max(1) as u32 });

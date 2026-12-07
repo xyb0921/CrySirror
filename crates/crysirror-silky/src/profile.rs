@@ -242,6 +242,7 @@ pub(crate) fn areas(storage: &dyn ClientStorage, name: &str, digest: &str) -> Re
     Ok(result)
 }
 pub struct Title {
+    pub(crate) alternate_cg_data: bool,
     pub(crate) room_maps: crate::room::Maps,
     pub(crate) library: crate::mes::machine::Library,
     pub recall_flag_ids: [u32; 8],
@@ -299,6 +300,7 @@ impl Title {
             atlas_size,
         )?;
         Ok(Self {
+            alternate_cg_data: crate::dynamic_cg::alternate_data(storage)?,
             room_maps: crate::room::Maps::load(storage)?,
             library: crate::mes::machine::Library::load(crate::mes::Module::parse("LIBLARY.LIB", library)?)?,
             gallery: crate::gallery::Catalogue::load(&pe)?,

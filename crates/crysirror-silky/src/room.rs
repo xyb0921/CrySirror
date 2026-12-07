@@ -128,6 +128,10 @@ pub(crate) enum Wait {
     PlayEffect { lane: u8, path: String },
     StopEffect { lane: u8, fade_steps: Option<u32> },
     AutoRead,
+    CgAnimation,
+    ClearStandingCache,
+    CgLoad,
+    CgTransition,
     ShowNotices,
     NotebookHint,
     LoadCutInSurface(String),
@@ -170,6 +174,13 @@ pub(crate) struct Room {
     #[serde(skip)]
     pub(crate) hover: Option<i32>,
     pub(crate) scene: crate::story::Scene,
+    #[serde(default)]
+    pub(crate) cg: crate::dynamic_cg::CgController,
+    #[cfg(test)]
+    #[serde(skip)]
+    cg_calls: Vec<(String, Option<i32>, usize, crate::dynamic_cg::CgCommand)>,
+    #[serde(skip)]
+    pub(crate) alternate_cg_data: bool,
     text: String,
     speaker: Option<String>,
     voice: Option<String>,
@@ -258,6 +269,10 @@ impl Room {
             Wait::Surface => "rule_wipe",
             Wait::PlayEffect { .. } | Wait::StopEffect { .. } => "sound_effect",
             Wait::AutoRead => "auto_read_setting",
+            Wait::ClearStandingCache => "clear_standing_preloads",
+            Wait::CgAnimation => "cg_animation_setting",
+            Wait::CgLoad => "cg_model_load",
+            Wait::CgTransition => "cg_transition",
             Wait::ShowNotices => "show_notices",
             Wait::NotebookHint => "notebook_hint",
             Wait::LoadCutInSurface(_) | Wait::PrepareCutInLayer(_) => "cut_in_load",
@@ -267,7 +282,7 @@ impl Room {
         };
         serde_json::json!({
             "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
-            "wait":wait, "hover":self.hover, "flags_100_106":(100..=106).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
+            "wait":wait, "dynamic_cg":self.cg, "hover":self.hover, "flags_100_106":(100..=106).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
             "notebook_acquired":self.notebook_acquired(), "first_six_entries":(0..6).map(|row|self.entry_status(row)).collect::<Vec<_>>(),
             "actions":if let Wait::Action(enabled)=&self.wait {Some(enabled)}else{None},
             "map":if let Wait::Hotspot{member,..}=&self.wait {Some(member)}else{None},
@@ -300,6 +315,10 @@ impl Room {
             wait: Wait::Frame,
             hover: None,
             scene,
+            cg: Default::default(),
+            #[cfg(test)]
+            cg_calls: Vec::new(),
+            alternate_cg_data: false,
             text: String::new(),
             speaker: None,
             voice: None,
@@ -367,7 +386,10 @@ impl Room {
             (Wait::Surface, None) if self.surface_tween().is_some_and(|(_, t)| t.done()) => 3,
             (Wait::PlayEffect { .. } | Wait::StopEffect { fade_steps: Some(_), .. }, None) => 3,
             (Wait::StopEffect { fade_steps: None, .. }, None) => 2,
-            (Wait::AutoRead, Some(0 | 1)) => 3,
+            (Wait::AutoRead | Wait::CgAnimation, Some(0 | 1)) => 3,
+            (Wait::ClearStandingCache, None) => 2,
+            (Wait::CgLoad, None) => 3,
+            (Wait::CgTransition, None) => self.cg.finish_transition()?,
             (Wait::Message, None) => 1,
             _ => bail!("invalid input for MES wait {:?}", self.wait),
         };
@@ -442,6 +464,10 @@ impl Room {
                         }
                         (25, [Int(default), Bytes(key), Int(0)]) if key == b"/Config/SceneSkip" => {
                             result = Some(Int(*default))
+                        }
+                        (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/IsEmote_CG" => {
+                            self.wait = Wait::CgAnimation;
+                            return Ok(());
                         }
                         (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/AutoRead" => {
                             self.wait = Wait::AutoRead;
@@ -573,8 +599,17 @@ impl Room {
                         // LIB's room reset dismisses all three object controllers, even
                         // when none has created an object. Active CGs require their own
                         // fade and release. Group 13 and 1006 creators remain unsupported.
-                        (29, [Int(duration), Int(3), Int(48)])
-                            if *duration >= 0 && self.scene.cg_load_pc.is_none() => {}
+                        (29, [.., Int(48)]) => {
+                            let command = crate::dynamic_cg::CgCommand::from_arguments(args)
+                                .with_context(|| format!("{}:{:#x} group 48", self.vm.module_name(script, library), self.vm.pc))?;
+                            #[cfg(test)]
+                            self.cg_calls.push((self.vm.module_name(script, library).to_owned(), self.vm.label, self.vm.pc, command.clone()));
+                            match self.cg.apply(&command, self.vm.pc, self.alternate_cg_data)? {
+                                crate::dynamic_cg::CgPhase::Ready => {}
+                                crate::dynamic_cg::CgPhase::Prepare => { self.wait = Wait::CgLoad; return Ok(()); }
+                                crate::dynamic_cg::CgPhase::Transition => { self.wait = Wait::CgTransition; return Ok(()); }
+                            }
+                        }
                         (29, [Int(duration), Int(4), Int(13)]) if *duration >= 0 => {}
                         (29, [Int(2), Int(13)] | [Int(11), Int(1006)]) => {}
                         (
@@ -734,6 +769,10 @@ impl Room {
                                 }
                             }
                         }
+                        (29, [Int(31), Int(40)]) => {
+                            self.wait = Wait::ClearStandingCache;
+                            return Ok(());
+                        }
                         (29, [Int(2), Int(40)]) => {
                             if let Some((_, m)) = &self.model {
                                 m.publish(&mut self.scene);
@@ -804,17 +843,14 @@ impl Room {
     }
 
     pub(crate) fn read_module(storage: &dyn ClientStorage, path: &str) -> Result<Module> {
-        ensure!(
-            path == "silky/script/01_02.MES",
-            "unreviewed Kimaten transfer target {path}"
-        );
+        let (name, digest) = match path {
+            "silky/script/01_02.MES" => ("01_02.MES", "f59a46dfb45072fca36d5acd0804080c7e42790817307fcde437e232e5a21175"),
+            "silky/script/02.MES" => ("02.MES", "5b0d4607ab44f9f4b67fd55f27304d55e0a813c9bee357dc65936dcc1358a232"),
+            _ => bail!("unreviewed Kimaten transfer target {path}"),
+        };
         let bytes = read(storage, path, 2 << 20)?;
-        verify_bytes(
-            &bytes,
-            "f59a46dfb45072fca36d5acd0804080c7e42790817307fcde437e232e5a21175",
-            path,
-        )?;
-        Module::parse("01_02.MES", bytes)
+        verify_bytes(&bytes, digest, path)?;
+        Module::parse(name, bytes)
     }
 
     pub(crate) fn module_loaded(

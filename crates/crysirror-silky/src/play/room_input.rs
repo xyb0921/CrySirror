@@ -136,6 +136,22 @@ impl Play {
         }
         let skip = self.forward == Forward::All
             || input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip;
+        if room.wait == Wait::ClearStandingCache {
+            self.portrait.clear_idle(host, client)?;
+            self.previous_portrait.clear_idle(host, client)?;
+            self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
+        if matches!(room.wait, Wait::CgLoad | Wait::CgTransition) {
+            if !self.room_cg.ready(&room.cg, self.settings.cg_animation) { return Ok(()); }
+            let room = self.room.as_mut().unwrap();
+            if let Some(ramp) = &mut room.cg.ramp && ramp.step < ramp.steps {
+                ramp.advance(skip || !self.settings.cg_animation);
+                return Ok(());
+            }
+            room.reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
         if let Wait::LoadCutInSurface(path) | Wait::PrepareCutInLayer(path) = &room.wait {
             let storage = host.storage(client)?;
             let images = host.image_metadata(client)?;
@@ -237,8 +253,12 @@ impl Play {
             | Wait::StopEffect { .. }
             | Wait::ShowNotices
             | Wait::NotebookHint
-            | Wait::AutoRead => {
-                let answer = (room.wait == Wait::AutoRead).then(|| i32::from(self.settings.auto));
+            | Wait::AutoRead | Wait::CgAnimation => {
+                let answer = match room.wait {
+                    Wait::AutoRead => Some(i32::from(self.settings.auto)),
+                    Wait::CgAnimation => Some(i32::from(self.settings.cg_animation)),
+                    _ => None,
+                };
                 self.room
                     .as_mut()
                     .unwrap()

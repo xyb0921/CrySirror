@@ -143,3 +143,100 @@ fn unsupported_service_preserves_the_module_operands_and_variable_context() -> R
     }
     Ok(())
 }
+
+#[test]
+fn live_group_48_waits_on_load_and_present_and_preserves_both_players() -> Result<()> {
+    let mut body = vec![];
+    let load = |code: &mut Vec<u8>, stem: &str| {
+        code.push(0x33);
+        code.extend(stem.bytes());
+        code.push(0);
+        // Group is computed by MES, like an installed library expression.
+        integers(code, &[0, 10, 38]);
+        code.push(0x34);
+        call(code, &[29]);
+    };
+    let message = |code: &mut Vec<u8>| {
+        code.extend(b"\x0bHello\0");
+        call(code, &[3, 22]);
+    };
+    load(&mut body, "first");
+    call(&mut body, &[4, 1, 48, 29]);
+    call(&mut body, &[2, 15, 48, 29]);
+    call(&mut body, &[2, 48, 29]);
+    message(&mut body);
+    load(&mut body, "second");
+    call(&mut body, &[2, 48, 29]);
+    call(&mut body, &[5, 3, 48, 29]);
+    message(&mut body);
+    let script = scenario(body)?;
+    let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
+    let mut room = Room::enter(
+        &script,
+        &lib,
+        &Scene {
+            background: "silky/layer/ROOM.AKB".into(),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(room.wait, Wait::CgLoad);
+    assert!(room.checkpoint().is_err());
+    let load_pc = room.wait_pc();
+    assert!(room.reply(&script, &lib, Some(0)).is_err());
+    assert_eq!(room.wait_pc(), load_pc);
+    room.reply(&script, &lib, None)?;
+    assert_eq!(room.wait, Wait::CgTransition);
+    assert!(room.reply(&script, &lib, None).is_err());
+    for _ in 0..32 {
+        room.cg.ramp.as_mut().unwrap().advance(false);
+    }
+    room.reply(&script, &lib, None)?;
+    assert_eq!(room.wait, Wait::Message);
+    let mut cold = Room::decode_checkpoint(&room.checkpoint()?)?;
+    cold.validate(&script, &lib)?;
+    let first = cold.cg.front;
+    let p = cold.cg.planes[first].as_ref().unwrap();
+    assert_eq!((p.pose, p.face), (Some(2), Some(4)));
+    cold.alternate_cg_data = true;
+    cold.reply(&script, &lib, None)?;
+    assert_eq!(cold.wait, Wait::CgLoad);
+    assert!(cold.cg.planes[first].is_some());
+    assert_eq!(
+        cold.cg.planes[1 - first]
+            .as_ref()
+            .unwrap()
+            .portrait
+            .as_deref(),
+        Some("silky/data/SECOND_S.PSB")
+    );
+    cold.reply(&script, &lib, None)?;
+    assert_ne!(cold.cg.front, first);
+    assert_eq!(cold.cg.ramp.as_mut().unwrap().advance(true), 255);
+    cold.reply(&script, &lib, None)?;
+    assert!(cold.cg.planes[first].is_none());
+    assert_eq!(cold.cg.ramp.as_mut().unwrap().advance(false), 204);
+    assert_eq!(cold.cg.ramp.as_mut().unwrap().advance(true), 0);
+    cold.reply(&script, &lib, None)?;
+    assert_eq!(cold.wait, Wait::Message);
+    assert!(cold.cg.planes.iter().all(Option::is_none));
+    assert_eq!(cold.scene.background, "silky/layer/ROOM.AKB");
+    Ok(())
+}
+
+#[test]
+fn malformed_group_48_operands_fail_before_creating_a_player() {
+    use crate::dynamic_cg::CgCommand;
+    use Value::{Bytes, Int};
+    for args in [
+        vec![Int(2), Int(3), Int(2), Int(48)],
+        vec![Int(-1), Int(1), Int(48)],
+        vec![Bytes(b"../file".to_vec()), Int(0), Int(48)],
+        vec![Int(-1), Int(3), Int(48)],
+        vec![Int(17), Int(48)],
+    ] {
+        assert!(CgCommand::from_arguments(&args).is_err(), "{args:?}");
+    }
+    let mut controller = crate::dynamic_cg::CgController::default();
+    assert!(controller.apply(&CgCommand::Main(1), 0, false).is_err());
+    assert!(controller.apply(&CgCommand::Present, 0, false).is_err());
+}

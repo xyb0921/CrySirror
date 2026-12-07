@@ -558,3 +558,4 @@ fn run_installed_investigation(repeat: bool) -> Result<()> {
     anyhow::bail!("room movement did not reach the original café checkpoint")
 }
 mod voice_sequence;
+mod main_cg;

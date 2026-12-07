@@ -54,6 +54,13 @@ impl Room {
         &mut self,
         storage: &dyn crysirror_core::service::ClientStorage,
     ) -> Result<()> {
+        self.cg.validate_stable()?;
+        for plane in self.cg.planes.iter().flatten() {
+            let member = plane.portrait.as_deref().context("missing saved CG member")?;
+            let path = crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset, member)?;
+            let source = storage.open_read(&path)?;
+            ensure!((4..=(32 << 20)).contains(&source.len()?), "invalid saved CG resource size");
+        }
         if self.scenario != "01.MES" {
             self.loaded_module = Some(std::sync::Arc::new(Self::read_module(
                 storage,
@@ -106,6 +113,7 @@ impl Room {
             matches_wait && self.page.is_some() == matches!(self.wait, Wait::Message),
             "saved host call does not match its wait"
         );
+        self.cg.validate_stable()?;
         check_asset(&self.scene.background, "layer", ".AKB")?;
         ensure!(self.scene.standing_plane < 4, "invalid saved plane number");
         if let Some(change) = &self.standing_change {
