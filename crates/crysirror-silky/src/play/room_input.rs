@@ -2,6 +2,13 @@ use super::*;
 use crate::room::Wait;
 
 impl Play {
+    pub(crate) fn room_line_read(&self) -> bool {
+        self.room.as_ref().is_some_and(|room| {
+            room.current_line_read() || room.message_key()
+                .is_some_and(|(name, label)| self.scenario_reads.contains(name, label))
+        })
+    }
+
     pub(crate) fn room_panel(&self, id: u32) -> Option<Screen> {
         match id {
             0xf00 | 0xf01 => Some(Screen::Settings),
@@ -115,7 +122,7 @@ impl Play {
             self.io = Some(pool.spawn(move |cancel| {
                 cancel.check()?;
                 Ok(Completion::RoomModule(
-                    crate::room::Room::read_module(storage.as_ref(), &path)
+                    crate::profile::scenarios::load(storage.as_ref(), &path)
                         .with_context(|| location)?,
                 ))
             })?);
@@ -304,6 +311,18 @@ impl Play {
                 if !self.room_message_input(title, host, client, pool, input, now)? {
                     return Ok(());
                 }
+                let (name, label) = self.room.as_ref().and_then(crate::room::Room::message_key)
+                    .context("missing story read position")?;
+                if !self.scenario_reads.contains(name, label) {
+                    let name = name.to_owned();
+                    let storage = host.storage(client)?;
+                    self.io = Some(pool.spawn(move |cancel| {
+                        cancel.check()?;
+                        ScenarioReads::store(storage.as_ref(), &name, label)?;
+                        Ok(Completion::ScenarioLineRead(name, label))
+                    })?);
+                    return Ok(());
+                }
                 None
             }
             wait => {
@@ -411,7 +430,7 @@ impl Play {
             self.dirty = true;
         }
         let ctrl = input.buttons_down & buttons::CTRL != 0;
-        let read = room.current_line_read();
+        let read = self.room_line_read();
         if ctrl && (!self.settings.read_only_skip || read)
             || self.forward == Forward::All
             || self.forward == Forward::Read && read

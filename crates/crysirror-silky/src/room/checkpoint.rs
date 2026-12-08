@@ -61,8 +61,8 @@ impl Room {
             let source = storage.open_read(&path)?;
             ensure!((4..=(32 << 20)).contains(&source.len()?), "invalid saved CG resource size");
         }
-        if self.scenario != "01.MES" {
-            self.loaded_module = Some(std::sync::Arc::new(Self::read_module(
+        if self.scenario != crate::profile::scenarios::OPENING {
+            self.loaded_module = Some(std::sync::Arc::new(crate::profile::scenarios::load(
                 storage,
                 &format!("silky/script/{}", self.scenario),
             )?));
@@ -97,7 +97,7 @@ impl Room {
             "oversized saved notebook notifications");
         let args = self.vm.arguments();
         let matches_wait = match (&self.wait, id, args) {
-            (Wait::Action(options), 29, [Int(1), Int(42)]) => {
+            (Wait::Action(options), 29, [Int(0 | 1), Int(42)]) => {
                 *options == std::array::from_fn(|i| self.vm.vars.byte(i) != 0)
             }
             (Wait::Hotspot { member, count }, 29, [Int(n), Bytes(name), Int(41)]) => {

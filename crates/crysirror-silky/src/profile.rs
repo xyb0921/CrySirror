@@ -6,6 +6,8 @@ use crysirror_core::{
 use crysirror_resource::{pe::PeData, read_all};
 use sha2::{Digest, Sha256};
 
+pub(crate) mod scenarios;
+
 const EXE: &str = "5cd4c8839bf90546fa229c05e04d8b7c987c2691bcbdf454374ed7719e7bfa0f";
 const START: &str = "2614377a87df6a99153fe839ff735d4ff2148b9f95e3e868a0807e85bcd3a86b";
 const MAIN: &str = "ff066f66b0e35ec8bb21fac019fe30a12b2fd01fd68d0ecd695344c8ed4ef2a2";

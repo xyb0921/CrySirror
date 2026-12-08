@@ -60,7 +60,7 @@ impl Button {
                 Self::Load => p.has_save(),
                 Self::Log => p.log_len() > 0,
                 Self::Voice => p.room.as_ref().and_then(|r|r.page.as_ref()).is_some_and(|p|p.voice.is_some()),
-                Self::Read => p.room.as_ref().is_some_and(|r|r.current_line_read()),
+                Self::Read => p.room_line_read(),
                 Self::Notebook => p.room.as_ref().is_some_and(|r|r.notebook_acquired()),
                 _ => false,
             };

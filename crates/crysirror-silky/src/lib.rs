@@ -119,6 +119,7 @@ impl TitleController {
                 self.play.settings = library.settings;
                 self.play.quick = library.quick;
                 self.play.read = library.read;
+                self.play.scenario_reads = library.scenario_reads;
                 match review {
                     Some(review::Prepared::Recall {scene, message, menu, segment}) => {
                         self.review_entry = Some(review::Request::Recall {scene, message});
@@ -279,7 +280,7 @@ impl VmAdapter for TitleController {
             else if recall { self.play.recall_pages.get(page_index) }
             else { self.title.as_ref().and_then(|title| title.opening.pages.get(page_index)) };
         json!({"profile":"kimaten-patch-title","phase":if self.title.is_none(){"preparing".into()}else{format!("{:?}",self.play.screen).to_lowercase()},
-            "message":if let Some(room)=room {room.page.as_ref().and_then(|_|room.label())}else{Some(page_index as i32)},"message_pc":page.map(|p|p.pc),"local_review_entry":self.review_entry,
+            "message":if let Some(room)=room {room.page.as_ref().and_then(|_|room.label())}else{Some(page_index as i32)},"message_pc":page.map(|p|p.pc),"room_line_read":room.map(|_|self.play.room_line_read()),"local_review_entry":self.review_entry,
             "room":room.zip(self.title.as_ref()).map(|(r,t)|r.diagnostics(&t.opening.script,&t.library)),
             "notebook":(self.play.screen==Screen::Notebook).then(||json!({
                 "first":self.play.notebook.first,"selected":self.play.notebook.selected,

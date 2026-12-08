@@ -559,3 +559,4 @@ fn run_installed_investigation(repeat: bool) -> Result<()> {
 }
 mod voice_sequence;
 mod main_cg;
+mod scenario_progress;

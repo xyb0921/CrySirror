@@ -251,6 +251,10 @@ impl Room {
         })
     }
 
+    pub(crate) fn message_key(&self) -> Option<(&str, i32)> {
+        if self.wait != Wait::Message { return None; }
+        Some((&self.scenario, self.vm.label?))
+    }
     pub(crate) fn current_line_read(&self) -> bool {
         self.vm
             .label
@@ -289,6 +293,7 @@ impl Room {
         serde_json::json!({
             "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
             "wait":wait, "dynamic_cg":self.cg, "hover":self.hover, "flags_100_106":(100..=106).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
+            "flags_110_113":(110..=113).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
             "notebook_acquired":self.notebook_acquired(), "first_six_entries":(0..6).map(|row|self.entry_status(row)).collect::<Vec<_>>(),
             "actions":if let Wait::Action(enabled)=&self.wait {Some(enabled)}else{None},
             "map":if let Wait::Hotspot{member,..}=&self.wait {Some(member)}else{None},
@@ -452,7 +457,9 @@ impl Room {
                             return Ok(());
                         }
                         (29, [Int(1), Int(1007)]) => self.voice_track = None,
-                        (29, [Int(mode), Int(42)]) if *mode == 1 => {
+                        // Mode zero omits the auxiliary 0x100 control. Both modes
+                        // use the same four script-owned investigation choices.
+                        (29, [Int(0 | 1), Int(42)]) => {
                             self.wait =
                                 Wait::Action(std::array::from_fn(|i| self.vm.vars.byte(i) != 0));
                             return Ok(());
@@ -848,17 +855,6 @@ impl Room {
         self.drive(script, library)
     }
 
-    pub(crate) fn read_module(storage: &dyn ClientStorage, path: &str) -> Result<Module> {
-        let (name, digest) = match path {
-            "silky/script/01_02.MES" => ("01_02.MES", "f59a46dfb45072fca36d5acd0804080c7e42790817307fcde437e232e5a21175"),
-            "silky/script/02.MES" => ("02.MES", "5b0d4607ab44f9f4b67fd55f27304d55e0a813c9bee357dc65936dcc1358a232"),
-            _ => bail!("unreviewed Kimaten transfer target {path}"),
-        };
-        let bytes = read(storage, path, 2 << 20)?;
-        verify_bytes(&bytes, digest, path)?;
-        Module::parse(name, bytes)
-    }
-
     pub(crate) fn module_loaded(
         &mut self,
         opening: &Module,
@@ -873,14 +869,13 @@ impl Room {
             "loaded a different scenario"
         );
         self.vm.transfer(&module)?;
-        let reads = self
-            .previous_reads
-            .remove(module.name())
-            .unwrap_or_default();
-        self.previous_reads.insert(
-            self.scenario.clone(),
-            std::mem::replace(&mut self.read_labels, reads),
-        );
+        if self.scenario != module.name() {
+            let reads = self.previous_reads.remove(module.name()).unwrap_or_default();
+            self.previous_reads.insert(
+                self.scenario.clone(),
+                std::mem::replace(&mut self.read_labels, reads),
+            );
+        }
         self.scenario = module.name().to_owned();
         self.loaded_module = Some(std::sync::Arc::new(module));
         self.acknowledged = false;

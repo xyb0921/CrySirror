@@ -15,6 +15,8 @@ use crysirror_tasks::{Task, TaskPool};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 mod room_history;
+mod scenario_reads;
+use scenario_reads::ScenarioReads;
 mod room_cg;
 mod room_input;
 mod room_standing;
@@ -61,6 +63,7 @@ pub struct Library {
     pub settings: Settings,
     pub quick: Vec<usize>,
     pub read: ReadBits,
+    pub(crate) scenario_reads: ScenarioReads,
 }
 pub use super::settings::Settings;
 #[cfg(test)]
@@ -104,6 +107,7 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
         settings,
         quick: slots::quick_slots(storage)?,
         read,
+        scenario_reads: ScenarioReads::load(storage)?,
     })
 }
 enum Completion {
@@ -115,6 +119,7 @@ enum Completion {
     RoomCutInReady(String, [u32; 4]),
     RecallMenu(crate::dynamic_cg::Menu),
     RecallGrants(u8),
+    ScenarioLineRead(String, i32),
     RecallPages(crate::dynamic_cg::Segment),
     GalleryOpened(crate::gallery::Seen),
     GalleryReleased(crate::gallery::Seen),
@@ -169,6 +174,7 @@ pub struct Play {
     next_skip: u64,
     pub read: ReadBits,
     read_dirty: bool,
+    pub(crate) scenario_reads: ScenarioReads,
     saved_recall_grants: u8,
     read_task: Option<Task<()>>,
     pub forward: Forward,
@@ -231,6 +237,7 @@ impl Default for Play {
             next_skip: 0,
             read: Default::default(),
             read_dirty: false,
+            scenario_reads: ScenarioReads::default(),
             saved_recall_grants: 0,
             read_task: None,
             forward: Forward::Manual,
@@ -533,6 +540,13 @@ impl Play {
             Ok(Completion::RoomMouth(samples))=>{
                 let page=self.room.as_mut().and_then(|r|r.page.as_mut()).context("lost room voice preparation")?;
                 page.mouth=samples; self.new_speech=Some(false);
+            }
+            Ok(Completion::ScenarioLineRead(name, label)) => {
+                let room = self.room.as_mut().context("lost story read acknowledgement")?;
+                ensure!(room.message_key() == Some((name.as_str(), label)), "stale story read acknowledgement");
+                self.scenario_reads.mark(name, label);
+                room.reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
             }
             Ok(Completion::RecallGrants(grants)) => self.saved_recall_grants |= grants,
             Ok(Completion::RecallMenu(menu)) => {

@@ -49,7 +49,9 @@ impl Value {
             0x34 => a.wrapping_add(b),
             0x35 => a.wrapping_sub(b),
             0x36 => a.wrapping_mul(b),
-            0x3a => i32::from(a != 0 && b != 0),
+            // Native 0x4a8276 / 0x4a8366 compare each integer to exactly one.
+            0x3a => i32::from(a == 1 && b == 1),
+            0x3b => i32::from(a == 1 || b == 1),
             0x3c => a & b,
             0x3d => a | b,
             0x3e => i32::from(a < b),
@@ -612,7 +614,7 @@ impl Machine {
             }
             0x32 => self.push(Value::Int(ins.integer))?,
             0x33 => self.push(Value::Bytes(ins.string.to_vec()))?,
-            0x34..=0x36 | 0x3a | 0x3c..=0x3e | 0x41..=0x43 => {
+            0x34..=0x36 | 0x3a..=0x3e | 0x41..=0x43 => {
                 let right = self.pop()?;
                 let left = self.pop()?;
                 self.push(Value::binary(left, right, ins.op)?)?;
