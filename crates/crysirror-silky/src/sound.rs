@@ -152,10 +152,9 @@ impl Sound {
         settings: &super::settings::Settings,
     ) -> Result<()> {
         self.bgm(host, client, page.scene.music)?;
-        if start == SpeechStart::Skipped {
-            self.stop(host, client, 1)?;
-        } else if settings.stop_voice || start == SpeechStart::Restored || page.voice.is_some() {
-            self.voice(host, client, page.voice.as_deref(), false, settings)?;
+        let voice = page.voice.as_deref().filter(|_| start != SpeechStart::Skipped);
+        if settings.stop_voice || start == SpeechStart::Restored || voice.is_some() {
+            self.voice(host, client, voice, false, settings)?;
         }
         if start == SpeechStart::Restored || page.stop_effect {
             self.stop(host, client, 2)?;
@@ -351,11 +350,11 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn skipped_recall_dialogue_retires_voice_and_preserves_the_authored_effect_and_music() -> Result<()> {
+    fn skipped_recall_dialogue_preserves_music_effects_and_the_click_end_voice_policy() -> Result<()> {
         let mut host = AudioHost::default();
         let mut sound = Sound::default();
         let client = ClientId(1);
-        let settings = Settings::default();
+        let mut settings = Settings { stop_voice: false, ..Settings::default() };
         let page = super::super::story::Page {
             scene: super::super::story::Scene { music: Some(1), ..Default::default() },
             voice: Some("silky/voice/test.ogg".into()), effect: Some("silky/se/test.wav".into()),
@@ -363,10 +362,15 @@ mod tests {
         };
         sound.speech(&mut host, client, &page, SpeechStart::Normal, &settings)?;
         sound.speech(&mut host, client, &page, SpeechStart::Skipped, &settings)?;
-        assert!(sound.pending[1].is_none() && sound.stream.is_none());
+        assert!(sound.pending[1].is_some() && sound.stream.is_some());
         assert_eq!(host.starts.len(), 1);
         assert_eq!(host.music.len(), 1);
         assert_eq!(host.effects, ["silky/se/test.wav", "silky/se/test.wav"]);
+
+        settings.stop_voice = true;
+        sound.speech(&mut host, client, &page, SpeechStart::Skipped, &settings)?;
+        assert!(sound.pending[1].is_none() && sound.stream.is_none());
+        assert_eq!(host.starts.len(), 1);
         sound.speech(&mut host, client, &page, SpeechStart::Normal, &settings)?;
         assert_eq!(host.starts.len(), 2);
         Ok(())
