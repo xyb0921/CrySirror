@@ -9,15 +9,15 @@ use crysirror_core::{
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct RuleTween {
-    pub rule: u8,
+pub(crate) struct SurfaceTween {
+    pub rule: Option<u8>,
     steps: u32,
     step: u32,
     phase: f32,
 }
 
-impl RuleTween {
-    fn new(rule: u8, steps: u32) -> Self {
+impl SurfaceTween {
+    fn new(rule: Option<u8>, steps: u32) -> Self {
         Self {
             rule,
             steps,
@@ -34,8 +34,15 @@ impl RuleTween {
             self.step += 1;
             // Native 0x4ccf40 accumulates the floating increment. The blitter
             // truncates once per draw, before subtracting the encoded rule byte.
-            self.phase += 512.0 / (self.steps - 1) as f32;
+            if self.rule.is_some() {
+                self.phase += 512.0 / (self.steps - 1) as f32;
+            }
         }
+    }
+
+    // Native surface opacity (0x4cd090) interpolates integer endpoints.
+    pub fn opacity(self) -> u8 {
+        (255 * u64::from(self.step) / u64::from(self.steps)) as u8
     }
 
     pub fn offset(self) -> u32 {
@@ -52,11 +59,11 @@ pub(super) enum SurfaceTask {
     Empty,
     Editing,
     Visible,
-    Rule(u8),
-    Timed(RuleTween),
-    Allocated(RuleTween),
-    Attached(RuleTween),
-    Running(RuleTween),
+    Transition(Option<u8>),
+    Timed(SurfaceTween),
+    Allocated(SurfaceTween),
+    Attached(SurfaceTween),
+    Running(SurfaceTween),
     Released,
 }
 
@@ -68,9 +75,12 @@ impl SurfaceTask {
         *self = match (*self, args) {
             (Empty, [Int(6), Int(16)]) => Editing,
             (Editing, [Int(1), Int(6), Int(18)]) => Visible,
-            (Visible, [Int(0), Int(1), Int(n @ 0..=99), Int(6), Int(24)]) => Rule(*n as u8),
-            (Rule(n), [Int(steps), Int(6), Int(17)]) if *steps >= 2 => {
-                Timed(RuleTween::new(n, *steps as u32))
+            (Visible, [Int(0), Int(1), Int(n @ 0..=99), Int(6), Int(24)]) => {
+                Transition(Some(*n as u8))
+            }
+            (Visible, [Int(255), Int(0), Int(6), Int(21)]) => Transition(None),
+            (Transition(n), [Int(steps), Int(6), Int(17)]) if *steps >= 2 => {
+                Timed(SurfaceTween::new(n, *steps as u32))
             }
             (Timed(t), [Int(25)]) => {
                 result = Some(Int(0));
@@ -95,26 +105,60 @@ fn opaque_rule_canvas(head: &[u8; 32]) -> bool {
         && u32::from(u16::from_le_bytes([head[6], head[7]])) == CANVAS[1]
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct RuleMask {
+    pub index: u16,
+    pub rect: [u32; 4],
+}
+
+impl RuleMask {
+    pub fn full(rule: u8) -> Self {
+        Self {
+            index: u16::from(rule),
+            rect: [0, 0, CANVAS[0], CANVAS[1]],
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        let [x, y, w, h] = self.rect;
+        w > 0
+            && h > 0
+            && w <= CANVAS[0]
+            && h <= CANVAS[1]
+            && x <= CANVAS[0] - w
+            && y <= CANVAS[1] - h
+    }
+}
+
 pub(crate) fn read_rule(
     storage: &dyn ClientStorage,
     client: ClientId,
-    rule: u8,
+    mask: RuleMask,
     incoming: &str,
 ) -> Result<Arc<RgbaImage>> {
     let source = storage.open_asset(&VfsPath::new(Mount::Asset, incoming)?)?;
     let mut head = [0u8; 32];
     crysirror_resource::read_exact_at(source.as_ref(), 0, &mut head)?;
-    ensure!(opaque_rule_canvas(&head), "rule requires an opaque full canvas at {incoming}");
-    let count = CANVAS[0] * CANVAS[1];
-    let path = format!("silky/data/{rule:02}.BIN");
+    ensure!(
+        opaque_rule_canvas(&head),
+        "rule requires an opaque full canvas at {incoming}"
+    );
+    ensure!(mask.valid(), "invalid surface rule rectangle");
+    let [x, y, w, h] = mask.rect;
+    let count = w * h;
+    let path = format!("silky/data/{:02}.BIN", mask.index);
     let bytes = read(storage, &path, u64::from(count))?;
     ensure!(
         bytes.len() == count as usize,
         "invalid dimensions for surface rule {path}"
     );
-    let mut rgba = Vec::with_capacity(bytes.len() * 4);
-    for byte in bytes {
-        rgba.extend_from_slice(&[byte, byte, byte, 255]);
+    // The shared shader samples the mask and the source with identical UVs.
+    let mut rgba = vec![0; (CANVAS[0] * CANVAS[1] * 4) as usize];
+    for (row, pixels) in bytes.chunks_exact(w as usize).enumerate() {
+        let start = ((y as usize + row) * CANVAS[0] as usize + x as usize) * 4;
+        for (dst, &byte) in rgba[start..].chunks_exact_mut(4).zip(pixels) {
+            dst.copy_from_slice(&[byte, byte, byte, 255]);
+        }
     }
     Ok(Arc::new(RgbaImage::new(client, CANVAS, rgba.into())?))
 }
@@ -145,8 +189,53 @@ mod tests {
     }
 
     #[test]
+    fn region_masks_use_canvas_coordinates_and_reject_overflow() {
+        for (rect, expected) in [
+            ([0, 178, 1280, 42], true),
+            ([1279, 719, 1, 1], true),
+            ([0, 0, 0, 42], false),
+            ([1, 0, 1280, 1], false),
+            ([0, u32::MAX, 1280, 42], false),
+        ] {
+            assert_eq!(RuleMask { index: 300, rect }.valid(), expected);
+        }
+    }
+
+    #[test]
+    fn opacity_task_joins_after_its_last_frame_without_a_rule_image() {
+        use Value::Int;
+        let mut task = SurfaceTask::default();
+        for command in [
+            &[6, 16][..],
+            &[1, 6, 18],
+            &[255, 0, 6, 21],
+            &[4, 6, 17],
+            &[25],
+            &[6, 0, 26],
+            &[1, 0, 27],
+        ] {
+            task.command(&command.iter().copied().map(Int).collect::<Vec<_>>())
+                .unwrap();
+        }
+        assert!(task.command(&[Int(0), Int(28)]).is_err());
+        let SurfaceTask::Running(tween) = &mut task else {
+            panic!("task has not started")
+        };
+        assert_eq!(tween.rule, None);
+        for alpha in [0, 63, 127, 191] {
+            assert_eq!(tween.opacity(), alpha);
+            tween.advance(false);
+        }
+        assert_eq!(tween.opacity(), 255);
+        assert!(tween.done());
+        task.command(&[Int(0), Int(28)]).unwrap();
+        task.command(&[Int(6), Int(11)]).unwrap();
+        assert!(matches!(task, SurfaceTask::Empty));
+    }
+
+    #[test]
     fn rule_wait_advances_the_native_byte_threshold() {
-        let mut t = RuleTween::new(19, 16);
+        let mut t = SurfaceTween::new(Some(19), 16);
         for expected in [
             34, 68, 102, 136, 170, 204, 238, 273, 307, 341, 375, 409, 443, 477, 512, 512,
         ] {
@@ -154,7 +243,7 @@ mod tests {
             assert_eq!(t.offset(), expected);
         }
         assert!(t.done());
-        let mut skipped = RuleTween::new(19, 16);
+        let mut skipped = SurfaceTween::new(Some(19), 16);
         skipped.advance(true);
         assert!(skipped.done());
         assert_eq!(skipped.offset(), t.offset());

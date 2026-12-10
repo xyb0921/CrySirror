@@ -3,6 +3,7 @@ use crate::story::Scene;
 
 pub(super) mod message_services;
 mod apartment;
+mod chapter_two;
 
 #[test]
 #[ignore = "requires installed Kimaten scripts"]
@@ -421,7 +422,7 @@ fn run_installed_investigation(repeat: bool) -> Result<()> {
                 let (destination, tween) = room.surface_tween().unwrap();
                 assert_eq!(room.scene.background, "silky/layer/BG002_02.AKB");
                 assert_eq!(destination, "silky/layer/BG002_01.AKB");
-                assert_eq!(tween.rule, 19);
+                assert_eq!(tween.rule, Some(19));
                 assert!(room.reply(&script, &library, None).is_err());
                 for _ in 0..16 {
                     room.advance_surface(false)?;

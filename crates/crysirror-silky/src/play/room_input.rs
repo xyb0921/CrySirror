@@ -209,20 +209,43 @@ impl Play {
                 return Ok(());
             }
         }
-        if room.wait == Wait::Surface {
-            let (incoming, tween) = room.surface_tween().context("missing surface rule")?;
+        if let Some((rule, incoming)) = room.requested_rule() {
+            if self.room_rule.as_ref().is_some_and(|(loaded, _)| *loaded != rule) {
+                self.dirty = true;
+                return Ok(());
+            }
             if self.room_rule.is_none() {
                 let storage = host.storage(client)?;
                 let incoming = incoming.to_owned();
                 self.io = Some(pool.spawn(move |cancel| {
                     cancel.check()?;
                     Ok(Completion::RoomRule(
-                        tween.rule,
-                        crate::room::read_rule(storage.as_ref(), client, tween.rule, &incoming)?,
+                        rule,
+                        crate::room::read_rule(storage.as_ref(), client, rule, &incoming)?,
                     ))
                 })?);
                 return Ok(());
             }
+        }
+        if let Wait::RevealStrip { frames, step, hold_ms, .. } = room.wait {
+            let pressed = input.buttons_pressed & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0;
+            let frames = match self.settings.effects { 1 => (frames / 2).max(1), 2 => 1, _ => frames };
+            if let Wait::RevealStrip { step: progress, frames: duration, .. } = &mut self.room.as_mut().unwrap().wait {
+                // Apply the display-effect speed only on entry.
+                if step == 0 { *duration = frames; }
+                if *progress < *duration {
+                    *progress = if skip || pressed { *duration } else { *progress + 1 };
+                    self.entered = now;
+                    self.dirty = true;
+                    return Ok(());
+                }
+            }
+            if !skip && !pressed && now.saturating_sub(self.entered) <= u64::from(hold_ms) { return Ok(()); }
+            self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
+        if room.wait == Wait::Surface {
+            let (_, tween) = room.surface_tween().context("missing surface transition")?;
             if !tween.done() {
                 self.room.as_mut().unwrap().advance_surface(skip)?;
                 self.dirty = true;

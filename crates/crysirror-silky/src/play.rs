@@ -111,7 +111,7 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
     })
 }
 enum Completion {
-    RoomRule(u8, std::sync::Arc<crysirror_core::image_processing::RgbaImage>),
+    RoomRule(crate::room::RuleMask, std::sync::Arc<crysirror_core::image_processing::RgbaImage>),
     RoomModule(crate::mes::Module),
     RoomVoice(crate::room::VoiceTrack),
     RoomMouth(Vec<f32>),
@@ -143,7 +143,7 @@ pub enum SystemAction {
 pub struct Play {
     pub(crate) room: Option<crate::room::Room>,
     pub(crate) room_highlight: Option<crate::room::ActiveHighlight>,
-    pub(crate) room_rule: Option<(u8, String)>,
+    pub(crate) room_rule: Option<(crate::room::RuleMask, String)>,
     pub(crate) notebook: crate::room::notebook::Notebook,
     pub(crate) notebook_hint_step: u8,
     pub(crate) room_notices: Vec<crate::room::notebook::Notice>,
@@ -523,8 +523,8 @@ impl Play {
                 self.room_presentation(host, client, pool, now)?;
             }
             Ok(Completion::RoomRule(rule, image)) => {
-                ensure!(self.room.as_ref().and_then(|room| room.surface_tween())
-                    .is_some_and(|(_, tween)| tween.rule == rule) && self.room_rule.is_none(),
+                ensure!(self.room.as_ref().and_then(|room| room.requested_rule())
+                    .is_some_and(|(requested, _)| requested == rule) && self.room_rule.is_none(),
                     "lost room surface task");
                 let uploaded = host.publish_image_resource(client, 0x534b0001, image)?;
                 self.room_rule = Some((rule, uploaded.path.relative().to_owned()));
@@ -911,7 +911,8 @@ impl Play {
                 host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
             }
             self.drawn = next;
-            if self.room.as_ref().and_then(|r| r.surface_tween()).is_none()
+            let requested = self.room.as_ref().and_then(|room| room.requested_rule()).map(|(mask, _)| mask);
+            if self.room_rule.as_ref().is_some_and(|(mask, _)| Some(*mask) != requested)
                 && let Some((_, path)) = self.room_rule.take() {
                 host.release_image_resource(client, &path)?;
             }

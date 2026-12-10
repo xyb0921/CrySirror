@@ -141,6 +141,11 @@ impl Room {
                 ".PSB",
             )?;
         }
+        ensure!(self.revealed_strips.len() <= 64, "too many saved surface regions");
+        for (path, rect) in &self.revealed_strips {
+            check_asset(path, "layer", ".AKB")?;
+            ensure!((super::RuleMask { index: 0, rect: *rect }).valid(), "invalid saved surface region");
+        }
         for path in self
             .pending_background
             .iter()

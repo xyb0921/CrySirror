@@ -143,6 +143,7 @@ impl VoiceTrack {
                     return Ok(());
                 }
                 room.scene.background = asset.clone();
+                room.revealed_strips.clear();
                 self.fades.remove(&i);
             }
             Effect::Portrait(cue) => cue.show(room)?,

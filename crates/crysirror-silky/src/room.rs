@@ -13,7 +13,7 @@ pub(crate) use message_face::MessageFace;
 mod highlight;
 pub(crate) mod notebook;
 mod surface;
-pub(crate) use surface::read_rule;
+pub(crate) use surface::{read_rule, RuleMask};
 mod voice;
 pub(crate) use highlight::ActiveHighlight;
 pub(crate) use voice::VoiceTrack;
@@ -26,6 +26,11 @@ fn hotspot_count(member: &str, mode: i32) -> Result<u8> {
     match (member, mode) {
         ("BG004_A.CAREA", 0) => Ok(5),
         ("HG020000_A.CAREA", 5) => Ok(2),
+        ("HG020100_A.CAREA", 6) => Ok(3),
+        ("BG006_A.CAREA", 1) => Ok(7),
+        ("HG020300_A.CAREA", 8) => Ok(2),
+        ("BG007_A.CAREA", 2) => Ok(2),
+        ("HG020200_A.CAREA", 7) => Ok(2),
         ("BG009_03_A.CAREA" | "BG009_A.CAREA", 1..=254) => Ok(mode as u8),
         _ => bail!("unreviewed hotspot mode {mode} for {member}"),
     }
@@ -51,6 +56,11 @@ impl Maps {
             "6d28aa53f22553d74e49888117dd0029c59a78036e897d5b5f8f57bc455009c5")?;
         let mut masks = BTreeMap::new();
         for (name, sha) in [
+            ("HG020100_A.CAREA", "e871b4c265aa3676bfe865504ec7c80745ac6cf61769b0adf01825bad02afc38"),
+            ("BG006_A.CAREA", "f9b48ea39e3cf9b4be5158cb24d3ec98468ead966fb03efb52f4d1a7e74c55bf"),
+            ("HG020300_A.CAREA", "06ad2c3f4f364ea4a231415864a9d5418eba30afab29c281c993960b3ec9ad6e"),
+            ("BG007_A.CAREA", "1912d24db6c268cb2f2e77fe8b6b89fd8d3918332c64b4f4c95459cb97a45514"),
+            ("HG020200_A.CAREA", "214f44f932d9d1de7c1809004296cdb82bd4f453492c2f1e1274b2edc24feda5"),
             (
                 "BG009_03_A.CAREA",
                 "2ddad7e823873296114fab2727035570eb0c64001067ab5c38d323f0cc25cdfb",
@@ -81,7 +91,8 @@ impl Maps {
         )?;
         let mut highlights = BTreeMap::new();
         for (name, mask) in &masks {
-            for id in 1..=5 {
+            let last = mask.iter().copied().filter(|&pixel| pixel != 255).max().unwrap_or(0);
+            for id in 1..=last {
                 if let Some(region) = highlight::Highlight::from_map(mask, CANVAS, id) {
                     highlights.insert((name.clone(), id), region);
                 }
@@ -171,6 +182,7 @@ pub(crate) enum Wait {
     MessageFaceLoad,
     MessageFaceFade { show: bool, step: u8, steps: u8 },
     Surface,
+    RevealStrip { mask: RuleMask, frames: u32, step: u32, hold_ms: u32 },
     Frame,
     Message,
 }
@@ -239,6 +251,8 @@ pub(crate) struct Room {
     pub(crate) cut_in_layer: Option<String>,
     pending_background: Option<String>,
     staged_background: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) revealed_strips: Vec<(String, [u32; 4])>,
     #[serde(skip)]
     surface: surface::SurfaceTask,
     cover: Option<u32>,
@@ -253,7 +267,15 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    pub(crate) fn surface_tween(&self) -> Option<(&str, surface::RuleTween)> {
+    pub(crate) fn requested_rule(&self) -> Option<(RuleMask, &str)> {
+        if let Wait::RevealStrip { mask, .. } = self.wait {
+            return Some((mask, self.pending_background.as_deref()?));
+        }
+        let (incoming, tween) = self.surface_tween()?;
+        Some((RuleMask::full(tween.rule?), incoming))
+    }
+
+    pub(crate) fn surface_tween(&self) -> Option<(&str, surface::SurfaceTween)> {
         if let surface::SurfaceTask::Running(tween) = self.surface {
             Some((self.staged_background.as_deref()?, tween))
         } else {
@@ -324,7 +346,9 @@ impl Room {
             Wait::LoadModule(_) => "load_scenario",
             Wait::Cover { .. } => "screen_fade",
             Wait::Delay(_) => "timer",
+            Wait::Surface if self.surface_tween().is_some_and(|(_, t)| t.rule.is_none()) => "opacity_fade",
             Wait::Surface => "rule_wipe",
+            Wait::RevealStrip { .. } => "reveal_strip",
             Wait::PlayEffect { .. } | Wait::StopEffect { .. } => "sound_effect",
             Wait::AutoRead => "auto_read_setting",
             Wait::ClearStandingCache => "clear_standing_preloads",
@@ -396,6 +420,7 @@ impl Room {
             cut_in_layer: None,
             pending_background: None,
             staged_background: None,
+            revealed_strips: Vec::new(),
             surface: Default::default(),
             cover: None,
             acknowledged: false,
@@ -455,6 +480,12 @@ impl Room {
             (Wait::Cover { rgb, reveal, steps, step }, None) if steps == step => {
                 self.cover = (!reveal).then_some(*rgb);
                 if *reveal { 2 } else { 3 }
+            }
+            (Wait::RevealStrip { mask, step, frames, .. }, None) if step == frames => {
+                let source = self.pending_background.clone().context("missing strip source")?;
+                ensure!(self.revealed_strips.len() < 64, "too many visible surface regions");
+                self.revealed_strips.push((source, mask.rect));
+                8
             }
             (Wait::Delay(_), None) => 2,
             (Wait::Surface, None) if self.surface_tween().is_some_and(|(_, t)| t.done()) => 3,
@@ -739,6 +770,7 @@ impl Room {
                                 self.staged_background = Some(source.clone());
                             } else {
                                 self.scene.background = source.clone();
+                                self.revealed_strips.clear();
                             }
                         }
                         (19, [Int(2), Bytes(file), Int(1)]) => {
@@ -764,6 +796,7 @@ impl Room {
                         (19, [Int(0), Int(6), Int(0), Int(0), Int(0), Int(720), Int(1280), Int(0), Int(0), Int(3)])
                             if matches!(self.surface, surface::SurfaceTask::Released) => {
                             self.scene.background = self.staged_background.clone().context("missing surface 6")?;
+                            self.revealed_strips.clear();
                         }
                         (19, [Int(priority @ (0 | 12)), Int(6), Int(13)]) => {
                             // The door event lowers surface 6 for a VO background fade,
@@ -785,6 +818,19 @@ impl Room {
                         (29, [Bytes(name), Int(11)]) => {
                             self.speaker = Some(crate::story::decode(name, false)?)
                         }
+                        (29, [Int(0), Int(0), Int(1001)]) => bail!(
+                            "{}:{:#x} label {:?}: unsupported surface soot emitter (29/1001 start, mode 0)",
+                            self.vm.module_name(script, library), self.vm.pc, self.vm.label
+                        ),
+                        (29, [Int(hold), Int(frames), Int(rule), Int(h), Int(w), Int(y), Int(x), Int(1000)]) => {
+                            let mask = RuleMask { index: u16::try_from(*rule)?,
+                                rect: [u32::try_from(*x)?, u32::try_from(*y)?, u32::try_from(*w)?, u32::try_from(*h)?] };
+                            ensure!(mask.valid() && self.pending_background.is_some()
+                                && *frames > 0 && *hold >= 0,
+                                "invalid animated surface region");
+                            self.wait = Wait::RevealStrip { mask, frames: *frames as u32, step: 0, hold_ms: *hold as u32 };
+                            return Ok(());
+                        }
                         (29, [Bytes(file), Int(0), Int(12)]) => {
                             self.pending_background = Some(resource(file, "layer", ".AKB")?)
                         }
@@ -800,11 +846,13 @@ impl Room {
                             if self.staged_background.is_none()
                                 && let Some(name) = self.pending_background.clone() {
                                 self.scene.background = name;
+                                self.revealed_strips.clear();
                             }
                         }
                         (29, [Int(_duration), Int(3), Int(12)]) => {
                             if let Some(name) = self.pending_background.take() {
                                 self.scene.background = name;
+                                self.revealed_strips.clear();
                             }
                         }
                         (

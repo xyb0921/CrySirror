@@ -112,6 +112,14 @@ mod tests {
         assert_eq!(view.0[&21]["layer"]["blend"], json!({"stored_byte":{"mode":"alpha_over255"}}));
     }
     #[test]
+    fn title_strip_uses_the_same_crop_for_the_color_and_rule() {
+        let mut view = View(BTreeMap::new());
+        let layer = view.surface_region(200, "strip", [0,180,1280,180]);
+        assert_eq!(layer["rect"], json!([0,180,1280,180]));
+        assert_eq!(layer["uv"], json!([0.,0.25,1.,0.5]));
+        assert_eq!(layer["blend"], json!({"stored_byte":{"mode":"alpha_over255"}}));
+    }
+    #[test]
     fn toolbar_hits_visible_cells_and_preserves_gaps() {
         for (i, &button) in BUTTONS.iter().enumerate() {
             let x = 591 + 48 * i as i32;
@@ -176,6 +184,13 @@ impl View {
         op["layer"]["rect"][0] = json!(i64::from(left) + i64::from(x));
         op["layer"]["opacity"] = json!(opacity);
         op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+    }
+    fn surface_region(&mut self, id: u32, source: &str, rect: Rect) -> &mut Value {
+        let [x, y, w, h] = rect;
+        let uv = [x as f32 / 1280., y as f32 / 720., (x+w) as f32 / 1280., (y+h) as f32 / 720.];
+        let layer = &mut self.layer(id, rect, json!({"kind":"image","asset":source}), Some(uv))["layer"];
+        layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+        layer
     }
     fn room_highlight(&mut self, r: Rect, asset: &str) {
         let op = self.layer(21, r, json!({"kind":"image","asset":asset}), None);
@@ -513,12 +528,31 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             let Some(room)=p.room.as_ref() else {return v.0;};
             v.pic(20, FULL, &room.scene.background);
             v.room_images(room);
-            if let Some((background, tween)) = room.surface_tween() {
-                if let Some((_, path)) = &p.room_rule {
-                    let op = v.layer(21, FULL, json!({"kind":"image","asset":background}), None);
-                    op["layer"]["filter"] = json!({"mask":{"asset":path,"channel":"red","scale":-1.0,"offset":tween.offset()}});
-                    op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+            for (index, (asset, rect)) in room.revealed_strips.iter().enumerate() {
+                let layer = v.surface_region(200 + index as u32, asset, *rect);
+                layer["order"] = json!([20, 2 + index as u32]);
+            }
+            if let crate::room::Wait::RevealStrip { mask, frames, step, .. } = room.wait {
+                if let Some((_, path)) = p.room_rule.as_ref().filter(|(key, _)| *key == mask)
+                    && let Some((_, source)) = room.requested_rule() {
+                    let layer = v.surface_region(264, source, mask.rect);
+                    let phase = if frames == 1 { 512 } else { (512 * u64::from(step) / u64::from(frames - 1)).min(512) };
+                    layer["filter"] = json!({"mask":{"asset":path,"channel":"red","scale":-1.0,"offset":phase}});
                 }
+                return v.0;
+            }
+            if let Some((background, tween)) = room.surface_tween() {
+                let op = v.layer(21, FULL, json!({"kind":"image","asset":background}), None);
+                if let Some(rule) = tween.rule {
+                    let Some((_, path)) = p.room_rule.as_ref().filter(|(id, _)| *id == crate::room::RuleMask::full(rule)) else {
+                        v.0.remove(&21);
+                        return v.0;
+                    };
+                    op["layer"]["filter"] = json!({"mask":{"asset":path,"channel":"red","scale":-1.0,"offset":tween.offset()}});
+                } else {
+                    op["layer"]["opacity"] = json!(tween.opacity());
+                }
+                op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
                 return v.0;
             }
             if let Some(color) = room.cover_color() {
