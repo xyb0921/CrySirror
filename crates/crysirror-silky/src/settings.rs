@@ -91,11 +91,21 @@ impl Settings {
             _ => elapsed,
         }
     }
+    pub(crate) fn auto_read_due(&self, text: &str, elapsed_ms: u64) -> bool {
+        // MES stores the message as CP932. A native line break occupies two
+        // bytes and the timer counts pairs across the entire message buffer.
+        let encoded = encoding_rs::SHIFT_JIS.encode(text).0;
+        let units = (encoded.len() + text.bytes().filter(|&b| b == b'\n').count()) / 2;
+        let speed = f32::from(self.auto_speed) / 100.;
+        let ms_per_unit = ((1. - f64::from(speed)) * 250.) as u64;
+        elapsed_ms > 500 + units as u64 * ms_per_unit
+    }
+
     pub fn visible(&self, text: &str, elapsed: u64) -> usize {
-        if !self.progressive {
+        if !self.progressive || self.speed == 100 {
             return text.chars().count();
         }
-        let interval = 1 + u64::from(100 - self.speed) / 2;
+        let interval = ((1. - f32::from(self.speed) / 100.) * 150.) as u64;
         let mut next = 0;
         let mut count = 0;
         for c in text.chars() {
@@ -104,8 +114,8 @@ impl Settings {
             }
             count += 1;
             next += interval;
-            if self.punctuation && matches!(c, '、' | '。' | '！' | '？' | '，' | '!' | '?') {
-                next += interval * 4;
+            if self.punctuation && matches!(c, '。' | '、' | '・' | '　') {
+                next += 300;
             }
         }
         count
@@ -196,6 +206,41 @@ mod tests {
         s.audible[0] = false;
         assert_eq!(s.gain(0, 0), 0.);
         assert_eq!(s.gain(2, 0), 0.);
+    }
+
+    #[test]
+    fn automatic_message_deadline_counts_encoded_pairs_independently_of_text_reveal() {
+        let mut s = Settings::default();
+        let message = "一二\n三ABｱ";
+        // 6 double-byte / line-break bytes plus 三 (2), ASCII (2) and ｱ (1).
+        // The native integer division drops the final unpaired byte.
+        assert!(!s.auto_read_due(message, 1125));
+        assert!(s.auto_read_due(message, 1126));
+        s.speed = 100;
+        s.progressive = false;
+        assert!(!s.auto_read_due(message, 1125));
+        s.auto_speed = 100;
+        assert!(!s.auto_read_due(message, 500));
+        assert!(s.auto_read_due(message, 501));
+        s.auto_speed = 0;
+        assert!(!s.auto_read_due("一二", 1000));
+        assert!(s.auto_read_due("一二", 1001));
+    }
+
+    #[test]
+    fn message_reveal_uses_native_speed_and_punctuation_intervals() {
+        let mut s = Settings::default();
+        for mark in ['。', '、', '・', '　'] {
+            let line = format!("{mark}字");
+            assert_eq!(s.visible(&line, 374), 1);
+            assert_eq!(s.visible(&line, 375), 2);
+        }
+        assert_eq!(s.visible("！字", 74), 1);
+        assert_eq!(s.visible("！字", 75), 2);
+        s.punctuation = false;
+        assert_eq!(s.visible("。字", 75), 2);
+        s.speed = 100;
+        assert_eq!(s.visible("。字", 0), 2);
     }
 
     #[test]

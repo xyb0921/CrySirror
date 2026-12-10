@@ -547,8 +547,7 @@ impl Play {
             return Ok(now >= self.next_skip);
         }
         if self.forward == Forward::Auto && self.visible == total {
-            let interval = 1 + (100 - self.settings.speed) as u64 / 2;
-            if elapsed >= total as u64 * interval + 2000 - u64::from(self.settings.auto_speed) * 20
+            if self.settings.auto_read_due(&page.text, elapsed)
                 && !self.sound.voice_busy(host, client)?
             {
                 return Ok(true);

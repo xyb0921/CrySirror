@@ -1086,7 +1086,6 @@ impl Play {
                     return Ok(());
                 }
                 let total = title.opening.pages[self.page].text.chars().count();
-                let interval = 1 + (100 - self.settings.speed) as u64 / 2;
                 let count = self.settings.visible(
                     &title.opening.pages[self.page].text,
                     now.saturating_sub(self.entered),
@@ -1126,8 +1125,9 @@ impl Play {
                     self.advance(now);
                 } else if self.forward == Forward::Auto
                     && self.visible == total
-                    && now.saturating_sub(self.entered)
-                        >= total as u64 * interval + 2000 - u64::from(self.settings.auto_speed) * 20
+                    && self.settings.auto_read_due(
+                        &title.opening.pages[self.page].text, now.saturating_sub(self.entered),
+                    )
                     && !self.sound.voice_busy(host, client)?
                 {
                     self.advance(now);
@@ -1294,8 +1294,7 @@ impl Play {
                     self.dirty = true;
                 } else if click || enter || skipping && now >= self.next_skip
                     || self.forward == Forward::Auto && self.visible == length
-                        && now.saturating_sub(self.entered) >= length as u64 * (1+u64::from(100-self.settings.speed)/2)
-                            + 2000 - u64::from(self.settings.auto_speed)*20
+                        && self.settings.auto_read_due(&page.text, now.saturating_sub(self.entered))
                         && !self.sound.voice_busy(host,client)? {
                     if self.voice_repeat {
                         self.sound.voice(host, client, None, false, &self.settings)?;
