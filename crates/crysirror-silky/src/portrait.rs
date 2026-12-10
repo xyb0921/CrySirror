@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use crysirror_core::{image_processing::RgbaImage, service::HostServices, state::ClientId};
 use crysirror_puppet::PuppetSource;
-use crysirror_puppet_eluna::{ElunaPuppet, emote_key_from_header};
+use crysirror_puppet_eluna::{ElunaModel, ElunaPuppet, emote_key_from_header};
 use crysirror_tasks::{Task, TaskPool};
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
@@ -38,7 +38,13 @@ fn playback_sample(last_ms: u64, sampled_ms: u64, continuing: bool) -> (u64, u64
 struct Model {
     puppet: ElunaPuppet,
     textures: Vec<String>,
+    images: Vec<Arc<RgbaImage>>,
 }
+pub(crate) struct ResidentModel {
+    source: ElunaModel,
+    images: Vec<Arc<RgbaImage>>,
+}
+
 struct Prepared {
     puppet: ElunaPuppet,
     textures: Vec<Arc<RgbaImage>>,
@@ -101,6 +107,22 @@ impl Portrait {
     pub(crate) fn contains(&self, member: &str) -> bool {
         self.cache.contains_key(member)
     }
+    pub(crate) fn resident_model(&self, member: &str) -> Option<ResidentModel> {
+        let model = self.cache.get(member)?;
+        Some(ResidentModel { source: model.puppet.model(), images: model.images.clone() })
+    }
+
+    pub(crate) fn prepare_instance(&mut self, member: String, model: ResidentModel, pool: &TaskPool) -> Result<()> {
+        let worker = pool.spawn(move |cancel| {
+            cancel.check()?;
+            let puppet = model.source.instantiate()?;
+            cancel.check()?;
+            Ok(Prepared { puppet, textures: model.images })
+        })?;
+        self.pending = Some((member, worker));
+        Ok(())
+    }
+
     pub(crate) fn release(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
         self.pending.take();
         self.cg_generation = None;
@@ -230,11 +252,12 @@ impl Portrait {
             && let Some(prepared) = job.try_take()?
         {
             let (path, _) = self.pending.take().unwrap();
-            let textures = self.publish_textures(host, client, prepared.textures)?;
+            let textures = self.publish_textures(host, client, prepared.textures.clone())?;
             self.cache.insert(
                 path,
                 Model {
                     puppet: prepared.puppet,
+                    images: prepared.textures,
                     textures,
                 },
             );

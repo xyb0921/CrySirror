@@ -49,7 +49,16 @@ impl Players {
         client: ClientId,
         pool: &TaskPool,
     ) -> Result<bool> {
-        for (i, player) in self.planes.iter_mut().enumerate() {
+        // Capture only resident resources before either outgoing player is retired.
+        // Restoring a session or loading a new member follows the regular storage path.
+        let reuse: [_; 2] = std::array::from_fn(|i| {
+            let cg = &room?.cg;
+            if self.reset || self.owners[i] == Some(cg.generations[i]) { return None; }
+            let member = cg.planes[i].as_ref()?.portrait.as_ref()?;
+            let model = self.planes.iter().find_map(|p| p.resident_model(member))?;
+            Some((member.clone(), model))
+        });
+        for (i, (player, resident)) in self.planes.iter_mut().zip(reuse).enumerate() {
             let state = room.map(|room| &room.cg);
             let scene = state.and_then(|cg| cg.planes[i].as_ref());
             let generation = state
@@ -59,6 +68,9 @@ impl Players {
                 player.release(host, client)?;
                 self.owners[i] = generation;
                 self.composition[i] = None;
+                if let Some((member, model)) = resident {
+                    player.prepare_instance(member, model, pool)?;
+                }
             }
             let (Some(scene), Some(cg)) = (scene, state) else {
                 continue;
