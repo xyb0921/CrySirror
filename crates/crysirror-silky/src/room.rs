@@ -168,6 +168,7 @@ pub(crate) enum Wait {
     LoadModule(String),
     Cover { rgb: u32, reveal: bool, steps: u32, step: u32 },
     Delay(u32),
+    ConfirmDelay { held: bool },
     PlayEffect { lane: u8, path: String },
     StopEffect { lane: u8, fade_steps: Option<u32> },
     StopVoice,
@@ -267,6 +268,8 @@ pub(crate) struct Room {
     pub(crate) soot: Option<soot::Soot>,
     #[serde(skip)]
     pub(crate) gallery_requests: Vec<String>,
+    #[serde(skip)]
+    pub(crate) music_fade: Option<u32>,
     pending_background: Option<String>,
     staged_background: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -364,6 +367,7 @@ impl Room {
             Wait::LoadModule(_) => "load_scenario",
             Wait::Cover { .. } => "screen_fade",
             Wait::Delay(_) => "timer",
+            Wait::ConfirmDelay { .. } => "confirm_delay",
             Wait::Surface if self.surface_tween().is_some_and(|(_, t)| t.rule.is_none()) => "opacity_fade",
             Wait::Surface => "rule_wipe",
             Wait::RevealStrip { .. } => "reveal_strip",
@@ -460,6 +464,7 @@ impl Room {
             soot: None,
             pending_background: None,
             gallery_requests: Vec::new(),
+            music_fade: None,
             staged_background: None,
             revealed_strips: Vec::new(),
             surface: Default::default(),
@@ -528,7 +533,7 @@ impl Room {
                 self.revealed_strips.push((source, mask.rect));
                 8
             }
-            (Wait::Delay(_) | Wait::StopVoice, None) => 2,
+            (Wait::Delay(_) | Wait::ConfirmDelay { .. } | Wait::StopVoice, None) => 2,
             (Wait::VoicePlaying | Wait::PollInput(_), Some(0 | 1)) => 2,
             (Wait::Surface, None) if self.surface_tween().is_some_and(|(_, t)| t.done()) => 3,
             (Wait::PlayEffect { .. } | Wait::StopEffect { fade_steps: Some(_), .. }, None) => 3,
@@ -658,7 +663,10 @@ impl Room {
                             self.wait = Wait::AutoRead;
                             return Ok(());
                         }
-                        (15, [Int(0), Int(_duration), Int(3)]) => self.scene.music = None,
+                        (15, [Int(0), Int(steps), Int(3)]) if *steps >= 0 => {
+                            self.scene.music = None;
+                            self.music_fade = Some(*steps as u32);
+                        }
                         (15, [Int(0), Bytes(file), Int(1)]) => {
                             let name = std::str::from_utf8(file)?.to_ascii_uppercase();
                             let track = name
@@ -792,11 +800,13 @@ impl Room {
                             self.wait = Wait::PollInput(*key as u16);
                             return Ok(());
                         }
-                        (26, [Int(ms), Int(0)]) if *ms >= 0 => {
-                            if *ms > 0 {
-                                self.wait = Wait::Delay(*ms as u32);
-                                return Ok(());
-                            }
+                        (26, [Int(ms), Int(0)]) => {
+                            self.wait = if *ms > 0 {
+                                Wait::Delay(*ms as u32)
+                            } else {
+                                Wait::ConfirmDelay { held: false }
+                            };
+                            return Ok(());
                         }
                         // LIB's room reset dismisses all three object controllers, even
                         // when none has created an object. Active CGs require their own

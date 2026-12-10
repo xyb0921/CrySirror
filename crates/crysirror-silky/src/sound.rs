@@ -150,7 +150,20 @@ impl Sound {
         lane: u8,
         steps: u32,
     ) -> Result<()> {
-        let channel = 2 + usize::from(lane);
+        self.fade_channel(host, client, 2 + usize::from(lane), steps)
+    }
+
+    pub(super) fn fade_music(
+        &mut self, host: &mut dyn HostServices, client: ClientId, steps: u32,
+    ) -> Result<()> {
+        self.fade_channel(host, client, 0, steps)?;
+        self.music = None;
+        Ok(())
+    }
+
+    fn fade_channel(
+        &mut self, host: &mut dyn HostServices, client: ClientId, channel: usize, steps: u32,
+    ) -> Result<()> {
         self.retire(host, client, channel)?;
         // The original effect channel's DirectSound fade worker divides its
         // gain delta by the script count and polls it every 15 milliseconds.

@@ -251,6 +251,26 @@ fn automatic_library_waits_use_live_voice_and_input_results() -> Result<()> {
 }
 
 #[test]
+fn disabled_movie_title_card_waits_for_confirmation_before_music_fade() -> Result<()> {
+    let mut body = Vec::new();
+    call(&mut body, &[-1, 0, 26]);
+    call(&mut body, &[0, 60, 3, 15]);
+    body.extend(b"\x0bNext\0");
+    call(&mut body, &[3, 22]);
+    let script = scenario(body)?;
+    let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
+    let mut room = Room::enter(&script, &lib, &Scene { music: Some(23), ..Scene::default() })?;
+    assert_eq!(room.wait, Wait::ConfirmDelay { held: false });
+    assert_eq!(room.scene.music, Some(23));
+    assert!(room.music_fade.is_none());
+    room.reply(&script, &lib, None)?;
+    assert_eq!(room.wait, Wait::Message);
+    assert_eq!(room.music_fade, Some(60));
+    assert_eq!(room.scene.music, None);
+    Ok(())
+}
+
+#[test]
 fn malformed_group_48_operands_fail_before_creating_a_player() {
     use crate::dynamic_cg::CgCommand;
     use Value::{Bytes, Int};

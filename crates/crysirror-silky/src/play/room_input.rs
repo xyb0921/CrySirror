@@ -164,6 +164,18 @@ impl Play {
         }
         let skip = self.forward == Forward::All
             || input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip;
+        if let Wait::ConfirmDelay { held } = room.wait {
+            let confirm = input.buttons_down & (buttons::ENTER | buttons::MOUSE_LEFT) != 0;
+            if !skip && input.buttons_down & buttons::SHIFT == 0 {
+                if confirm {
+                    self.room.as_mut().unwrap().wait = Wait::ConfirmDelay { held: true };
+                    return Ok(());
+                }
+                if !held { return Ok(()); }
+            }
+            self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
         if room.wait == Wait::ClearStandingCache {
             self.portrait.clear_idle(host, client)?;
             self.previous_portrait.clear_idle(host, client)?;
@@ -432,6 +444,9 @@ impl Play {
         self.voice_repeat = false;
         self.hover = None;
         self.visible = 0;
+        if let Some(steps) = room.music_fade.take() {
+            self.sound.fade_music(host, client, steps)?;
+        }
         if room.wait == Wait::Message && let Some(page) = &mut room.page {
             if let Some(path) = page.lip_curve.take() {
                 let storage = host.storage(client)?;
