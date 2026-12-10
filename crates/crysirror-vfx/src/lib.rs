@@ -25,6 +25,8 @@ pub mod streaks;
 pub mod xorshift;
 
 pub mod drifting_atlas;
+pub mod rising_sprites;
+pub mod rule_reveal;
 
 ///Integer atlas pools independent of resources, VM and renderer.
 pub mod cyclic_atlas;
