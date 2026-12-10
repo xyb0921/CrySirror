@@ -2,6 +2,7 @@ use super::{
     profile::Title,
     slots::{self, Slot},
     story::MESSAGES,
+    sound::SpeechStart,
     ui,
 };
 use anyhow::{Context, Result, ensure};
@@ -58,6 +59,16 @@ pub enum Forward {
     Auto,
     Read,
     All,
+}
+
+impl Forward {
+    fn cancel_on_input(&mut self, activate: bool) -> bool {
+        if activate && *self != Self::Manual {
+            *self = Self::Manual;
+            return true;
+        }
+        false
+    }
 }
 const READ_FILE: &str = "silky-kimaten-01-read-v1.bits";
 type ReadBits = [u8; MESSAGES.div_ceil(8)];
@@ -171,7 +182,7 @@ pub struct Play {
     pub screen: Screen,
     pub sound: super::sound::Sound,
     pub portrait: super::portrait::Portrait,
-    new_speech: Option<bool>,
+    new_speech: Option<SpeechStart>,
     parent: Screen,
     pub page: usize,
     pub visible: usize,
@@ -303,7 +314,7 @@ impl Play {
         self.recall_at = message;
         self.visible = self.initial_recall_text();
         self.goto(Screen::Recall, now);
-        self.new_speech = Some(false);
+        self.new_speech = Some(SpeechStart::Normal);
     }
 
     pub(crate) fn recall_choice(&self) -> Option<&str> {
@@ -349,7 +360,7 @@ impl Play {
             self.visible = self.initial_recall_text();
             self.entered = now;
             self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
-            self.new_speech = Some(false);
+            self.new_speech = Some(if skip { SpeechStart::Skipped } else { SpeechStart::Normal });
             self.dirty = true;
         }
         Ok(())
@@ -486,7 +497,7 @@ impl Play {
             }
             self.history.push(id);
         }
-        self.new_speech = Some(false);
+        self.new_speech = Some(SpeechStart::Normal);
         self.page = id;
         self.visible = 0;
         self.goto(Screen::Story, now);
@@ -570,7 +581,7 @@ impl Play {
             }
             Ok(Completion::RoomMouth(samples))=>{
                 let page=self.room.as_mut().and_then(|r|r.page.as_mut()).context("lost room voice preparation")?;
-                page.mouth=samples; self.new_speech=Some(false);
+                page.mouth=samples; self.new_speech=Some(SpeechStart::Normal);
             }
             Ok(Completion::ScenarioLineRead(name, label)) => {
                 let room = self.room.as_mut().context("lost story read acknowledgement")?;
@@ -624,7 +635,7 @@ impl Play {
                     self.room=None;
                     self.forward = Forward::Manual;
                     self.message(page, now);
-                    self.new_speech = Some(true);
+                    self.new_speech = Some(SpeechStart::Restored);
                 } else {
                     self.note = "Slot is empty or outside this opening.".into();
                 }
@@ -664,7 +675,7 @@ impl Play {
         self.message_hidden = false;
         self.goto(Screen::Investigation, now);
         self.visible = room.page.as_ref().map_or(0, |page| page.text.chars().count());
-        self.new_speech = room.page.as_ref().map(|_| true);
+        self.new_speech = room.page.as_ref().map(|_| SpeechStart::Restored);
         self.voice_repeat = false;
         self.room_notices.clear();
         self.room = Some(room);
@@ -943,14 +954,14 @@ impl Play {
         if !presenting && self.previous_recall_page.take().is_some() {
             self.previous_portrait.sync(host, client, pool, None, None, None, false, None, false)?;
         }
-        if !presenting && let Some(restored) = self.new_speech.take() {
+        if !presenting && let Some(start) = self.new_speech.take() {
             self.sound.speech(
                 host,
                 client,
                 if self.screen == Screen::Recall { &self.recall_pages[self.recall_at] }
                 else if self.screen == Screen::Investigation { self.room.as_ref().and_then(|room|room.page.as_ref()).context("missing investigation dialogue")? }
                 else { &title.opening.pages[self.page] },
-                restored,
+                start,
                 &self.settings,
             )?;
             if self.screen == Screen::Investigation && let Some(room) = &mut self.room {
@@ -1112,8 +1123,7 @@ impl Play {
                     self.menu(Screen::Save, now);
                 } else if input.buttons_pressed & buttons::F8 != 0 {
                     self.menu(Screen::Load, now);
-                } else if self.forward != Forward::Manual && (click || enter) {
-                    self.forward = Forward::Manual;
+                } else if self.forward.cancel_on_input(click || enter) {
                     self.dirty = true;
                 } else if self.forward == Forward::Read && !self.is_read(self.page) {
                     self.forward = Forward::Manual;
@@ -1288,6 +1298,8 @@ impl Play {
                     if button.enabled(self, title) {
                         self.toolbar(button, title, host, client, pool, now)?;
                     }
+                    self.dirty = true;
+                } else if self.forward.cancel_on_input(click || enter) {
                     self.dirty = true;
                 } else if (click || enter) && self.visible < length {
                     self.visible = length;
@@ -1510,7 +1522,7 @@ impl Play {
         self.room=None;
         self.forward = Forward::Manual;
         self.message(page, now);
-        self.new_speech = Some(true);
+        self.new_speech = Some(SpeechStart::Restored);
     }
     fn toolbar(
         &mut self,
@@ -1599,6 +1611,17 @@ impl Play {
 #[cfg(test)]
 mod message_input_tests {
     use super::{Play, Screen};
+
+    #[test]
+    fn cancelling_recall_fast_forward_consumes_the_click_and_keeps_the_current_page() {
+        let mut play = Play { screen: Screen::Recall, forward: super::Forward::All, recall_at: 4, ..Play::default() };
+        assert!(!play.forward.cancel_on_input(false));
+        assert!(play.forward.cancel_on_input(true));
+        assert_eq!(play.forward, super::Forward::Manual);
+        assert_eq!(play.recall_at, 4);
+        assert!(play.new_speech.is_none());
+        assert!(!play.forward.cancel_on_input(true));
+    }
 
     #[test]
     fn completed_message_starts_the_next_voice_once_on_mouse_release() {

@@ -8,6 +8,13 @@ use crysirror_core::{
     state::ClientId,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpeechStart {
+    Normal,
+    Restored,
+    Skipped,
+}
+
 #[derive(Default)]
 pub struct Sound {
     pending: [Option<(u64, String)>; 7],
@@ -136,22 +143,24 @@ impl Sound {
         }
         Ok(())
     }
-    pub fn speech(
+    pub(super) fn speech(
         &mut self,
         host: &mut dyn HostServices,
         client: ClientId,
         page: &super::story::Page,
-        restored: bool,
+        start: SpeechStart,
         settings: &super::settings::Settings,
     ) -> Result<()> {
         self.bgm(host, client, page.scene.music)?;
-        if settings.stop_voice || restored || page.voice.is_some() {
+        if start == SpeechStart::Skipped {
+            self.stop(host, client, 1)?;
+        } else if settings.stop_voice || start == SpeechStart::Restored || page.voice.is_some() {
             self.voice(host, client, page.voice.as_deref(), false, settings)?;
         }
-        if restored || page.stop_effect {
+        if start == SpeechStart::Restored || page.stop_effect {
             self.stop(host, client, 2)?;
         }
-        if !restored && let Some(path) = &page.effect {
+        if start != SpeechStart::Restored && let Some(path) = &page.effect {
             self.start(host, client, 2, path, false)?;
         }
         Ok(())
@@ -285,6 +294,7 @@ mod tests {
     struct AudioHost {
         starts: Vec<f32>,
         music: Vec<AudioParameters>,
+        effects: Vec<String>,
         released: Vec<u64>,
     }
 
@@ -302,12 +312,16 @@ mod tests {
         fn submit(&mut self, _: ClientId, _: &[Command]) -> HostResult<()> { unreachable!() }
         fn submit_audio(&mut self, _: ClientId, _: AudioRequest) -> HostResult<()> { Ok(()) }
         fn begin_audio(&mut self, _: ClientId, request: AudioRequest) -> HostResult<u64> {
-            let AudioRequest::PlayAsset { channel, parameters, .. } = request else {
+            let AudioRequest::PlayAsset { channel, source, parameters, .. } = request else {
                 panic!("expected asset playback");
             };
             if channel == 0 {
                 self.music.push(parameters);
                 return Ok(self.music.len() as u64);
+            }
+            if channel == 2 {
+                self.effects.push(source.path.relative().to_owned());
+                return Ok(self.effects.len() as u64);
             }
             assert_eq!(channel, 1);
             self.starts.push(parameters.gain);
@@ -336,6 +350,28 @@ mod tests {
         assert_eq!((whole.loop_start, whole.loop_end, whole.loop_passes), (0, None, None));
         Ok(())
     }
+    #[test]
+    fn skipped_recall_dialogue_retires_voice_and_preserves_the_authored_effect_and_music() -> Result<()> {
+        let mut host = AudioHost::default();
+        let mut sound = Sound::default();
+        let client = ClientId(1);
+        let settings = Settings::default();
+        let page = super::super::story::Page {
+            scene: super::super::story::Scene { music: Some(1), ..Default::default() },
+            voice: Some("silky/voice/test.ogg".into()), effect: Some("silky/se/test.wav".into()),
+            stop_effect: false, lip_curve: None, mouth: Vec::new(), pc: 0, text: String::new(), speaker: None,
+        };
+        sound.speech(&mut host, client, &page, SpeechStart::Normal, &settings)?;
+        sound.speech(&mut host, client, &page, SpeechStart::Skipped, &settings)?;
+        assert!(sound.pending[1].is_none() && sound.stream.is_none());
+        assert_eq!(host.starts.len(), 1);
+        assert_eq!(host.music.len(), 1);
+        assert_eq!(host.effects, ["silky/se/test.wav", "silky/se/test.wav"]);
+        sound.speech(&mut host, client, &page, SpeechStart::Normal, &settings)?;
+        assert_eq!(host.starts.len(), 2);
+        Ok(())
+    }
+
     #[test]
     fn immediate_voice_uses_the_new_speakers_gain_from_the_first_sample() -> Result<()> {
         let mut host = AudioHost::default();

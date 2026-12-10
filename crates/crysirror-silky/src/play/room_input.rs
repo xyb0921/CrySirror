@@ -481,7 +481,7 @@ impl Play {
                     )?))
                 })?);
             } else {
-                self.new_speech = Some(false);
+                self.new_speech = Some(SpeechStart::Normal);
             }
         }
         self.dirty = true;
