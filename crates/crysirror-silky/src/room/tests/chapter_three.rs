@@ -84,6 +84,8 @@ fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Resu
     }
     let mut nested = false;
     let mut presented_evidence = false;
+    let mut busy_effect_once = true;
+    let mut polled_cancel = false;
     let mut inputs = decisions.into_iter();
     let out = std::env::var_os("KIMATEN_R30_SLOTS").map(PathBuf::from);
     let mut log = None;
@@ -144,6 +146,7 @@ fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Resu
                     assert_eq!(room.vm.vars.byte(3104), u8::from(count == 3));
                     assert_eq!(presented_evidence, count == 0);
                     assert_eq!(nested, count == 0);
+                    assert!(polled_cancel);
                 }
                 eprintln!("END {} {label} {:#x}", room.scenario, room.wait_pc());
                 return Ok(());
@@ -185,8 +188,11 @@ fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Resu
             Wait::MovieWait
             | Wait::NoticesActive
             | Wait::VoicePlaying
-            | Wait::EffectPlaying(_)
-            | Wait::PollInput(_) => Some(0),
+            | Wait::PollInput(_) => {
+                polled_cancel |= matches!(room.wait, Wait::PollInput(0x101));
+                Some(0)
+            }
+            Wait::EffectPlaying(_) => Some(i32::from(std::mem::take(&mut busy_effect_once))),
             Wait::ConfirmDelay { .. } => None,
             Wait::Cover { step, steps, .. } => {
                 *step = *steps;

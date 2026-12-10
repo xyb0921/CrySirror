@@ -808,7 +808,7 @@ impl Room {
                             }
                             self.cover = None;
                         }
-                        (26, [Int(key @ (0x100 | 0x102 | 0x103)), Int(1)]) => {
+                        (26, [Int(key @ 0x100..=0x103), Int(1)]) => {
                             self.wait = Wait::PollInput(*key as u16);
                             return Ok(());
                         }

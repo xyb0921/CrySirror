@@ -1,6 +1,17 @@
 use super::*;
 use crate::room::Wait;
 
+fn polled_button_down(key: u16, down: u64) -> Result<bool> {
+    let mask = match key {
+        0x100 => buttons::ENTER | buttons::MOUSE_LEFT,
+        0x101 => buttons::ESCAPE | buttons::DELETE | buttons::MOUSE_RIGHT,
+        0x102 => buttons::SHIFT,
+        0x103 => buttons::CTRL,
+        _ => anyhow::bail!("unsupported Silky input query {key:#x}"),
+    };
+    Ok(down & mask != 0)
+}
+
 impl Play {
     pub(crate) fn room_line_read(&self) -> bool {
         self.room.as_ref().is_some_and(|room| {
@@ -346,13 +357,7 @@ impl Play {
                         self.sound.room_effect_busy(host, client, lane)?,
                     )),
                     Wait::PollInput(key) => {
-                        let mask = match key {
-                            0x100 => buttons::ENTER | buttons::MOUSE_LEFT,
-                            0x102 => buttons::SHIFT,
-                            0x103 => buttons::CTRL,
-                            _ => anyhow::bail!("unsupported Silky input query {key:#x}"),
-                        };
-                        Some(i32::from(input.buttons_down & mask != 0))
+                        Some(i32::from(polled_button_down(key, input.buttons_down)?))
                     }
                     Wait::AutoRead => Some(i32::from(self.settings.auto)),
                     Wait::CgAnimation => Some(i32::from(self.settings.cg_animation)),
@@ -561,6 +566,16 @@ impl Play {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_wait_cancel_checks_escape_delete_and_secondary_mouse() -> Result<()> {
+        for button in [buttons::ESCAPE, buttons::DELETE, buttons::MOUSE_RIGHT] {
+            assert!(polled_button_down(0x101, button)?);
+        }
+        assert!(!polled_button_down(0x101, buttons::ENTER | buttons::MOUSE_LEFT)?);
+        assert!(!polled_button_down(0x101, 0)?);
+        Ok(())
+    }
 
     #[test]
     fn reading_panels_retain_only_their_own_investigation_clock() {
