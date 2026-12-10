@@ -49,12 +49,15 @@ impl Value {
             0x34 => a.wrapping_add(b),
             0x35 => a.wrapping_sub(b),
             0x36 => a.wrapping_mul(b),
+            0x37 => a.checked_div(b).context("invalid signed division")?,
+            0x38 => a.checked_rem(b).context("invalid signed remainder")?,
             // Native 0x4a8276 / 0x4a8366 compare each integer to exactly one.
             0x3a => i32::from(a == 1 && b == 1),
             0x3b => i32::from(a == 1 || b == 1),
             0x3c => a & b,
             0x3d => a | b,
             0x3e => i32::from(a < b),
+            0x3f => i32::from(a > b),
             0x41 => i32::from(a >= b),
             _ => bail!("unknown arithmetic opcode {op:#04x}"),
         }))
@@ -182,11 +185,19 @@ pub(crate) struct Machine {
     pub(crate) vars: Variables,
     stack: Vec<Value>,
     frames: Vec<Frame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    callers: Vec<Caller>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice_set: Option<ChoiceSet>,
     // Keep the system call at its original PC until its host result is ready.
     pending: Option<(i32, usize)>,
     fault: Option<String>,
 }
 
+mod choices;
+use choices::ChoiceSet;
+mod scenarios;
+use scenarios::Caller;
 #[cfg(test)]
 pub(crate) mod trace;
 
@@ -201,6 +212,7 @@ impl Machine {
         let tail = self.stack.len().saturating_sub(12);
         json!({
             "label": self.label, "pc": self.pc, "pending": self.pending,
+            "scenarios": self.callers.iter().map(|c| (&c.name, c.return_pc)).collect::<Vec<_>>(),
             "stack_depth": self.stack.len(), "stack_tail": self.stack[tail..].iter().map(brief).collect::<Vec<_>>(),
             "calls": self.frames.iter().map(|f| json!({"function": f.id, "return_pc": f.return_to,
                 "base": f.base, "local_count": f.locals.len(),
@@ -222,6 +234,8 @@ impl Machine {
             stack: Vec::new(),
             frames: Vec::new(),
             pending: None,
+            callers: Vec::new(),
+            choice_set: None,
             fault: None,
         }
     }
@@ -271,10 +285,19 @@ impl Machine {
                     .all(|v| v.len() <= 128 && v.iter().all(valid_value)),
             "invalid saved MES variables"
         );
+        ensure!(self.label.is_some(), "missing saved scenario label");
+        Self::validate_position(scenario, library, self.pc, self.label, self.pending, &self.stack, &self.frames)
+    }
+
+    fn validate_position(scenario: &Module, library: &Library, pc: usize, label: Option<i32>,
+        pending: Option<(i32, usize)>, stack: &[Value], frames: &[Frame]) -> Result<i32> {
+        ensure!(frames.len() <= MAX_DEPTH && stack.len() <= MAX_STACK, "invalid saved MES execution context");
+        let valid_value = |v: &Value| !matches!(v, Value::Bytes(s) if s.len() >= MAX_STRING);
+        ensure!(stack.iter().all(valid_value), "invalid saved MES operand");
         let mut module = scenario;
         let mut bounds = 0..scenario.code().len();
         let mut base = 0;
-        for frame in &self.frames {
+        for frame in frames {
             let call = frame
                 .return_to
                 .checked_sub(1)
@@ -290,7 +313,7 @@ impl Machine {
                 .get(&frame.id)
                 .context("unknown saved library function")?;
             ensure!(
-                (base..=self.stack.len()).contains(&frame.base)
+                (base..=stack.len()).contains(&frame.base)
                     && frame.locals.len() == function.args
                     && frame.locals.iter().all(valid_value),
                 "invalid saved library frame"
@@ -299,16 +322,16 @@ impl Machine {
             module = &library.module;
             bounds = function.start..function.end;
         }
-        let (ins, next) = module.fetch(self.pc)?;
-        let (id, resume) = self
-            .pending
+        let (ins, next) = module.fetch(pc)?;
+        let (id, resume) = pending
             .context("saved MES machine has no pending host call")?;
         ensure!(
-            bounds.contains(&self.pc) && bounds.contains(&next) && ins.op == 0x18 && resume == next,
+            bounds.contains(&pc) && bounds.contains(&next) && ins.op == 0x18 && resume == next,
             "invalid saved MES instruction or resume address"
         );
-        let label = self.label.context("missing saved scenario label")?;
-        scenario.label(usize::try_from(label)?)?;
+        if let Some(label) = label {
+            scenario.label(usize::try_from(label)?)?;
+        }
         Ok(id)
     }
 
@@ -427,6 +450,8 @@ impl Machine {
         );
         next.fetch(0)?;
         self.stack.clear();
+        self.callers.clear();
+        self.choice_set = None;
         self.pc = 0;
         self.label = None;
         self.pending = None;
@@ -608,13 +633,18 @@ impl Machine {
                 }
             }
             0x19 => self.label = Some(ins.integer),
+            0x1a => self.choice_set = Some(ChoiceSet::start(ins.pc)),
+            0x1b => {
+                self.register_choice(ins.pc)?;
+                target = usize::try_from(ins.integer)?;
+            }
             0x1c => {
                 self.pc = next;
                 return Ok(Some(Event::Newline(ins.integer)));
             }
             0x32 => self.push(Value::Int(ins.integer))?,
             0x33 => self.push(Value::Bytes(ins.string.to_vec()))?,
-            0x34..=0x36 | 0x3a..=0x3e | 0x41..=0x43 => {
+            0x34..=0x38 | 0x3a..=0x3f | 0x41..=0x43 => {
                 let right = self.pop()?;
                 let left = self.pop()?;
                 self.push(Value::binary(left, right, ins.op)?)?;
@@ -628,3 +658,5 @@ impl Machine {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_scenarios;

@@ -276,11 +276,11 @@ impl Play {
         }
         let click = input.buttons_pressed & buttons::MOUSE_LEFT != 0;
         let (x, y) = (input.pointer_x, input.pointer_y);
-        let action_menu = matches!(room.wait, Wait::Action(_) | Wait::Hotspot { .. });
+        let action_menu = matches!(room.wait, Wait::Action(_) | Wait::Hotspot { .. } | Wait::Navigation { .. } | Wait::Choice { topics: true, .. });
         let command = if click && action_menu {
             title
                 .room_maps
-                .actions
+                .controls(&room.wait)
                 .iter()
                 .find(|area| area.hit(x, y))
                 .map(|area| area.id)
@@ -306,7 +306,7 @@ impl Play {
             return Ok(());
         }
         let answer = match &room.wait {
-            Wait::Frame => None,
+            Wait::Frame | Wait::InputFrame => None,
             Wait::Message => {
                 if !self.room_message_input(title, host, client, pool, input, now)? {
                     return Ok(());
@@ -331,10 +331,17 @@ impl Play {
                     self.room.as_mut().unwrap().hover = hit;
                     self.dirty = true;
                 }
-                if matches!(self.room.as_ref().unwrap().wait, Wait::Hotspot { .. })
+                if matches!(self.room.as_ref().unwrap().wait, Wait::Hotspot { .. } | Wait::Navigation { cancel: true, .. } | Wait::Choice { topics: true, .. })
                     && input.buttons_pressed & (buttons::ESCAPE | buttons::MOUSE_RIGHT) != 0
                 {
                     Some(100)
+                } else if matches!(self.room.as_ref().unwrap().wait, Wait::Navigation { .. }) {
+                    let room = self.room.as_mut().unwrap();
+                    let was_pressed = room.pressed_door;
+                    let answer = room.navigation_click(hit, click, input.buttons_down & buttons::MOUSE_LEFT != 0);
+                    self.dirty |= room.pressed_door != was_pressed;
+                    if answer.is_none() { return Ok(()); }
+                    answer
                 } else if click && hit.is_some() {
                     hit
                 } else {
@@ -361,7 +368,7 @@ impl Play {
         self.voice_repeat = false;
         self.hover = None;
         self.visible = 0;
-        if let Some(page) = &mut room.page {
+        if room.wait == Wait::Message && let Some(page) = &mut room.page {
             if let Some(path) = page.lip_curve.take() {
                 let storage = host.storage(client)?;
                 self.io = Some(pool.spawn(move |cancel| {

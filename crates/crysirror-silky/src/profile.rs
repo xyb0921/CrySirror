@@ -78,7 +78,7 @@ pub(crate) fn resource_name(raw: &[u8], scope: &str, suffix: &str) -> Result<Str
         name.ends_with(suffix)
             && name
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._".contains(&c)),
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
         "invalid Silky title resource name"
     );
     Ok(format!("silky/{scope}/{name}"))

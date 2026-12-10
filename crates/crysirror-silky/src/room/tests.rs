@@ -2,6 +2,7 @@ use super::*;
 use crate::story::Scene;
 
 pub(super) mod message_services;
+mod apartment;
 
 #[test]
 #[ignore = "requires installed Kimaten scripts"]
@@ -54,9 +55,24 @@ fn input_uses_authored_hit_rects_and_numbered_pixels_without_advancing_blank_cel
         masks,
         actions,
         hotspot_controls,
+        navigation_controls: vec![
+            Area { id: 0, rect: [100, 100, 80, 120] },
+            Area { id: 5, rect: [500, 100, 80, 120] },
+            Area { id: 256, rect: [900, 600, 80, 50] },
+        ],
         notebook_controls: Vec::new(),
         highlights: Default::default(),
     };
+    for cancel in [false, true] {
+        let wait = Wait::Navigation { enabled: [false, false, false, false, false, true], marked: [false; 6], cancel };
+        assert_eq!(maps.at(&wait, 100, 100), None);
+        assert_eq!(maps.at(&wait, 500, 100), Some(6));
+        assert_eq!(maps.at(&wait, 900, 600), cancel.then_some(100));
+        assert_eq!(maps.at(&wait, 580, 100), None);
+    }
+    let compact = Wait::Action([false, true, false, false]);
+    assert_eq!(maps.at(&compact, 10, 11), Some(2));
+    assert_eq!(maps.at(&compact, 40, 41), None);
     let wait = Wait::Action([true, false, false, false]);
     assert_eq!(maps.at(&wait, 10, 11), Some(1));
     for (x, y) in [(30, 11), (40, 41), (0, -1)] {

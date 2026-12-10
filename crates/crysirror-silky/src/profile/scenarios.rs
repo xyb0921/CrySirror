@@ -29,6 +29,10 @@ const SCENARIOS: &[Scenario] = &[
         name: "02_02.MES",
         sha256: "3b10da4fcfed0dac06d1f070d673d748ebcfb118e967d2c8e702a2d87a21ef36",
     },
+    Scenario { name: "02_A-2.MES", sha256: "a02f7ad68e5454e7a43e53d0af55f5c6c7fa58e33e10e2e06c37eb1f1b1032ea" },
+    Scenario { name: "02_B-2.MES", sha256: "0cb0108225b169e503b51bfdcb190c5439d01dcd0c9b121b4981492818e758c2" },
+    Scenario { name: "02_03.MES", sha256: "c64b93b7c990b3ec13c3412ec655984c57e7f7bf10cfb38abaf5cf8010c94bb7" },
+    Scenario { name: "02_04.MES", sha256: "43f250d30951cee67ea4b3128b663fd35bed73f287e7a4537ebdbbf28290a2e7" },
 ];
 
 pub(crate) fn admitted(name: &str) -> bool {
@@ -55,6 +59,11 @@ impl Scenario {
 pub(crate) fn load(storage: &dyn ClientStorage, path: &str) -> Result<Module> {
     let module = lookup(path)?;
     module.parse(read(storage, path, 2 << 20)?)
+}
+
+#[cfg(test)]
+pub(crate) fn installed(name: &str, directory: &std::path::Path) -> Result<Module> {
+    lookup(&format!("silky/script/{name}"))?.parse(std::fs::read(directory.join(name))?)
 }
 
 #[cfg(test)]

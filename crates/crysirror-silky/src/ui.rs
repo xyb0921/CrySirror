@@ -148,8 +148,11 @@ impl View {
     }
     fn room_images(&mut self, room: &crate::room::Room) {
         if let Some((asset, alpha)) = room.voice_track.as_ref().and_then(|track| track.background_layer()) {
+            if room.surface_behind_standing {
+                self.0.get_mut(&20).unwrap()["layer"]["order"] = json!([19, 0]);
+            }
             let layer = &mut self.layer(89, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
-            layer["order"] = json!([20, 1]);
+            layer["order"] = json!([20, i32::from(!room.surface_behind_standing)]);
             layer["opacity"] = json!(alpha);
             layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
         }
@@ -199,6 +202,17 @@ impl View {
                 (y + h) as f32 / size[1] as f32,
             ]),
         )
+    }
+    fn choice_rows(&mut self, options: &[(i32, String)], hover: Option<i32>) {
+                for (i, (id, caption)) in options.iter().enumerate() {
+                    let rect = choice_rect(options.len(), i);
+                    let row = 60 + i as u32 * 2;
+                    let bar = self.atlas(row, "MESSAGE_P", [1480, 920], rect,
+                        [0, if hover == Some(*id) { 520 } else { 440 }]);
+                    bar["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                    let w = (28 * caption.chars().count() as u32).min(rect[2]);
+                    self.text(row + 1, [640 - w / 2, rect[1] + 23, w + 8, 40], 28, WHITE, caption);
+                }
     }
     fn text(&mut self, id: u32, r: Rect, size: u32, color: [u8; 4], s: &str) {
         self.layer(
@@ -309,6 +323,10 @@ pub fn slot_at(x: i32, y: i32) -> Option<usize> {
     (dx % 568 < 566 && dy % 130 < 129).then_some((dy / 130 * 2 + dx / 568) as usize)
 }
 const RECALL_CHOICE: Rect = [300, 202, 680, 80];
+pub(crate) fn choice_rect(count: usize, index: usize) -> Rect {
+    [300, 202 - (count as u32 - 1) * 44 + index as u32 * 88, 680, 80]
+}
+
 pub(crate) fn recall_choice_hit(x: i32, y: i32) -> bool {
     let [left, top, width, height] = RECALL_CHOICE.map(|n| n as i32);
     (left..left + width).contains(&x) && (top..top + height).contains(&y)
@@ -346,7 +364,11 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             if let Some(name) = &page.speaker {
                 v.text(23, [279, 531, 700, 38], 24, WHITE, name);
             }
-            let shown = page.text.chars().take(p.visible).collect::<String>();
+            let choices = p.room.as_ref().filter(|_| p.screen == Screen::Investigation).and_then(|room| {
+                if let crate::room::Wait::Choice { topics: false, options } = &room.wait { Some((options, room.hover)) } else { None }
+            });
+            let shown = page.text.chars().take(if choices.is_some() { usize::MAX } else { p.visible }).collect::<String>();
+            if let Some((options, hover)) = choices { v.choice_rows(options, hover); }
             v.text(24, [280, 576, 940, 110], 28, WHITE, &shown);
             if p.screen == Screen::Recall && let Some(option) = p.recall_choice() {
                 v.atlas(60, "MESSAGE_P", [1480, 920], RECALL_CHOICE,
@@ -504,7 +526,14 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                 op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
                 return v.0;
             }
-            if !matches!(room.wait, crate::room::Wait::Action(_) | crate::room::Wait::Hotspot { .. }) {
+            if let crate::room::Wait::Choice { topics, options } = &room.wait {
+                v.choice_rows(options, room.hover);
+                if !topics { return v.0; }
+                if let Some(back) = title.room_maps.hotspot_controls.iter().find(|area| area.id == 256) {
+                    v.atlas(47, "MOVE_P", [1600, 1200], back.rect, [1143, 854 + 57 * u32::from(room.hover == Some(100))]);
+                }
+            }
+            if !matches!(room.wait, crate::room::Wait::Action(_) | crate::room::Wait::Hotspot { .. } | crate::room::Wait::Navigation { .. } | crate::room::Wait::Choice { topics: true, .. }) {
                 if room.wait == crate::room::Wait::NotebookHint {
                     v.atlas(36, "MESSAGE_P", [1480,920], [591 + 48*11,682,44,36],
                         [682 + 44*11, if p.notebook_hint_step % 2 == 0 {512} else {440}]);
@@ -514,10 +543,25 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             let atlas = [1600, 1200];
             if let crate::room::Wait::Action(enabled)=&room.wait {
                 v.atlas(22, "MOVE_P", atlas, [985, 61, 295, 68], [1268, 786]);
-                for area in &title.room_maps.actions {
-                    if enabled.get(area.id as usize)==Some(&true) {
-                        let hovered=room.hover==Some(area.id as i32+1);
-                        v.atlas(41+area.id,"MOVE_P",atlas,area.rect,[380*area.id,152+134*u32::from(hovered)]);
+                for (area, (id, _)) in title.room_maps.actions.iter().filter(|a| a.id < 4)
+                    .zip(enabled.iter().enumerate().filter(|(_, active)| **active)) {
+                    let hovered = room.hover == Some(id as i32 + 1);
+                    v.atlas(41 + area.id, "MOVE_P", atlas, area.rect, [380 * id as u32, 152 + 134 * u32::from(hovered)]);
+                }
+            } else if let crate::room::Wait::Navigation { enabled, marked, cancel } = &room.wait {
+                v.atlas(22, "MOVE_P", atlas, [860, 29, 419, 100], [1143, 554]);
+                v.atlas(25, "MOVE_P", atlas, [50, 156, 604, 421], [0, 554]);
+                v.atlas(26, "MOVE_P", atlas, [672, 156, 539, 421], [604, 554]);
+                for area in &title.room_maps.navigation_controls {
+                    if let Some(&available) = enabled.get(area.id as usize) {
+                        let door = Some(area.id as i32 + 1);
+                        let pointer_row = if room.hover != door { 0 } else if room.pressed_door == door { 2 } else { 1 };
+                        let row = if !available { 3 } else if pointer_row > 0 && !marked[area.id as usize] {
+                            pointer_row + 3
+                        } else { pointer_row };
+                        v.atlas(41 + area.id, "MOVE01_P", [1000, 1800], area.rect, [166 * area.id, 298 * row]);
+                    } else if *cancel && area.id == 256 {
+                        v.atlas(47, "MOVE_P", atlas, area.rect, [1143, 854 + 57 * u32::from(room.hover == Some(100))]);
                     }
                 }
             } else if matches!(room.wait,crate::room::Wait::Hotspot{..}) {
@@ -538,7 +582,10 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                     [80 + 52 * i, if p.room_panel(0xf00 + i).is_some() { 0 } else { 114 }],
                 );
             }
-            if !p.note.is_empty() {
+            if let (crate::room::Wait::Navigation { .. }, Some(door @ 1..=6)) = (&room.wait, room.hover) {
+                let number = if door <= 3 { 100 + door } else { 197 + door };
+                v.text(40, [657, 688, 610, 30], 17, WHITE, &format!("{number}号室へ移動する"));
+            } else if !p.note.is_empty() {
                 v.text(40, [657, 688, 610, 30], 17, WHITE, &p.note);
             }
         }

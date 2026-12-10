@@ -21,8 +21,19 @@ pub(crate) use voice::VoiceTrack;
 mod tests;
 pub(crate) use checkpoint::LIMIT as CHECKPOINT_LIMIT;
 
+// The first Group 41 argument is a scene mode, not a ceiling on CAREA IDs.
+fn hotspot_count(member: &str, mode: i32) -> Result<u8> {
+    match (member, mode) {
+        ("BG004_A.CAREA", 0) => Ok(5),
+        ("HG020000_A.CAREA", 5) => Ok(2),
+        ("BG009_03_A.CAREA" | "BG009_A.CAREA", 1..=254) => Ok(mode as u8),
+        _ => bail!("unreviewed hotspot mode {mode} for {member}"),
+    }
+}
+
 pub(crate) struct Maps {
     pub(crate) actions: Vec<Area>,
+    pub(crate) navigation_controls: Vec<Area>,
     pub(crate) hotspot_controls: Vec<Area>,
     pub(crate) notebook_controls: Vec<Area>,
     masks: BTreeMap<String, Vec<u8>>,
@@ -36,12 +47,16 @@ impl Maps {
             "ACTSELECT",
             "3d06504de37460fd0c7d9b35ec190467051db517505565d9cd58a92289095e54",
         )?;
+        let navigation_controls = areas(storage, "MAPSELECT",
+            "6d28aa53f22553d74e49888117dd0029c59a78036e897d5b5f8f57bc455009c5")?;
         let mut masks = BTreeMap::new();
         for (name, sha) in [
             (
                 "BG009_03_A.CAREA",
                 "2ddad7e823873296114fab2727035570eb0c64001067ab5c38d323f0cc25cdfb",
             ),
+            ("BG004_A.CAREA", "879e478a52c6848407dc3ce184b9c98f018c4ebb31f2d15cca6cad94f78402dd"),
+            ("HG020000_A.CAREA", "8196794d15106d26dc18cbc44b304d3498af2205c87098d6ea494ead3759459d"),
             (
                 "BG009_A.CAREA",
                 "76a6efba88d61730fb7832cdfc36fb062cdd6e349f70d86840a2d3abc27914fa",
@@ -66,7 +81,7 @@ impl Maps {
         )?;
         let mut highlights = BTreeMap::new();
         for (name, mask) in &masks {
-            for id in 1..=4 {
+            for id in 1..=5 {
                 if let Some(region) = highlight::Highlight::from_map(mask, CANVAS, id) {
                     highlights.insert((name.clone(), id), region);
                 }
@@ -74,6 +89,7 @@ impl Maps {
         }
         Ok(Self {
             actions,
+            navigation_controls,
             hotspot_controls,
             notebook_controls: areas(storage, "NOTEBOOK", "9d72a66aa13e7de918ff395f6c7d29a12730df3bfc206e9ab815a69de02aef7b")?,
             masks,
@@ -81,21 +97,33 @@ impl Maps {
         })
     }
 
+    pub(crate) fn controls(&self, wait: &Wait) -> &[Area] {
+        match wait {
+            Wait::Navigation { .. } => &self.navigation_controls,
+            Wait::Hotspot { .. } => &self.hotspot_controls,
+            _ => &self.actions,
+        }
+    }
+
     pub(crate) fn at(&self, wait: &Wait, x: i32, y: i32) -> Option<i32> {
-        let controls = if matches!(wait, Wait::Hotspot { .. }) {
-            &self.hotspot_controls
-        } else {
-            &self.actions
-        };
+        let controls = self.controls(wait);
         let area = controls.iter().find(|a| a.hit(x, y)).map(|a| a.id);
         match wait {
+            Wait::Navigation { enabled, cancel, .. } => match area? {
+                256 if *cancel => Some(100),
+                id if enabled.get(id as usize) == Some(&true) => Some(id as i32 + 1),
+                _ => None,
+            },
             Wait::Action(enabled) => {
-                let i = usize::try_from(area?).ok()?;
-                enabled
-                    .get(i)
-                    .copied()
-                    .filter(|&on| on)
-                    .map(|_| i as i32 + 1)
+                enabled.iter().enumerate().filter(|(_, on)| **on).nth(area? as usize)
+                    .map(|(id, _)| id as i32 + 1)
+            }
+            Wait::Choice { topics, options } => {
+                if *topics && self.hotspot_controls.iter().any(|a| a.id == 256 && a.hit(x, y)) { return Some(100); }
+                options.iter().enumerate().find_map(|(i, (id, _))| {
+                    let [lx, ty, w, h] = super::ui::choice_rect(options.len(), i);
+                    ((lx as i32..(lx+w) as i32).contains(&x) && (ty as i32..(ty+h) as i32).contains(&y)).then_some(*id)
+                })
             }
             Wait::Hotspot { member, count } => {
                 if area == Some(256) {
@@ -120,6 +148,9 @@ impl Maps {
 pub(crate) enum Wait {
     Dispatch,
     Action([bool; 4]),
+    Choice { topics: bool, options: Vec<(i32, String)> },
+    InputFrame,
+    Navigation { enabled: [bool; 6], marked: [bool; 6], cancel: bool },
     Hotspot { member: String, count: u8 },
     LoadVoice(String),
     LoadModule(String),
@@ -173,6 +204,8 @@ pub(crate) struct Room {
     pub(crate) wait: Wait,
     #[serde(skip)]
     pub(crate) hover: Option<i32>,
+    #[serde(skip)]
+    pub(crate) pressed_door: Option<i32>,
     pub(crate) scene: crate::story::Scene,
     #[serde(default)]
     pub(crate) cg: crate::dynamic_cg::CgController,
@@ -211,6 +244,10 @@ pub(crate) struct Room {
     cover: Option<u32>,
     acknowledged: bool,
     pub(crate) page: Option<crate::story::Page>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) surface_behind_standing: bool,
+    #[serde(skip)]
+    last_page: Option<crate::story::Page>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) notices: Vec<String>,
 }
@@ -242,6 +279,14 @@ impl Room {
         let [_, r, g, b] = rgb.to_be_bytes();
         Some([r, g, b, alpha])
     }
+    fn navigation(&self, mode: i32) -> Wait {
+        Wait::Navigation {
+            enabled: std::array::from_fn(|i| self.vm.vars.byte(i) != 0),
+            marked: std::array::from_fn(|i| self.vm.vars.byte(810 + i) != 0),
+            cancel: mode == 1,
+        }
+    }
+
     pub(crate) fn wait_pc(&self) -> usize {
         self.vm.pc
     }
@@ -270,6 +315,9 @@ impl Room {
             Wait::Dispatch => "dispatch",
             Wait::Frame => "frame",
             Wait::Action(_) => "action",
+            Wait::Choice { .. } => "choice",
+            Wait::InputFrame => "input_frame",
+            Wait::Navigation { .. } => "navigation",
             Wait::Hotspot { .. } => "hotspot",
             Wait::Message => "message",
             Wait::LoadVoice(_) => "load_voice_events",
@@ -295,6 +343,7 @@ impl Room {
             "wait":wait, "dynamic_cg":self.cg, "hover":self.hover, "flags_100_106":(100..=106).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
             "flags_110_113":(110..=113).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
             "notebook_acquired":self.notebook_acquired(), "first_six_entries":(0..6).map(|row|self.entry_status(row)).collect::<Vec<_>>(),
+            "navigation":if matches!(self.wait, Wait::Navigation { .. }) {Some(&self.wait)} else {None},
             "actions":if let Wait::Action(enabled)=&self.wait {Some(enabled)}else{None},
             "map":if let Wait::Hotspot{member,..}=&self.wait {Some(member)}else{None},
             "background":self.scene.background,"portrait":self.scene.portrait,"music":self.scene.music,
@@ -325,6 +374,7 @@ impl Room {
             vm: Machine::new(script.label(crate::story::MESSAGES)?),
             wait: Wait::Frame,
             hover: None,
+            pressed_door: None,
             scene,
             cg: Default::default(),
             #[cfg(test)]
@@ -350,10 +400,19 @@ impl Room {
             cover: None,
             acknowledged: false,
             page: None,
+            surface_behind_standing: false,
+            last_page: None,
             notices: Vec::new(),
         };
         room.drive(script, library)?;
         Ok(room)
+    }
+
+    /// Dragging outside a door cancels its activation. Saving never persists a held button.
+    pub(crate) fn navigation_click(&mut self, hit: Option<i32>, pressed: bool, held: bool) -> Option<i32> {
+        if pressed { self.pressed_door = hit; }
+        if held { return None; }
+        self.pressed_door.take().filter(|target| Some(*target) == hit)
     }
 
     pub(crate) fn reply(
@@ -364,12 +423,16 @@ impl Room {
     ) -> Result<()> {
         let count = match (&self.wait, answer) {
             (Wait::Action(enabled), Some(n)) if n >= 1 && n <= 4 && enabled[n as usize - 1] => 2,
+            (Wait::Navigation { enabled, cancel, .. }, Some(n))
+                if (n == 100 && *cancel) || ((1..=6).contains(&n) && enabled[n as usize - 1]) => 2,
             (Wait::Hotspot { count, .. }, Some(n))
                 if n == 100 || (1..=i32::from(*count)).contains(&n) =>
             {
                 3
             }
             (Wait::Frame, None) => 2,
+            (Wait::InputFrame, None) => 1,
+            (Wait::Choice { topics, options }, Some(n)) if (*topics && n == 100) || options.iter().any(|(id,_)| *id == n) => 1,
             (Wait::LoadCutInSurface(path), None) => {
                 self.cut_in_surface = Some(path.clone());
                 3
@@ -407,6 +470,7 @@ impl Room {
         self.acknowledged = matches!(self.wait, Wait::Message);
         if self.acknowledged {
             self.finish_voice_track()?;
+            self.last_page = self.page.take();
         }
         if self.acknowledged
             && let Some(label) = self.vm.label
@@ -416,27 +480,25 @@ impl Room {
         self.vm.complete(count, answer.map(Value::Int))?;
         self.page = None;
         self.hover = None;
+        self.pressed_door = None;
         self.drive(script, library)
     }
 
     fn drive(&mut self, script: &Module, library: &Library) -> Result<()> {
         use Value::{Bytes, Int};
-        let loaded = self.loaded_module.clone();
-        let script = loaded.as_deref().unwrap_or(script);
-        ensure!(
-            self.scenario == script.name(),
-            "missing active MES module {}",
-            self.scenario
-        );
+        let opening = script;
         let mut budget = 65_536;
         self.wait = Wait::Dispatch;
         let mut replaced_standing = None;
         loop {
+            let loaded = self.loaded_module.clone();
+            let script = loaded.as_deref().unwrap_or(opening);
+            ensure!(self.scenario == script.name(), "missing active MES module {}", self.scenario);
             match self.vm.run(script, library, &mut budget)? {
-                Event::End => bail!(
-                    "room script ended at {:#x} before module transfer",
-                    self.vm.pc
-                ),
+                Event::End => {
+                    let parent = self.vm.return_scenario()?;
+                    self.activate(parent, opening);
+                }
                 Event::Text { compact, bytes } => {
                     ensure!(self.text.len() < 8192, "room dialogue exceeds limit");
                     self.text.push_str(&crate::story::decode(bytes, compact)?);
@@ -445,15 +507,38 @@ impl Room {
                 Event::Newline(n) => bail!("unhandled MES newline {n} at {:#x}", self.vm.pc),
                 Event::System(id) => {
                     let args = self.vm.arguments();
+                    let count = args.len();
                     let mut result = None;
                     match (id, args) {
-                        (21, [Bytes(file), Int(0)]) => {
+                        (21, [.., Bytes(file), Int(0 | 1)]) => {
                             let member = resource(file, "script", ".MES")?;
                             self.wait = Wait::LoadModule(member);
                             return Ok(());
                         }
                         (29, [Bytes(member), Int(0), Int(1007)]) => {
                             self.wait = Wait::LoadVoice(resource(member, "data", ".VO")?);
+                            return Ok(());
+                        }
+                        (1, [Int(-1), Int(0)]) => self.vm.prepare_choices()?,
+                        (1, [Int(2)]) | (29, [Int(45)]) => {
+                            let options = self.vm.choice_options(script)?;
+                            ensure!(options.len() <= 5, "unsupported number of visible choices");
+                            if id == 1 {
+                                self.page = self.last_page.take();
+                                if let Some(page) = &mut self.page {
+                                    page.pc = self.vm.pc;
+                                    page.scene = self.scene.clone();
+                                    page.voice = None;
+                                    page.lip_curve = None;
+                                    page.effect = None;
+                                    page.mouth.clear();
+                                }
+                            }
+                            self.wait = Wait::Choice { topics: id == 29, options };
+                            return Ok(());
+                        }
+                        (2, [Int(1)]) => {
+                            self.wait = Wait::InputFrame;
                             return Ok(());
                         }
                         (29, [Int(1), Int(1007)]) => self.voice_track = None,
@@ -464,14 +549,13 @@ impl Room {
                                 Wait::Action(std::array::from_fn(|i| self.vm.vars.byte(i) != 0));
                             return Ok(());
                         }
+                        (29, [Int(mode @ (0 | 1)), Int(43)]) => {
+                            self.wait = self.navigation(*mode);
+                            return Ok(());
+                        }
                         (29, [Int(count), Bytes(name), Int(41)]) => {
-                            let count = u8::try_from(*count)?;
-                            ensure!((1..255).contains(&count), "invalid hotspot count");
                             let member = std::str::from_utf8(name)?.to_ascii_uppercase();
-                            ensure!(
-                                matches!(member.as_str(), "BG009_03_A.CAREA" | "BG009_A.CAREA"),
-                                "unreviewed room hit map {member}"
-                            );
+                            let count = hotspot_count(&member, *count)?;
                             self.wait = Wait::Hotspot { member, count };
                             return Ok(());
                         }
@@ -510,6 +594,11 @@ impl Room {
                         (29, [Int(4), Int(10)]) => {
                             self.text.clear();
                             self.speaker = None;
+                        }
+                        // Group 10/10 clears the native message surface before a topic list.
+                        (29, [Int(10), Int(10)]) => {
+                            self.page = None;
+                            self.last_page = None;
                         }
                         (29, [Int(3), Int(44)]) => self.notices.clear(),
                         (29, [Bytes(text), Int(0), Int(44)]) => {
@@ -578,7 +667,7 @@ impl Room {
                         (29, [Int(14)]) => {
                             self.page = None;
                         }
-                        (2, [Int(0), Int(2)]) => {
+                        (2, [Int(0 | 1), Int(2)]) => {
                             self.wait = Wait::Frame;
                             return Ok(());
                         }
@@ -675,6 +764,11 @@ impl Room {
                         (19, [Int(0), Int(6), Int(0), Int(0), Int(0), Int(720), Int(1280), Int(0), Int(0), Int(3)])
                             if matches!(self.surface, surface::SurfaceTask::Released) => {
                             self.scene.background = self.staged_background.clone().context("missing surface 6")?;
+                        }
+                        (19, [Int(priority @ (0 | 12)), Int(6), Int(13)]) => {
+                            // The door event lowers surface 6 for a VO background fade,
+                            // then restores its normal priority after the dialogue.
+                            self.surface_behind_standing = *priority == 0;
                         }
                         (19, _) if self.staged_background.is_some() => {
                             result = self.surface.command(args).with_context(|| format!(
@@ -834,7 +928,7 @@ impl Room {
                             self.vm.label, self.vm.context()
                         ),
                     }
-                    self.vm.complete(args.len(), result)?;
+                    self.vm.complete(count, result)?;
                 }
             }
         }
@@ -868,7 +962,17 @@ impl Room {
             path.strip_prefix("silky/script/") == Some(module.name()),
             "loaded a different scenario"
         );
-        self.vm.transfer(&module)?;
+        if self.vm.arguments().last() == Some(&Value::Int(1)) {
+            self.vm.call_scenario(opening, self.loaded_module.clone(), &module, library)?;
+        } else {
+            self.vm.transfer(&module)?;
+        }
+        self.activate(Some(std::sync::Arc::new(module)), opening);
+        self.drive(opening, library)
+    }
+
+    fn activate(&mut self, loaded: Option<std::sync::Arc<Module>>, opening: &Module) {
+        let module = loaded.as_deref().unwrap_or(opening);
         if self.scenario != module.name() {
             let reads = self.previous_reads.remove(module.name()).unwrap_or_default();
             self.previous_reads.insert(
@@ -877,8 +981,8 @@ impl Room {
             );
         }
         self.scenario = module.name().to_owned();
-        self.loaded_module = Some(std::sync::Arc::new(module));
+        self.loaded_module = loaded;
+        self.last_page = None;
         self.acknowledged = false;
-        self.drive(opening, library)
     }
 }

@@ -13,7 +13,7 @@ impl Room {
         ensure!(
             matches!(
                 self.wait,
-                Wait::Action(_) | Wait::Hotspot { .. } | Wait::Message
+                Wait::Action(_) | Wait::Hotspot { .. } | Wait::Navigation { .. } | Wait::Choice { .. } | Wait::Message
             ),
             "cannot save between room presentations"
         );
@@ -61,6 +61,7 @@ impl Room {
             let source = storage.open_read(&path)?;
             ensure!((4..=(32 << 20)).contains(&source.len()?), "invalid saved CG resource size");
         }
+        self.vm.rebind_callers(|name| crate::profile::scenarios::load(storage, &format!("silky/script/{name}")))?;
         if self.scenario != crate::profile::scenarios::OPENING {
             self.loaded_module = Some(std::sync::Arc::new(crate::profile::scenarios::load(
                 storage,
@@ -87,30 +88,36 @@ impl Room {
     /// Called on detached state. No input is acknowledged and no sound is dispatched here.
     pub(crate) fn validate(&self, scenario: &Module, library: &Library) -> Result<()> {
         use Value::{Bytes, Int};
+        self.vm.validate_callers(scenario, library, &self.scenario)?;
         let scenario = self.loaded_module.as_deref().unwrap_or(scenario);
         ensure!(
             self.scenario == scenario.name(),
             "room checkpoint belongs to a different scenario"
         );
+        self.vm.validate_choices(scenario)?;
         let id = self.vm.validate_wait(scenario, library)?;
         ensure!(self.notices.len() <= 32 && self.notices.iter().all(|s|s.len() <= 1536),
             "oversized saved notebook notifications");
         let args = self.vm.arguments();
         let matches_wait = match (&self.wait, id, args) {
+            (Wait::Choice { topics, options }, 1 | 29, [Int(selector)]) =>
+                ((*topics && id == 29 && *selector == 45) || (!*topics && id == 1 && *selector == 2))
+                    && *options == self.vm.choice_options(scenario)? && options.len() <= 5,
+            (Wait::Navigation { .. }, 29, [Int(mode @ (0 | 1)), Int(43)]) =>
+                self.wait == self.navigation(*mode),
             (Wait::Action(options), 29, [Int(0 | 1), Int(42)]) => {
                 *options == std::array::from_fn(|i| self.vm.vars.byte(i) != 0)
             }
             (Wait::Hotspot { member, count }, 29, [Int(n), Bytes(name), Int(41)]) => {
-                (1..255).contains(n)
-                    && i32::from(*count) == *n
-                    && matches!(member.as_str(), "BG009_03_A.CAREA" | "BG009_A.CAREA")
+                super::hotspot_count(member, *n)? == *count
                     && name.eq_ignore_ascii_case(member.as_bytes())
             }
             (Wait::Message, 22, [Int(3)]) => true,
             _ => false,
         };
         ensure!(
-            matches_wait && self.page.is_some() == matches!(self.wait, Wait::Message),
+            matches_wait && (matches!(self.wait, Wait::Choice { topics: false, .. })
+                || self.page.is_some() == matches!(self.wait, Wait::Message)),
             "saved host call does not match its wait"
         );
         self.cg.validate_stable()?;
