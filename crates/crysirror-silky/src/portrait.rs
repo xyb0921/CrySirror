@@ -1,12 +1,12 @@
 //! The first room sequence uses one centred E-mote plane. Keep its two
 //! character views client-owned and prepare models away from the VM thread.
 use anyhow::{Context, Result};
-use crysirror_core::{service::HostServices, state::ClientId};
+use crysirror_core::{image_processing::RgbaImage, service::HostServices, state::ClientId};
 use crysirror_puppet::PuppetSource;
 use crysirror_puppet_eluna::{ElunaPuppet, emote_key_from_header};
 use crysirror_tasks::{Task, TaskPool};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 const LAYER: u32 = 90;
 
@@ -41,7 +41,7 @@ struct Model {
 }
 struct Prepared {
     puppet: ElunaPuppet,
-    textures: Vec<(u32, u32, Vec<u8>)>,
+    textures: Vec<Arc<RgbaImage>>,
 }
 
 fn advance_pose(
@@ -83,7 +83,6 @@ pub struct Portrait {
     applied_overlays: [Option<usize>; 2],
     overlays: [Option<String>; 2],
     animation: bool,
-    texture_slot: u32,
     cg_generation: Option<usize>,
     cg_face_pc: Option<usize>,
     player_gain: Option<u8>,
@@ -169,6 +168,30 @@ impl Portrait {
         ]}))?)?;
         Ok(())
     }
+    fn publish_textures(
+        &self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        images: Vec<Arc<RgbaImage>>,
+    ) -> Result<Vec<String>> {
+        let mut paths = Vec::with_capacity(images.len());
+        // Each publication mints a generation. Two live planes can resolve
+        // their original pixels independently, including across a transition.
+        let slot = 0x5200_0000 + u32::from(self.plane);
+        for image in images {
+            match host.publish_image_resource(client, slot, image) {
+                Ok(upload) => paths.push(upload.path.relative().to_owned()),
+                Err(error) => {
+                    for path in &paths {
+                        host.release_image_resource(client, path)?;
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(paths)
+    }
+
     pub fn sync(
         &mut self,
         host: &mut dyn HostServices,
@@ -207,22 +230,7 @@ impl Portrait {
             && let Some(prepared) = job.try_take()?
         {
             let (path, _) = self.pending.take().unwrap();
-            let mut textures = Vec::new();
-            for (w, h, pixels) in prepared.textures {
-                let slot = self.texture_slot.checked_mul(8)
-                    .and_then(|n| n.checked_add(0x5200_0000 + u32::from(self.plane)))
-                    .context("Silky portrait texture handles exhausted")?;
-                match host.upload_rgba(client, slot, w, h, &pixels) {
-                    Ok(id) => textures.push(id.relative().to_owned()),
-                    Err(e) => {
-                        for path in &textures {
-                            host.release_image_resource(client, path)?;
-                        }
-                        return Err(e.into());
-                    }
-                }
-                self.texture_slot += 1;
-            }
+            let textures = self.publish_textures(host, client, prepared.textures)?;
             self.cache.insert(
                 path,
                 Model {
@@ -258,9 +266,11 @@ impl Portrait {
                 cancel.check()?;
                 let textures = (0..puppet.texture_names().len())
                     .map(|i| {
-                        puppet
-                            .texture_rgba(i as u32)
-                            .context("Silky puppet texture unavailable")
+                        cancel.check()?;
+                        let (width, height, pixels) = puppet.texture_rgba(i as u32)
+                            .context("Silky puppet texture unavailable")?;
+                        let image = RgbaImage::new(client, [width, height], pixels.into())?;
+                        Ok(Arc::new(image))
                     })
                     .collect::<Result<Vec<_>>>()?;
                 Ok(Prepared { puppet, textures })
@@ -463,5 +473,97 @@ mod tests {
         assert_eq!(playback_sample(target, target, true), (target, 0));
         // A new model or restarted animation starts at the observed time.
         assert_eq!(playback_sample(cursor, target, false), (target, 0));
+    }
+}
+
+#[cfg(test)]
+mod texture_publication_tests {
+    use super::{Arc, ClientId, HostServices, Portrait, RgbaImage};
+    use crysirror_core::{
+        Error, Result,
+        image_processing::ImageResource,
+        path::VfsPath,
+        service::{FileSystem, UploadedImage},
+        state::Command,
+    };
+    use crysirror_runtime::published_images::PublishedImages;
+
+    #[derive(Default)]
+    struct TextureHost {
+        catalog: PublishedImages,
+        published: Vec<(String, Arc<[u8]>)>,
+        retired: Vec<String>,
+        fail_at: Option<usize>,
+    }
+
+    impl FileSystem for TextureHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    impl HostServices for TextureHost {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> Result<()> {
+            unreachable!()
+        }
+        fn publish_image_resource(
+            &mut self,
+            owner: ClientId,
+            id: u32,
+            image: Arc<dyn ImageResource>,
+        ) -> Result<UploadedImage> {
+            if self.fail_at == Some(self.published.len()) {
+                return Err(Error::Limit("test image budget"));
+            }
+            let pixels = image.rgba();
+            let uploaded = self.catalog.publish(owner, id, image)?;
+            self.published
+                .push((uploaded.path.relative().to_owned(), pixels));
+            Ok(uploaded)
+        }
+        fn release_image_resource(&mut self, owner: ClientId, path: &str) -> Result<()> {
+            self.catalog.release(owner, path)?;
+            self.retired.push(path.to_owned());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn model_textures_publish_distinct_owned_generations_and_roll_back_a_partial_batch()
+    -> anyhow::Result<()> {
+        let owner = ClientId(1);
+        let pixels: Arc<[u8]> = Arc::from([12, 34, 56, 127]);
+        let image = Arc::new(RgbaImage::new(owner, [1, 1], Arc::clone(&pixels))?);
+        let plane = Portrait::cg_plane(1);
+        let mut host = TextureHost::default();
+        let paths = plane.publish_textures(
+            &mut host,
+            owner,
+            vec![Arc::clone(&image), Arc::clone(&image)],
+        )?;
+        assert_ne!(paths[0], paths[1]);
+        assert!(
+            host.published
+                .iter()
+                .all(|(_, data)| Arc::ptr_eq(data, &pixels))
+        );
+        host.fail_at = Some(3);
+        assert!(
+            plane
+                .publish_textures(&mut host, owner, vec![Arc::clone(&image), image])
+                .is_err()
+        );
+        assert_eq!(host.retired, [host.published[2].0.clone()]);
+        for path in paths {
+            host.release_image_resource(owner, &path)?;
+        }
+        assert_eq!(host.retired.len(), 3);
+        Ok(())
     }
 }

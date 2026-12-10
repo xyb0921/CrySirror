@@ -1,0 +1,7 @@
+# Silky E-mote texture publication
+
+Both mainline CG planes, the recollection player and standing portraits prepare decoded textures on their existing client worker. The worker constructs immutable RGBA resources and validates their geometry. The owner publishes them through the existing image-resource service. Each returned path identifies a distinct generation. Texture order, source bytes, opacity interpretation, track selection and the first zero-duration pose update use the same contracts as before.
+
+The former path copied decoded RGBA on the owner, hashed the whole image, encoded PNG and exposed a file-backed image. The two chapter-three models require a total decoded texture payload of 40 MiB and 56 MiB respectively. Those sizes describe one set of texels per model. They exclude the separate model state, upload staging and device textures. The new path shares the worker's immutable image with the renderer and uses the existing per-client published-image limit. The E-mote decoder still holds its own source textures.
+
+Model replacement first removes the old scene layer. Releasing its image generations follows the existing host retention rules for live layers and frame snapshots. A failed batch retires only its newly published paths. Cancellation discards the pending worker result. The synthetic publication test covers distinct generations, immutable backing and a partial failure with a previous generation still live. Physical Windows comparisons and platform-specific budgets are tracked separately.
