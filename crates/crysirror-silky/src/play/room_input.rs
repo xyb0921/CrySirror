@@ -197,7 +197,7 @@ impl Play {
             if !self.room_cg.ready(&room.cg, self.settings.cg_animation) { return Ok(()); }
             let room = self.room.as_mut().unwrap();
             if let Some(ramp) = &mut room.cg.ramp && ramp.step < ramp.steps {
-                ramp.advance(skip || !self.settings.cg_animation);
+                ramp.advance_at(&mut self.effect_clock, host.presentation_time_ms(), skip || !self.settings.cg_animation);
                 return Ok(());
             }
             room.reply(&title.opening.script, &title.library, None)?;
@@ -332,8 +332,9 @@ impl Play {
                 let Wait::Cover { step, .. } = &mut self.room.as_mut().unwrap().wait else {
                     unreachable!()
                 };
-                *step = if skip { steps } else { *step + 1 };
-                self.dirty = true;
+                let next = self.effect_clock.advance(host.presentation_time_ms(), *step, steps, skip);
+                self.dirty |= next != *step;
+                *step = next;
                 return Ok(());
             }
             Wait::Delay(ms) if !skip && now.saturating_sub(self.entered) < u64::from(ms) => {

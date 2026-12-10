@@ -176,6 +176,7 @@ pub struct Play {
     message_press_pending: bool,
     pub message_hidden: bool,
     entered: u64,
+    effect_clock: crate::motion::EffectClock,
     next_skip: u64,
     pub read: ReadBits,
     read_dirty: bool,
@@ -244,6 +245,7 @@ impl Default for Play {
             message_press_pending: false,
             message_hidden: false,
             entered: 0,
+            effect_clock: Default::default(),
             next_skip: 0,
             read: Default::default(),
             read_dirty: false,
@@ -434,6 +436,7 @@ impl Play {
         !self.quick.is_empty() || self.slots.iter().any(|s| matches!(s, Slot::At(_) | Slot::Room(_)))
     }
     fn goto(&mut self, s: Screen, now: u64) {
+        self.effect_clock = Default::default();
         if !s.runs_investigation_events(self.parent) && let Some(room) = &mut self.room {
             room.suspend_voice_clock();
         }
@@ -926,7 +929,7 @@ impl Play {
         let mut presenting = false;
         if let Some(ramp) = &mut self.recall_ramp && ramp.to == 255 {
             if ramp.step < ramp.steps {
-                let opacity = ramp.advance(skip_cg);
+                let opacity = ramp.advance_at(&mut self.effect_clock, host.presentation_time_ms(), skip_cg);
                 self.portrait.set_opacity(host, client, opacity)?;
                 self.entered = now;
                 presenting = true;
@@ -1256,7 +1259,7 @@ impl Play {
                         self.recall_ramp = None;
                         self.next_recall_message(host, client, now, skipping)?;
                     } else {
-                        let opacity = ramp.advance(skipping);
+                        let opacity = ramp.advance_at(&mut self.effect_clock, host.presentation_time_ms(), skipping);
                         self.portrait.set_opacity(host, client, opacity)?;
                     }
                     return Ok(());

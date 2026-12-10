@@ -344,8 +344,8 @@ impl OpacityRamp {
         Self { source_pc, from, to, steps: steps.max(1), step: 0 }
     }
 
-    pub fn advance(&mut self, skip: bool) -> u8 {
-        self.step = if skip { self.steps } else { self.step.saturating_add(1).min(self.steps) };
+    pub(crate) fn advance_at(&mut self, clock: &mut crate::motion::EffectClock, now: u64, skip: bool) -> u8 {
+        self.step = clock.advance(now, self.step, self.steps, skip);
         self.opacity()
     }
 
@@ -517,13 +517,16 @@ mod tests {
     fn native_opacity_ramps_use_signed_integer_steps_and_can_finish_on_skip() {
         let mut hide = OpacityRamp::new(10, 255, 0, 32);
         let mut show = OpacityRamp::new(20, 0, 255, 32);
-        let fading: Vec<_> = (0..32).map(|_| hide.advance(false)).collect();
+        let mut clock = crate::motion::EffectClock::default();
+        let fading: Vec<_> = (0u64..32)
+            .map(|i| hide.advance_at(&mut clock, (i * 1000).div_ceil(60), false))
+            .collect();
         assert_eq!(&fading[..4], &[248, 240, 232, 224]);
         assert_eq!(&fading[28..], &[24, 16, 8, 0]);
-        assert_eq!(show.advance(false), 7);
-        assert_eq!(show.advance(true), 255);
+        assert_eq!(show.advance_at(&mut clock, 900, false), 7);
+        assert_eq!(show.advance_at(&mut clock, 900, true), 255);
         assert_eq!(show.step, 32);
-        assert_eq!(OpacityRamp::new(30, 255, 0, 0).advance(false), 0);
+        assert_eq!(OpacityRamp::new(30, 255, 0, 0).advance_at(&mut clock, 950, false), 0);
     }
     #[test]
     fn cg_data_family_reads_only_the_native_top_level_setting() -> Result<()> {

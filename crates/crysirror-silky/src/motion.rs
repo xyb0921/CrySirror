@@ -4,6 +4,59 @@ use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 const FRAME_MS: u64 = 16;
+
+/// Silky's cover and E-mote opacity tasks count discrete effect updates.
+/// On the original desktop player, 128 cover updates take about 2.13 seconds.
+#[derive(Default)]
+pub(crate) struct EffectClock {
+    origin: Option<(u64, u32)>,
+}
+
+impl EffectClock {
+    pub(crate) fn advance(&mut self, now: u64, step: u32, total: u32, skip: bool) -> u32 {
+        if skip {
+            self.origin = None;
+            return total;
+        }
+        if step == 0 {
+            self.origin = Some((now, 1));
+        }
+        let (start, first) = *self.origin.get_or_insert((now, step));
+        if now < start {
+            self.origin = Some((now, step));
+            return step;
+        }
+        let elapsed_steps = now.saturating_sub(start).saturating_mul(60) / 1000;
+        (u64::from(first).saturating_add(elapsed_steps).min(u64::from(total)) as u32).max(step)
+    }
+}
+
+#[cfg(test)]
+mod effect_clock_tests {
+    use super::EffectClock;
+
+    #[test]
+    fn cover_and_model_opacity_follow_effect_time_across_redraw_schedules() {
+        for hz in [30, 60, 120, 240] {
+            let mut clock = EffectClock::default();
+            let mut step = clock.advance(100, 0, 128, false);
+            assert_eq!(step, 1);
+            for i in 1..=hz {
+                let now = 100 + i * 1000 / hz;
+                step = clock.advance(now, step, 128, false);
+                assert_eq!(clock.advance(now, step, 128, false), step);
+            }
+            assert_eq!(step, 61);
+            assert_eq!(clock.advance(2100, step, 128, false), 121);
+            assert_eq!(clock.advance(2217, 121, 128, false), 128);
+            assert_eq!(clock.advance(9000, 0, 32, false), 1);
+            assert_eq!(clock.advance(9000, 1, 32, true), 32);
+            // A restored or resumed task starts sampling at its saved step.
+            assert_eq!(clock.advance(30000, 12, 32, false), 12);
+            assert_eq!(clock.advance(30100, 12, 32, false), 18);
+        }
+    }
+}
 const HOLD_MS: u64 = 5000;
 const FACE_RECT: [u32; 4] = [602, 13, 447, 341];
 
