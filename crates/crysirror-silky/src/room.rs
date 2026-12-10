@@ -171,6 +171,8 @@ pub(crate) enum Wait {
     PlayEffect { lane: u8, path: String },
     StopEffect { lane: u8, fade_steps: Option<u32> },
     StopVoice,
+    VoicePlaying,
+    PollInput(u16),
     MovieSetting,
     MovieOpen(String),
     MovieWait,
@@ -265,8 +267,6 @@ pub(crate) struct Room {
     pub(crate) soot: Option<soot::Soot>,
     #[serde(skip)]
     pub(crate) gallery_requests: Vec<String>,
-    #[serde(skip)]
-    pub(crate) scene_skip: bool,
     pending_background: Option<String>,
     staged_background: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -369,6 +369,8 @@ impl Room {
             Wait::RevealStrip { .. } => "reveal_strip",
             Wait::PlayEffect { .. } | Wait::StopEffect { .. } => "sound_effect",
             Wait::StopVoice => "voice_stop",
+            Wait::VoicePlaying => "voice_playing",
+            Wait::PollInput(_) => "poll_input",
             Wait::MovieSetting => "movie_setting",
             Wait::MovieOpen(_) => "movie_open",
             Wait::MovieWait => "movie",
@@ -458,7 +460,6 @@ impl Room {
             soot: None,
             pending_background: None,
             gallery_requests: Vec::new(),
-            scene_skip: false,
             staged_background: None,
             revealed_strips: Vec::new(),
             surface: Default::default(),
@@ -528,6 +529,7 @@ impl Room {
                 8
             }
             (Wait::Delay(_) | Wait::StopVoice, None) => 2,
+            (Wait::VoicePlaying | Wait::PollInput(_), Some(0 | 1)) => 2,
             (Wait::Surface, None) if self.surface_tween().is_some_and(|(_, t)| t.done()) => 3,
             (Wait::PlayEffect { .. } | Wait::StopEffect { fade_steps: Some(_), .. }, None) => 3,
             (Wait::StopEffect { fade_steps: None, .. }, None) => 2,
@@ -643,8 +645,10 @@ impl Room {
                         }
                         (23, [Int(3)]) => { self.wait = Wait::MovieWait; return Ok(()); }
                         (23, [Int(2)]) => { self.wait = Wait::MovieClose; return Ok(()); }
-                        (25, [Int(default), Bytes(key), Int(0)]) if key == b"/Config/SceneSkip" => {
-                            result = Some(Int(if self.scene_skip { 1 } else { *default }))
+                        (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/SceneSkip" => {
+                            // Native save reconstruction may suppress presentation. SK02
+                            // restores detached state and resumes directly in live mode.
+                            result = Some(Int(0))
                         }
                         (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/IsEmote_CG" => {
                             self.wait = Wait::CgAnimation;
@@ -784,6 +788,10 @@ impl Room {
                             }
                             self.cover = None;
                         }
+                        (26, [Int(key @ (0x100 | 0x102 | 0x103)), Int(1)]) => {
+                            self.wait = Wait::PollInput(*key as u16);
+                            return Ok(());
+                        }
                         (26, [Int(ms), Int(0)]) if *ms >= 0 => {
                             if *ms > 0 {
                                 self.wait = Wait::Delay(*ms as u32);
@@ -885,7 +893,7 @@ impl Room {
                                 1 => soot::SootStyle::Draft,
                                 _ => soot::SootStyle::Pale,
                             };
-                            if !self.scene_skip { self.soot = Some(soot::Soot::start(style)?); }
+                            self.soot = Some(soot::Soot::start(style)?);
                         }
                         (29, [Int(1 | 2), Int(1001)]) => {
                             self.soot = None;
@@ -1028,6 +1036,10 @@ impl Room {
                             // from the script stack by this operation.
                             self.lip_curve = self.retained_lip_curve.as_ref()
                                 .filter(|_| self.retained_curve_applies()).cloned();
+                        }
+                        (18, [Int(0), Int(7)]) => {
+                            self.wait = Wait::VoicePlaying;
+                            return Ok(());
                         }
                         (18, [Int(0), Int(2)]) => {
                             self.voice = None;

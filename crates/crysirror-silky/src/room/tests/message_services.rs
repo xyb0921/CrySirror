@@ -224,6 +224,33 @@ fn live_group_48_waits_on_load_and_present_and_preserves_both_players() -> Resul
 }
 
 #[test]
+fn automatic_library_waits_use_live_voice_and_input_results() -> Result<()> {
+    let mut body = Vec::new();
+    for (key, service) in [(7, 18), (0x100, 26), (0x102, 26), (0x103, 26)] {
+        if service == 18 {
+            call(&mut body, &[0, key, service]);
+        } else {
+            call(&mut body, &[key, 1, service]);
+        }
+        integers(&mut body, &[key]);
+        body.push(0x0c); // Preserve the host answer in the corresponding byte.
+    }
+    body.extend(b"\x0bReady\0");
+    call(&mut body, &[3, 22]);
+    let script = scenario(body)?;
+    let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
+    let mut room = Room::enter(&script, &lib, &Scene::default())?;
+    for (wait, answer) in [(Wait::VoicePlaying, 1), (Wait::PollInput(0x100), 0),
+                           (Wait::PollInput(0x102), 1), (Wait::PollInput(0x103), 0)] {
+        assert_eq!(room.wait, wait);
+        room.reply(&script, &lib, Some(answer))?;
+    }
+    assert_eq!(room.wait, Wait::Message);
+    assert_eq!([7, 0x100, 0x102, 0x103].map(|i| room.vm.vars.byte(i)), [1, 0, 1, 0]);
+    Ok(())
+}
+
+#[test]
 fn malformed_group_48_operands_fail_before_creating_a_player() {
     use crate::dynamic_cg::CgCommand;
     use Value::{Bytes, Int};

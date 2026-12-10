@@ -10,6 +10,10 @@ The native parent requests a fresh MT19937 seed on each update. Each birth consu
 
 The installed native-reference test replays the same seed tapes through 900 ticks per preset. It hashes the complete occupied-slot sequence, float state, countdown, visibility and draw arguments at each tick. The restricted native harness, seed tapes, asset decodes and window captures are held outside Git. Ordinary gameplay uses fresh entropy. Independent runs have different flake positions.
 
+Automatic playback in library function 5 polls service 18/7 for voice lane zero. An active voice leads to service 26/1 reading the confirm, Shift and Control inputs before polling again. Each query yields to a new host update. The original voice dispatcher returns the selected lane's playing status. The input dispatcher combines Return and keypad Return with the primary mouse button for confirm, and tests both physical modifier keys for Shift and Control. The production adapter uses the shared audio and input services.
+
+A disposable native installation with `SceneSkip=1` in its configuration played the background change and the movie after restoring the real label-507 slot. The native engine temporarily changes this value during presentation and state reconstruction. Direct SK02 restoration opens the live scene. Display-effect speed and movie playback retain their independent settings.
+
 ## Movie and chapter transfer
 
 After label 507, label 508 optionally opens the authored VSD1 movie. The adapter bounds the MPEG program stream by the entry and declared prefix length. The shared media service owns the video clock, audio, decoded surfaces and disposal. Service 23/3 waits for completion or an admitted skip input. On leaving the wait the script closes the media and performs its transfer at `0x3b3cf`.

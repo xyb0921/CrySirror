@@ -305,7 +305,7 @@ impl Play {
             Wait::Cover { .. }
             | Wait::Delay(_)
             | Wait::PlayEffect { .. }
-            | Wait::StopVoice
+            | Wait::StopVoice | Wait::VoicePlaying | Wait::PollInput(_)
             | Wait::StopEffect { .. }
             | Wait::DismissNotices
             | Wait::MovieClose | Wait::MovieSetting
@@ -314,6 +314,16 @@ impl Play {
             | Wait::NotebookHint
             | Wait::AutoRead | Wait::CgAnimation => {
                 let answer = match room.wait {
+                    Wait::VoicePlaying => Some(i32::from(self.sound.voice_busy(host, client)?)),
+                    Wait::PollInput(key) => {
+                        let mask = match key {
+                            0x100 => buttons::ENTER | buttons::MOUSE_LEFT,
+                            0x102 => buttons::SHIFT,
+                            0x103 => buttons::CTRL,
+                            _ => anyhow::bail!("unsupported Silky input query {key:#x}"),
+                        };
+                        Some(i32::from(input.buttons_down & mask != 0))
+                    }
                     Wait::AutoRead => Some(i32::from(self.settings.auto)),
                     Wait::CgAnimation => Some(i32::from(self.settings.cg_animation)),
                     Wait::MovieSetting => Some(i32::from(self.settings.movies)),

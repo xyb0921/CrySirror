@@ -759,7 +759,6 @@ impl Play {
         input: InputFrame,
     ) -> Result<()> {
         let now = host.now_ms();
-        if let Some(room) = &mut self.room { room.scene_skip = self.settings.scene_skip; }
         let notices = self.room_notices.len();
         self.room_notices.retain(|notice| notice.until > now);
         self.dirty |= self.room_notices.len() != notices;
