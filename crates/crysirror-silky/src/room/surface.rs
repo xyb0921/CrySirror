@@ -86,28 +86,25 @@ impl SurfaceTask {
     }
 }
 
+// For a plain 24-bit AKB the decoder fills the entire declared canvas with
+// opaque background color before applying the (possibly empty) coded rectangle.
+fn opaque_rule_canvas(head: &[u8; 32]) -> bool {
+    &head[..4] == b"AKB "
+        && head[11] & 0x40 != 0
+        && u32::from(u16::from_le_bytes([head[4], head[5]])) == CANVAS[0]
+        && u32::from(u16::from_le_bytes([head[6], head[7]])) == CANVAS[1]
+}
+
 pub(crate) fn read_rule(
     storage: &dyn ClientStorage,
     client: ClientId,
     rule: u8,
     incoming: &str,
 ) -> Result<Arc<RgbaImage>> {
-    // Replacing alpha with the rule agrees with the native upper bound only
-    // for an opaque source. Both pans use full-canvas, three-channel AKBs.
     let source = storage.open_asset(&VfsPath::new(Mount::Asset, incoming)?)?;
     let mut head = [0u8; 32];
     crysirror_resource::read_exact_at(source.as_ref(), 0, &mut head)?;
-    let [width, height] = CANVAS;
-    ensure!(
-        &head[..4] == b"AKB "
-            && head[11] & 0x40 != 0
-            && u16::from_le_bytes([head[4], head[5]]) as u32 == width
-            && u16::from_le_bytes([head[6], head[7]]) as u32 == height
-            && head[16..24] == [0; 8]
-            && head[24..28] == width.to_le_bytes()
-            && head[28..32] == height.to_le_bytes(),
-        "unsupported non-opaque or partial surface {incoming}"
-    );
+    ensure!(opaque_rule_canvas(&head), "rule requires an opaque full canvas at {incoming}");
     let count = CANVAS[0] * CANVAS[1];
     let path = format!("silky/data/{rule:02}.BIN");
     let bytes = read(storage, &path, u64::from(count))?;
@@ -125,6 +122,27 @@ pub(crate) fn read_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_canvas_rules_accept_solid_fills_and_cropped_color_data() {
+        let mut head = [0; 32];
+        head[..4].copy_from_slice(b"AKB ");
+        head[4..6].copy_from_slice(&(CANVAS[0] as u16).to_le_bytes());
+        head[6..8].copy_from_slice(&(CANVAS[1] as u16).to_le_bytes());
+        head[11] = 0xc0;
+        assert!(opaque_rule_canvas(&head));
+        head[24..28].copy_from_slice(&64u32.to_le_bytes());
+        head[28..32].copy_from_slice(&48u32.to_le_bytes());
+        assert!(opaque_rule_canvas(&head));
+        head[3] = b'+';
+        assert!(!opaque_rule_canvas(&head));
+        head[3] = b' ';
+        head[11] = 0;
+        assert!(!opaque_rule_canvas(&head));
+        head[11] = 0x40;
+        head[4] ^= 1;
+        assert!(!opaque_rule_canvas(&head));
+    }
 
     #[test]
     fn rule_wait_advances_the_native_byte_threshold() {
