@@ -206,6 +206,17 @@ impl Play {
             })?);
             return Ok(());
         }
+        if let Wait::EvidenceCards(mut cards) = room.wait {
+            let room = self.room.as_mut().unwrap();
+            if !cards.finished() {
+                cards.advance(skip);
+                room.wait = Wait::EvidenceCards(cards);
+                self.dirty = true;
+                return Ok(());
+            }
+            room.reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
         if let Wait::CutIn { entering, step } = room.wait {
             if step < 8 {
                 self.room.as_mut().unwrap().wait = Wait::CutIn { entering, step: if skip { 8 } else { step + 1 } };
@@ -294,6 +305,10 @@ impl Play {
             return self.room_presentation(host, client, pool, now);
         }
         match &room.wait {
+            Wait::PlayVoice(path) => {
+                self.sound.voice(host, client, Some(path), false)?;
+                self.sound.update_gains(host, client, &self.settings)?;
+            }
             Wait::StopVoice => self.sound.voice(host, client, None, false)?,
             Wait::PlayEffect { lane, path } => self.sound.room_effect(host, client, *lane, path)?,
             Wait::StopEffect { lane, fade_steps } => {
@@ -317,7 +332,7 @@ impl Play {
             Wait::Cover { .. }
             | Wait::Delay(_)
             | Wait::PlayEffect { .. }
-            | Wait::StopVoice | Wait::VoicePlaying | Wait::PollInput(_)
+            | Wait::PlayVoice(_) | Wait::StopVoice | Wait::VoicePlaying | Wait::EffectPlaying(_) | Wait::PollInput(_)
             | Wait::StopEffect { .. }
             | Wait::DismissNotices
             | Wait::MovieClose | Wait::MovieSetting
@@ -327,6 +342,9 @@ impl Play {
             | Wait::AutoRead | Wait::CgAnimation => {
                 let answer = match room.wait {
                     Wait::VoicePlaying => Some(i32::from(self.sound.voice_busy(host, client)?)),
+                    Wait::EffectPlaying(lane) => Some(i32::from(
+                        self.sound.room_effect_busy(host, client, lane)?,
+                    )),
                     Wait::PollInput(key) => {
                         let mask = match key {
                             0x100 => buttons::ENTER | buttons::MOUSE_LEFT,

@@ -165,6 +165,15 @@ impl View {
             layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
         }
         self.cut_in(room);
+        if let crate::room::Wait::EvidenceCards(cards) = room.wait {
+            for (slot, (x, source)) in cards.tiles().enumerate() {
+                let layer = &mut self.atlas(641 + slot as u32, "PURSUE_P", [1480, 1500],
+                    [x, 80, 410, 410], source)["layer"];
+                layer["order"] = json!([40, slot]);
+                layer["opacity"] = json!(cards.opacity());
+                layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+            }
+        }
         if let Some(effect) = &room.soot {
             if let Some(path) = overlay.filter(|_| effect.style == crate::room::soot::SootStyle::Draft) {
                 let layer = &mut self.layer(640, FULL, json!({"kind":"image","asset":path}), None)["layer"];

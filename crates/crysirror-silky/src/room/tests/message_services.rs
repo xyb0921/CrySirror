@@ -287,3 +287,70 @@ fn malformed_group_48_operands_fail_before_creating_a_player() {
     assert!(controller.apply(&CgCommand::Main(1), 0, false).is_err());
     assert!(controller.apply(&CgCommand::Present, 0, false).is_err());
 }
+
+#[test]
+fn evidence_presentation_consumes_its_own_stack_and_keeps_save_locked() -> Result<()> {
+    let mut body = Vec::new();
+    call(&mut body, &[4, 0, 47, 29]);
+    call(&mut body, &[5, 0, 1, 47, 29]); // right, left, paired
+    call(&mut body, &[-1, 3, 1, 47, 29]); // paired call with one visible card
+    body.extend(b"\x0bDone\0");
+    call(&mut body, &[3, 22]);
+    let script = scenario(body)?;
+    let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
+    let mut room = Room::enter(&script, &lib, &Scene::default())?;
+    let positions = [
+        vec![(435, [410, 1034])],
+        vec![(210, [0, 624]), (640, [820, 1034])],
+        vec![(435, [0, 1034])],
+    ];
+    for tiles in positions {
+        assert!(room.checkpoint().is_err());
+        assert!(room.reply(&script, &lib, None).is_err());
+        let Wait::EvidenceCards(cards) = &mut room.wait else {
+            bail!("missing evidence display")
+        };
+        assert_eq!(cards.tiles().collect::<Vec<_>>(), tiles);
+        for tick in 0..=152 {
+            if tick <= 12 || tick >= 140 {
+                assert_eq!(cards.opacity(), (255 * tick.min(152 - tick) / 12) as u8);
+            } else {
+                assert_eq!(cards.opacity(), 255);
+            }
+            assert_eq!(cards.finished(), tick == 152);
+            cards.advance(false);
+        }
+        room.reply(&script, &lib, None)?;
+    }
+    assert_eq!(room.wait, Wait::Message);
+    Ok(())
+}
+
+#[test]
+fn direct_voice_and_effect_status_do_not_replace_the_next_page_voice() -> Result<()> {
+    let mut body = Vec::new();
+    integers(&mut body, &[0]);
+    body.extend(b"\x33direct.ogg\0");
+    call(&mut body, &[1, 18]);
+    for (lane, key) in [(0, 20), (4, 21)] {
+        call(&mut body, &[lane, 7, 16]);
+        integers(&mut body, &[key]);
+        body.push(0x0c);
+    }
+    body.extend(b"\x0bNext\0");
+    call(&mut body, &[3, 22]);
+    let script = scenario(body)?;
+    let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
+    let mut room = Room::enter(&script, &lib, &Scene::default())?;
+    assert_eq!(room.wait, Wait::PlayVoice("silky/voice/DIRECT.OGG".into()));
+    room.reply(&script, &lib, None)?;
+    for (lane, busy) in [(0, 0), (4, 1)] {
+        assert_eq!(room.wait, Wait::EffectPlaying(lane));
+        assert!(room.reply(&script, &lib, Some(2)).is_err());
+        room.reply(&script, &lib, Some(busy))?;
+    }
+    assert_eq!([20, 21].map(|n| room.vm.vars.byte(n)), [0, 1]);
+    assert_eq!(room.wait, Wait::Message);
+    assert!(room.page.unwrap().voice.is_none());
+    Ok(())
+}

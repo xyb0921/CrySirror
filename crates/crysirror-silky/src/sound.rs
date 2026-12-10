@@ -191,9 +191,15 @@ impl Sound {
         Ok(())
     }
     pub fn voice_busy(&self, host: &mut dyn HostServices, client: ClientId) -> Result<bool> {
-        Ok(self.pending[1].is_some()
+        self.channel_busy(host, client, 1)
+    }
+    pub(super) fn room_effect_busy(&self, host: &mut dyn HostServices, client: ClientId, lane: u8) -> Result<bool> {
+        self.channel_busy(host, client, 2 + usize::from(lane))
+    }
+    fn channel_busy(&self, host: &mut dyn HostServices, client: ClientId, channel: usize) -> Result<bool> {
+        Ok(self.pending[channel].is_some()
             || host
-                .audio_info(client, 1)?
+                .audio_info(client, channel as u32)?
                 .is_some_and(|s| s.source_playing))
     }
     pub fn update_gains(

@@ -1,0 +1,239 @@
+use super::*;
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+fn path(key: &str) -> Result<PathBuf> {
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .with_context(|| format!("set {key}"))
+}
+
+// Inputs are ordinary action, hotspot, topic and door IDs. 100 closes the hotspot list.
+fn apartment_inputs(main: bool) -> Vec<i32> {
+    let room_102 = [2, 1, 2, 2, 1, 2, 1, 2, 2, 1, 2, 1];
+    let room_103 = [
+        2, 1, 2, 2, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 100, 2, 1, 2, 2, 1, 1, 1, 2, 100,
+        3,
+    ];
+    let room_201 = [2, 1, 1, 2, 2, 1, 2, 1, 1, 2, 2, 1, 2, 1, 2, 2, 1, 2, 1];
+    let room_202 = [2, 1, 1, 2, 2, 1, 2, 1, 1, 2, 2, 1, 2, 1, 2, 2, 1, 2, 1, 3];
+    let mut inputs = vec![3, if main { 2 } else { 5 }];
+    let order = if main { [2, 3, 4, 5] } else { [5, 4, 3, 2] };
+    for door in order {
+        inputs.push(door);
+        inputs.extend_from_slice(match door {
+            2 => &room_102,
+            3 if main => &room_103,
+            3 => &[3][..],
+            4 => &room_201,
+            5 => &room_202,
+            _ => unreachable!(),
+        });
+    }
+    inputs.push(if main { 1 } else { 2 });
+    inputs
+}
+
+#[test]
+#[ignore = "requires the installed chapter scripts, voice cues and an earned chapter checkpoint"]
+fn installed_third_chapter_routes() -> Result<()> {
+    if std::env::var_os("KIMATEN_R30_INPUT").is_some() {
+        let inputs = serde_json::from_slice(&fs::read(path("KIMATEN_R30_INPUT")?)?)?;
+        return replay(&path("KIMATEN_R30_START")?, inputs, None);
+    }
+    for (key, count) in [("KIMATEN_R30_MAIN", 0), ("KIMATEN_R30_ALT", 3)] {
+        replay(&path(key)?, apartment_inputs(count == 0), Some(count))?;
+    }
+    Ok(())
+}
+
+fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Result<()> {
+    let scripts = path("KIMATEN_SCENE_SCRIPTS")?;
+    let cues = path("KIMATEN_ROOM_CUES")?;
+    let load = |name: &str| crate::profile::scenarios::installed(name, &scripts);
+    let opening = load("01.MES")?;
+    let lib = Library::load(Module::parse(
+        "LIBLARY.LIB",
+        fs::read(scripts.join("LIBLARY.LIB"))?,
+    )?)?;
+    let voice = |member: &str| {
+        let filename = member.strip_prefix("silky/data/").context("bad VO mount")?;
+        VoiceTrack::from_bytes(member.to_owned(), &fs::read(cues.join(filename))?)
+    };
+    let bind = |r: &mut Room| -> Result<()> {
+        r.loaded_module = Some(Arc::new(load(&r.scenario)?));
+        r.vm.rebind_callers(load)?;
+        if let Some(v) = &mut r.voice_track {
+            v.bind_source(voice(v.member())?)?;
+        }
+        r.validate(&opening, &lib)
+    };
+    let mut room = Room::decode_checkpoint(&fs::read(start)?)?;
+    bind(&mut room)?;
+    let _trace = crate::mes::machine::trace::capture_from_env()?;
+    if let Some(count) = expected_count {
+        assert_eq!(
+            (room.scenario.as_str(), room.label(), room.wait_pc()),
+            ("03.MES", Some(1), 0x26d)
+        );
+        assert_eq!(room.vm.vars.byte(101), count);
+    }
+    let mut nested = false;
+    let mut presented_evidence = false;
+    let mut inputs = decisions.into_iter();
+    let out = std::env::var_os("KIMATEN_R30_SLOTS").map(PathBuf::from);
+    let mut log = None;
+    if let Some(dir) = &out {
+        fs::create_dir_all(dir)?;
+        log = Some(fs::File::create(dir.join("waits.jsonl"))?);
+    }
+    let mut gained = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    for tick in 0..85000 {
+        for resource in room.gallery_requests.drain(..) {
+            gained.insert(resource);
+        }
+        let menu = matches!(
+            room.wait,
+            Wait::Navigation { .. } | Wait::Action(_) | Wait::Choice { .. } | Wait::Hotspot { .. }
+        );
+        if menu || matches!(room.wait, Wait::Message) {
+            let label = room.label().context("stable wait without a label")?;
+            let inner = room.scenario == "03_03_103.MES";
+            if inner {
+                let ctx = room.vm.context();
+                let callers = ctx["scenarios"]
+                    .as_array()
+                    .context("missing scenario stack")?;
+                assert_eq!(callers.len(), 2);
+                assert_eq!(callers[0][0], "03_03.MES");
+                assert_eq!(callers[1][0], "03_03_B-3.MES");
+                nested = true;
+            }
+            if menu || inner || out.is_some() || room.scenario == "04.MES" {
+                let bytes = room.checkpoint()?;
+                if let Some(dir) = &out {
+                    let diag = room.diagnostics(&opening, &lib);
+                    let wait = diag["wait"].as_str().context("unnamed wait")?;
+                    fs::write(
+                        dir.join(format!("{tick:05}-{}-{label}-{wait}.cursor", room.scenario)),
+                        &bytes,
+                    )?;
+                    writeln!(
+                        log.as_mut().unwrap(),
+                        "{}",
+                        serde_json::json!({"tick":tick,"room":diag,"gallery":gained})
+                    )?;
+                }
+                let mut restored = Room::decode_checkpoint(&bytes)?;
+                bind(&mut restored)?;
+                assert_eq!(bytes, restored.checkpoint()?);
+                room = restored;
+            }
+            if room.scenario == "04.MES" && room.wait == Wait::Message {
+                assert!(inputs.next().is_none() && pages > 0);
+                assert_eq!((label, room.wait_pc()), (1, 0x233));
+                assert_eq!(room.vm.context()["scenarios"], serde_json::json!([]));
+                if let Some(count) = expected_count {
+                    assert_eq!(room.vm.vars.byte(101), count);
+                    assert_eq!(room.vm.vars.byte(3103), u8::from(count == 0));
+                    assert_eq!(room.vm.vars.byte(3104), u8::from(count == 3));
+                    assert_eq!(presented_evidence, count == 0);
+                    assert_eq!(nested, count == 0);
+                }
+                eprintln!("END {} {label} {:#x}", room.scenario, room.wait_pc());
+                return Ok(());
+            }
+            pages += 1;
+        }
+        let answer = match &mut room.wait {
+            Wait::Action(_)
+            | Wait::Navigation { .. }
+            | Wait::Hotspot { .. }
+            | Wait::Choice { .. } => {
+                let answer = inputs.next();
+                eprintln!(
+                    "INPUT {} {} {:#x} {} -> {answer:?}",
+                    room.scenario,
+                    room.label().unwrap_or(-1),
+                    room.wait_pc(),
+                    serde_json::to_string(&room.wait)?
+                );
+                Some(answer.context("missing recorded player input")?)
+            }
+            Wait::LoadModule(path) => {
+                let name = path
+                    .strip_prefix("silky/script/")
+                    .context("bad story mount")?;
+                eprintln!("TRANSFER {} {:#x} {name}", room.scenario, room.vm.pc);
+                let module = load(name)?;
+                room.module_loaded(&opening, &lib, module)?;
+                continue;
+            }
+            Wait::LoadVoice(path) => {
+                let track = voice(path)?;
+                room.voice_loaded(&opening, &lib, track)?;
+                continue;
+            }
+            Wait::AutoRead | Wait::CgAnimation | Wait::MovieSetting => {
+                Some(i32::from(room.wait != Wait::AutoRead))
+            }
+            Wait::MovieWait
+            | Wait::NoticesActive
+            | Wait::VoicePlaying
+            | Wait::EffectPlaying(_)
+            | Wait::PollInput(_) => Some(0),
+            Wait::ConfirmDelay { .. } => None,
+            Wait::Cover { step, steps, .. } => {
+                *step = *steps;
+                None
+            }
+            Wait::RevealStrip { step, frames, .. } => {
+                *step = *frames;
+                None
+            }
+            Wait::MessageFaceFade { step, steps, .. } => {
+                *step = *steps;
+                None
+            }
+            Wait::EvidenceCards(cards) => {
+                presented_evidence = true;
+                cards.advance(true);
+                None
+            }
+            Wait::CutIn { step, .. } => {
+                *step = 8;
+                None
+            }
+            Wait::CgTransition => {
+                room.cg
+                    .ramp
+                    .as_mut()
+                    .context("CG transition without ramp")?
+                    .advance(true);
+                None
+            }
+            Wait::Surface => {
+                if room.surface_tween().is_some() {
+                    room.advance_surface(true)?;
+                }
+                None
+            }
+            _ => None,
+        };
+        room.reply(&opening, &lib, answer).with_context(|| {
+            format!(
+                "{}:{:#x} {:?} {:?}",
+                room.scenario,
+                room.vm.pc,
+                room.label(),
+                room.wait
+            )
+        })?;
+    }
+    bail!("third chapter did not reach the next chapter within its replay budget")
+}

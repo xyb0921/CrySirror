@@ -5,6 +5,7 @@ pub(super) mod message_services;
 mod apartment;
 mod chapter_two;
 mod chapter_end;
+mod chapter_three;
 
 #[test]
 #[ignore = "requires installed Kimaten scripts"]

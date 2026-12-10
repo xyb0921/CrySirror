@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::service::ClientStorage;
 use std::collections::BTreeMap;
 mod checkpoint;
+mod evidence;
 mod message_face;
 pub(crate) use message_face::MessageFace;
 mod highlight;
@@ -170,7 +171,9 @@ pub(crate) enum Wait {
     Delay(u32),
     ConfirmDelay { held: bool },
     PlayEffect { lane: u8, path: String },
+    EffectPlaying(u8),
     StopEffect { lane: u8, fade_steps: Option<u32> },
+    PlayVoice(String),
     StopVoice,
     VoicePlaying,
     PollInput(u16),
@@ -187,6 +190,7 @@ pub(crate) enum Wait {
     NoticesActive,
     DismissNotices,
     NotebookHint,
+    EvidenceCards(evidence::EvidenceCards),
     LoadCutInSurface(String),
     PrepareCutInLayer(String),
     CutIn { entering: bool, step: u8 },
@@ -372,8 +376,10 @@ impl Room {
             Wait::Surface => "rule_wipe",
             Wait::RevealStrip { .. } => "reveal_strip",
             Wait::PlayEffect { .. } | Wait::StopEffect { .. } => "sound_effect",
+            Wait::PlayVoice(_) => "voice_start",
             Wait::StopVoice => "voice_stop",
             Wait::VoicePlaying => "voice_playing",
+            Wait::EffectPlaying(_) => "effect_playing",
             Wait::PollInput(_) => "poll_input",
             Wait::MovieSetting => "movie_setting",
             Wait::MovieOpen(_) => "movie_open",
@@ -389,6 +395,7 @@ impl Room {
             Wait::DismissNotices => "dismiss_notices",
             Wait::NotebookHint => "notebook_hint",
             Wait::LoadCutInSurface(_) | Wait::PrepareCutInLayer(_) => "cut_in_load",
+            Wait::EvidenceCards(_) => "evidence_cards",
             Wait::CutIn { .. } => "cut_in_slide",
             Wait::MessageFaceLoad => "message_portrait_load",
             Wait::MessageFaceFade { .. } => "message_portrait_fade",
@@ -504,6 +511,7 @@ impl Room {
             (Wait::Frame, None) => 2,
             (Wait::InputFrame, None) => 1,
             (Wait::Choice { topics, options }, Some(n)) if (*topics && n == 100) || options.iter().any(|(id,_)| *id == n) => 1,
+            (Wait::EvidenceCards(cards), None) if cards.finished() => self.vm.arguments().len(),
             (Wait::LoadCutInSurface(path), None) => {
                 self.cut_in_surface = Some(path.clone());
                 3
@@ -534,9 +542,9 @@ impl Room {
                 8
             }
             (Wait::Delay(_) | Wait::ConfirmDelay { .. } | Wait::StopVoice, None) => 2,
-            (Wait::VoicePlaying | Wait::PollInput(_), Some(0 | 1)) => 2,
+            (Wait::VoicePlaying | Wait::EffectPlaying(_) | Wait::PollInput(_), Some(0 | 1)) => 2,
             (Wait::Surface, None) if self.surface_tween().is_some_and(|(_, t)| t.done()) => 3,
-            (Wait::PlayEffect { .. } | Wait::StopEffect { fade_steps: Some(_), .. }, None) => 3,
+            (Wait::PlayVoice(_) | Wait::PlayEffect { .. } | Wait::StopEffect { fade_steps: Some(_), .. }, None) => 3,
             (Wait::StopEffect { fade_steps: None, .. }, None) => 2,
             (Wait::AutoRead | Wait::CgAnimation | Wait::MovieSetting, Some(0 | 1)) => 3,
             (Wait::MovieOpen(_), None) => 2,
@@ -675,6 +683,10 @@ impl Room {
                                 .context("unknown room music")?;
                             self.scene.music = Some(track.parse()?);
                         }
+                        (16, [Int(lane @ (0..=2 | 4)), Int(7)]) => {
+                            self.wait = Wait::EffectPlaying(*lane as u8);
+                            return Ok(());
+                        }
                         (16, [Int(lane @ (0..=2 | 4)), Bytes(file), Int(1)]) => {
                             self.wait = Wait::PlayEffect { lane: *lane as u8, path: resource(file, "effect", ".WAV")? };
                             return Ok(());
@@ -811,6 +823,14 @@ impl Room {
                         // LIB's room reset dismisses all three object controllers, even
                         // when none has created an object. Active CGs require their own
                         // fade and release. Group 13 and 1006 creators remain unsupported.
+                        (29, [Int(first @ 0..=5), Int(0), Int(47)]) => {
+                            self.wait = Wait::EvidenceCards(evidence::EvidenceCards::new(*first as u8, None));
+                            return Ok(());
+                        }
+                        (29, [Int(second @ -1..=5), Int(first @ 0..=5), Int(mode), Int(47)]) if *mode != 0 => {
+                            self.wait = Wait::EvidenceCards(evidence::EvidenceCards::new(*first as u8, u8::try_from(*second).ok()));
+                            return Ok(());
+                        }
                         (29, [.., Int(48)]) => {
                             let command = crate::dynamic_cg::CgCommand::from_arguments(args)
                                 .with_context(|| format!("{}:{:#x} group 48", self.vm.module_name(script, library), self.vm.pc))?;
@@ -1046,6 +1066,10 @@ impl Room {
                             // from the script stack by this operation.
                             self.lip_curve = self.retained_lip_curve.as_ref()
                                 .filter(|_| self.retained_curve_applies()).cloned();
+                        }
+                        (18, [Int(0), Bytes(member), Int(1)]) => {
+                            self.wait = Wait::PlayVoice(resource(member, "voice", ".OGG")?);
+                            return Ok(());
                         }
                         (18, [Int(0), Int(7)]) => {
                             self.wait = Wait::VoicePlaying;

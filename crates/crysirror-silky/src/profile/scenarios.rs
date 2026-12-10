@@ -39,6 +39,15 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "02_07_Q2.MES", sha256: "3e7be6708c570965b94953ea7591b1ee7c5330062c31134784a536532b807479" },
     Scenario { name: "02_08.MES", sha256: "2a27ba9b6284ad5b5b326346bd88ab83479d3484317f8c3e787b92f754be13e2" },
     Scenario { name: "03.MES", sha256: "b564352d2601993fef65b0045eff9316d59fbd6af09e9a76223bacd5e0705414" },
+    Scenario { name: "03_02.MES", sha256: "2e74a3d910d82e6247aa5bcc7450cbb59e6a47fc594dace700ca0a5129582823" },
+    Scenario { name: "03_03.MES", sha256: "b2cba792f67540cbd10fc81ec99e5263e003c49afcebc64c61021001097545e0" },
+    Scenario { name: "03_03_103.MES", sha256: "cd4d4dbcac2863cf8252250b43c62973c6bd596063ecdce0a8027d2e0afa4f42" },
+    Scenario { name: "03_03_A-3.MES", sha256: "ce2b67fe725948f4498e3ef293571ff26953149f395ac7fa741c4b11ca5d1d9a" },
+    Scenario { name: "03_03_B-3.MES", sha256: "bca0e9b5800d19a460d825dbefd8ee4319fcb85080358afd60d902d45fb35a91" },
+    Scenario { name: "03_03_C-3.MES", sha256: "b5bad1afb793f20cdbe99df7ec9575450bb060e396721648f9a366e46996141b" },
+    Scenario { name: "03_03_D-3.MES", sha256: "4c3439fd6b19ea7050d5973fe9fe3d5e78aa6712acb8cc1dde3050ce3b56c56c" },
+    Scenario { name: "03_04.MES", sha256: "0401a89c00d66f31c46cbfe446e1d08447e3120ea5c11a9d80ad0ab1aae3424c" },
+    Scenario { name: "04.MES", sha256: "00f525c46638cf4e210a70f0b5a8d49c42f6b0776e6b972c0d572e3bad4ea183" },
 ];
 
 pub(crate) fn admitted(name: &str) -> bool {
