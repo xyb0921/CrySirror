@@ -154,7 +154,7 @@ impl Sound {
         self.bgm(host, client, page.scene.music)?;
         let voice = page.voice.as_deref().filter(|_| start != SpeechStart::Skipped);
         if settings.stop_voice || start == SpeechStart::Restored || voice.is_some() {
-            self.voice(host, client, voice, false, settings)?;
+            self.voice(host, client, voice, settings)?;
         }
         if start == SpeechStart::Restored || page.stop_effect {
             self.stop(host, client, 2)?;
@@ -218,14 +218,13 @@ impl Sound {
         host: &mut dyn HostServices,
         client: ClientId,
         path: Option<&str>,
-        repeat: bool,
         settings: &super::settings::Settings,
     ) -> Result<()> {
         self.stop(host, client, 1)?;
         if let Some(path) = path {
             self.actor = voice_actor(path);
             self.gain[1] = Some(settings.gain(1, self.actor));
-            self.start(host, client, 1, path, repeat)?;
+            self.start(host, client, 1, path, false)?;
         }
         Ok(())
     }
@@ -326,6 +325,9 @@ mod tests {
             self.starts.push(parameters.gain);
             Ok(self.starts.len() as u64)
         }
+        fn audio_info(&self, _: ClientId, _: u32) -> HostResult<Option<AudioPlaybackInfo>> {
+            Ok(None)
+        }
         fn release_audio(&mut self, _: ClientId, ticket: u64) -> HostResult<()> {
             self.released.push(ticket);
             Ok(())
@@ -349,6 +351,26 @@ mod tests {
         assert_eq!((whole.loop_start, whole.loop_end, whole.loop_passes), (0, None, None));
         Ok(())
     }
+    #[test]
+    fn story_replay_arms_one_retained_voice_without_restarting_it_on_each_poll() -> Result<()> {
+        use crate::play::{Play, Screen};
+        let mut host = AudioHost::default();
+        let mut play = Play::default();
+        play.screen = Screen::Story;
+        play.voice_repeat = true;
+        let pages = [crate::story::Page {
+            scene: Default::default(), voice: Some("silky/voice/test.ogg".into()),
+            effect: None, stop_effect: false, lip_curve: None, mouth: Vec::new(),
+            pc: 0, text: String::new(), speaker: None,
+        }];
+        play.update_dialogue_voice(&mut host, ClientId(1), &pages)?;
+        play.update_dialogue_voice(&mut host, ClientId(1), &pages)?;
+        assert!(play.sound.stream.is_some());
+        assert_eq!(host.starts.len(), 1);
+        assert!(host.released.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn skipped_recall_dialogue_preserves_music_effects_and_the_click_end_voice_policy() -> Result<()> {
         let mut host = AudioHost::default();
@@ -385,7 +407,7 @@ mod tests {
         settings.audible[5] = false;
         sound.update_gains(&mut host, client, &settings)?;
         for path in ["silky/voice/KT_B0000.OGG", "silky/voice/KT_A0000.OGG"] {
-            sound.voice(&mut host, client, Some(path), false, &settings)?;
+            sound.voice(&mut host, client, Some(path), &settings)?;
             sound.update_gains(&mut host, client, &settings)?;
         }
         assert_eq!(host.released, [1]);

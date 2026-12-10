@@ -317,9 +317,9 @@ impl Play {
         }
         match &room.wait {
             Wait::PlayVoice(path) => {
-                self.sound.voice(host, client, Some(path), false, &self.settings)?;
+                self.sound.voice(host, client, Some(path), &self.settings)?;
             }
-            Wait::StopVoice => self.sound.voice(host, client, None, false, &self.settings)?,
+            Wait::StopVoice => self.sound.voice(host, client, None, &self.settings)?,
             Wait::PlayEffect { lane, path } => self.sound.room_effect(host, client, *lane, path)?,
             Wait::StopEffect { lane, fade_steps } => {
                 self.sound

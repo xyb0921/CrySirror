@@ -87,7 +87,7 @@ impl Sound {
             if let Some(path) = repeat
                 && !self.voice_busy(host, client)?
             {
-                self.voice(host, client, Some(path), false, settings)?;
+                self.voice(host, client, Some(path), settings)?;
             }
             return Ok(());
         };

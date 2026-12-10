@@ -331,6 +331,23 @@ impl Play {
         self.recall_ramp = Some(crate::dynamic_cg::OpacityRamp::present(pc));
     }
 
+    pub(super) fn update_dialogue_voice(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        opening: &[super::story::Page],
+    ) -> Result<()> {
+        let page = match self.screen {
+            Screen::Story => opening.get(self.page),
+            Screen::Recall => self.recall_pages.get(self.recall_at),
+            Screen::Investigation => self.room.as_ref().and_then(|room| room.page.as_ref()),
+            _ => None,
+        };
+        let repeat = page.filter(|_| self.voice_repeat && self.settings.audible[3])
+            .and_then(|page| page.voice.as_deref());
+        self.sound.update_voice(host, client, repeat, &self.settings)
+    }
+
     fn next_recall_message(&mut self, host: &mut dyn HostServices, client: ClientId, now: u64, skip: bool) -> Result<()> {
         if self.recall_at + 1 == self.recall_pages.len() {
             self.sound.silence_speech(host, client)?;
@@ -874,7 +891,7 @@ impl Play {
                 }
                 let room=self.room.as_ref().unwrap();
                 if room.page.is_none() && (last_screen != self.screen || self.dirty) {
-                    self.sound.voice(host, client, None, false, &self.settings)?;
+                    self.sound.voice(host, client, None, &self.settings)?;
                 }
                 self.sound.bgm(host,client,room.scene.music)?;
             }
@@ -885,7 +902,7 @@ impl Play {
             _ => {}
         }
         if matches!(last_screen, Screen::Story | Screen::Recall) && self.screen != last_screen && self.voice_repeat {
-            self.sound.voice(host, client, None, false, &self.settings)?;
+            self.sound.voice(host, client, None, &self.settings)?;
             self.voice_repeat = false;
         }
         self.message_faces.update(
@@ -969,9 +986,7 @@ impl Play {
                 self.dirty |= room.tick_voice_track(now)?;
             }
         }
-        let repeat = (self.screen == Screen::Recall && self.voice_repeat && self.settings.audible[3])
-            .then(|| self.recall_pages[self.recall_at].voice.as_deref()).flatten();
-        self.sound.update_voice(host, client, repeat, &self.settings)?;
+        self.update_dialogue_voice(host, client, &title.opening.pages)?;
 
         if self.dirty {
             title.room_maps.sync_highlight(&mut self.room_highlight,
@@ -1148,7 +1163,7 @@ impl Play {
             }
             Screen::Backlog => {
                 if back || click && x >= 1030 && y >= 666 {
-                    self.sound.voice(host, client, None, false, &self.settings)?;
+                    self.sound.voice(host, client, None, &self.settings)?;
                     self.back(now);
                 } else if input.buttons_pressed & (buttons::WHEEL_UP | buttons::UP) != 0
                     || click && (65..190).contains(&x) && y >= 666
@@ -1174,7 +1189,7 @@ impl Play {
                             };
                             self.request(action, 8);
                         } else if let Some(path) = self.log_line(title, index).and_then(|(_, _, voice)| voice).map(str::to_owned) {
-                            self.sound.voice(host, client, Some(&path), false, &self.settings)?;
+                            self.sound.voice(host, client, Some(&path), &self.settings)?;
                         }
                     }
                 }
@@ -1309,7 +1324,7 @@ impl Play {
                         && self.settings.auto_read_due(&page.text, now.saturating_sub(self.entered))
                         && !self.sound.voice_busy(host,client)? {
                     if self.voice_repeat {
-                        self.sound.voice(host, client, None, false, &self.settings)?;
+                        self.sound.voice(host, client, None, &self.settings)?;
                         self.voice_repeat = false;
                     }
                     if !skipping && self.settings.cg_animation && self.portrait.active().is_some()
@@ -1559,13 +1574,6 @@ impl Play {
             Button::Voice => {
                 self.forward = Forward::Manual;
                 self.voice_repeat = !self.voice_repeat;
-                if self.screen != Screen::Recall {
-                    let page = if self.screen == Screen::Investigation {
-                        self.room.as_ref().and_then(|r|r.page.as_ref())
-                    } else {title.opening.pages.get(self.page)};
-                    let path = page.filter(|_|self.voice_repeat).and_then(|p|p.voice.as_deref());
-                    self.sound.voice(host, client, path, self.voice_repeat, &self.settings)?;
-                }
             }
             Button::Jump => {
                 let mut dest = self.page;
@@ -1586,7 +1594,7 @@ impl Play {
             }
             Button::Auto | Button::Read | Button::All => {
                 if self.voice_repeat {
-                    self.sound.voice(host, client, None, false, &self.settings)?;
+                    self.sound.voice(host, client, None, &self.settings)?;
                     self.voice_repeat = false;
                 }
                 let mode = match button {
