@@ -105,7 +105,9 @@ fn delayed_surface_fades_once_per_frame_and_survives_cold_restore() -> Result<()
             assert!(!r.tick_voice_track(90_005)?);
         }
     }
+    assert!(r.gallery_requests.is_empty());
     assert!(r.tick_voice_track(90_040)?);
+    assert_eq!(r.gallery_requests, ["silky/layer/NEW.AKB"]);
     assert_eq!(r.scene.background, "silky/layer/NEW.AKB");
     assert_eq!(layer(&r), None);
     cold(&mut r, &data)?;

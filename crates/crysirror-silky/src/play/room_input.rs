@@ -111,6 +111,27 @@ impl Play {
         let Some(room) = self.room.as_ref() else {
             return Ok(());
         };
+        if let Wait::MovieOpen(path) = &room.wait {
+            let storage = host.storage(client)?;
+            let path = path.clone();
+            self.io = Some(pool.spawn(move |cancel| {
+                cancel.check()?;
+                Ok(Completion::RoomMovie(super::room_movie::open(storage.as_ref(), &path)?))
+            })?);
+            return Ok(());
+        }
+        if room.wait == Wait::MovieWait {
+            if let Some(answer) = self.movie_result(host, client, input)? {
+                self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, Some(answer))?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            return Ok(());
+        }
+        if room.wait == Wait::MovieClose {
+            host.media_request(client, crysirror_core::service::MediaRequest::Remove { id: super::room_movie::ID })?;
+            self.movie_surface = None;
+            self.movie_visible = false;
+        }
         if let Wait::LoadModule(path) = &room.wait {
             let storage = host.storage(client)?;
             let path = path.clone();
@@ -197,6 +218,9 @@ impl Play {
             self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
             return self.room_presentation(host, client, pool, now);
         }
+        if room.wait == Wait::DismissNotices {
+            self.room_notices.clear();
+        }
         if room.wait == Wait::ShowNotices {
             self.room_notices
                 .extend(crate::room::notebook::present_notices(&room.notices, now));
@@ -258,6 +282,7 @@ impl Play {
             return self.room_presentation(host, client, pool, now);
         }
         match &room.wait {
+            Wait::StopVoice => self.sound.voice(host, client, None, false)?,
             Wait::PlayEffect { lane, path } => self.sound.room_effect(host, client, *lane, path)?,
             Wait::StopEffect { lane, fade_steps } => {
                 self.sound
@@ -280,13 +305,19 @@ impl Play {
             Wait::Cover { .. }
             | Wait::Delay(_)
             | Wait::PlayEffect { .. }
+            | Wait::StopVoice
             | Wait::StopEffect { .. }
+            | Wait::DismissNotices
+            | Wait::MovieClose | Wait::MovieSetting
+            | Wait::NoticesActive
             | Wait::ShowNotices
             | Wait::NotebookHint
             | Wait::AutoRead | Wait::CgAnimation => {
                 let answer = match room.wait {
                     Wait::AutoRead => Some(i32::from(self.settings.auto)),
                     Wait::CgAnimation => Some(i32::from(self.settings.cg_animation)),
+                    Wait::MovieSetting => Some(i32::from(self.settings.movies)),
+                    Wait::NoticesActive => Some(i32::from(!self.room_notices.is_empty())),
                     _ => None,
                 };
                 self.room

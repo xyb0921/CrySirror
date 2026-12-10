@@ -13,6 +13,7 @@ pub(crate) use message_face::MessageFace;
 mod highlight;
 pub(crate) mod notebook;
 mod surface;
+pub(crate) mod soot;
 pub(crate) use surface::{read_rule, RuleMask};
 mod voice;
 pub(crate) use highlight::ActiveHighlight;
@@ -169,12 +170,19 @@ pub(crate) enum Wait {
     Delay(u32),
     PlayEffect { lane: u8, path: String },
     StopEffect { lane: u8, fade_steps: Option<u32> },
+    StopVoice,
+    MovieSetting,
+    MovieOpen(String),
+    MovieWait,
+    MovieClose,
     AutoRead,
     CgAnimation,
     ClearStandingCache,
     CgLoad,
     CgTransition,
     ShowNotices,
+    NoticesActive,
+    DismissNotices,
     NotebookHint,
     LoadCutInSurface(String),
     PrepareCutInLayer(String),
@@ -230,6 +238,10 @@ pub(crate) struct Room {
     speaker: Option<String>,
     voice: Option<String>,
     lip_curve: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retained_lip_curve: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retained_lip_banks: Option<[String; 2]>,
     #[serde(default)]
     pub(crate) voice_track: Option<VoiceTrack>,
     model: Option<(i32, crate::story::StandingModels)>,
@@ -249,6 +261,12 @@ pub(crate) struct Room {
     pub(crate) cut_in_layer_bounds: Option<[u32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cut_in_layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) soot: Option<soot::Soot>,
+    #[serde(skip)]
+    pub(crate) gallery_requests: Vec<String>,
+    #[serde(skip)]
+    pub(crate) scene_skip: bool,
     pending_background: Option<String>,
     staged_background: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -350,19 +368,26 @@ impl Room {
             Wait::Surface => "rule_wipe",
             Wait::RevealStrip { .. } => "reveal_strip",
             Wait::PlayEffect { .. } | Wait::StopEffect { .. } => "sound_effect",
+            Wait::StopVoice => "voice_stop",
+            Wait::MovieSetting => "movie_setting",
+            Wait::MovieOpen(_) => "movie_open",
+            Wait::MovieWait => "movie",
+            Wait::MovieClose => "movie_close",
             Wait::AutoRead => "auto_read_setting",
             Wait::ClearStandingCache => "clear_standing_preloads",
             Wait::CgAnimation => "cg_animation_setting",
             Wait::CgLoad => "cg_model_load",
             Wait::CgTransition => "cg_transition",
             Wait::ShowNotices => "show_notices",
+            Wait::NoticesActive => "notices_active",
+            Wait::DismissNotices => "dismiss_notices",
             Wait::NotebookHint => "notebook_hint",
             Wait::LoadCutInSurface(_) | Wait::PrepareCutInLayer(_) => "cut_in_load",
             Wait::CutIn { .. } => "cut_in_slide",
             Wait::MessageFaceLoad => "message_portrait_load",
             Wait::MessageFaceFade { .. } => "message_portrait_fade",
         };
-        serde_json::json!({
+        let mut state = serde_json::json!({
             "module":self.vm.module_name(script,library), "pc":self.vm.pc, "label":self.vm.label,
             "wait":wait, "dynamic_cg":self.cg, "hover":self.hover, "flags_100_106":(100..=106).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
             "flags_110_113":(110..=113).map(|i|self.vm.vars.byte(i)).collect::<Vec<_>>(),
@@ -381,7 +406,17 @@ impl Room {
                 "outgoing_alpha":c.channel(255,0),"incoming_alpha":c.channel(0,255),
                 "outgoing_rgb":c.channel(128,255),"incoming_rgb":c.channel(255,128)
             }))
-        })
+        });
+        if let Some(soot) = &self.soot {
+            state["surface_particles"] = serde_json::json!({
+                "style":soot.style,"ticks":soot.ticks,
+                "sprites":soot.sprites().collect::<Vec<_>>(),
+                "transition":self.surface_tween().map(|(asset, t)| serde_json::json!({
+                    "asset":asset, "rule":t.rule, "offset":t.offset(), "opacity":t.opacity()
+                })),
+            });
+        }
+        state
     }
     pub(crate) fn enter(
         script: &Module,
@@ -408,6 +443,8 @@ impl Room {
             speaker: None,
             voice: None,
             lip_curve: None,
+            retained_lip_curve: None,
+            retained_lip_banks: None,
             voice_track: None,
             model: None,
             standing_change: None,
@@ -418,7 +455,10 @@ impl Room {
             cut_in_surface_bounds: None,
             cut_in_layer_bounds: None,
             cut_in_layer: None,
+            soot: None,
             pending_background: None,
+            gallery_requests: Vec::new(),
+            scene_skip: false,
             staged_background: None,
             revealed_strips: Vec::new(),
             surface: Default::default(),
@@ -476,7 +516,7 @@ impl Room {
                 self.outgoing_face = None;
                 2
             }
-            (Wait::ShowNotices | Wait::NotebookHint, None) => 2,
+            (Wait::ShowNotices | Wait::DismissNotices | Wait::NotebookHint, None) => 2,
             (Wait::Cover { rgb, reveal, steps, step }, None) if steps == step => {
                 self.cover = (!reveal).then_some(*rgb);
                 if *reveal { 2 } else { 3 }
@@ -487,11 +527,14 @@ impl Room {
                 self.revealed_strips.push((source, mask.rect));
                 8
             }
-            (Wait::Delay(_), None) => 2,
+            (Wait::Delay(_) | Wait::StopVoice, None) => 2,
             (Wait::Surface, None) if self.surface_tween().is_some_and(|(_, t)| t.done()) => 3,
             (Wait::PlayEffect { .. } | Wait::StopEffect { fade_steps: Some(_), .. }, None) => 3,
             (Wait::StopEffect { fade_steps: None, .. }, None) => 2,
-            (Wait::AutoRead | Wait::CgAnimation, Some(0 | 1)) => 3,
+            (Wait::AutoRead | Wait::CgAnimation | Wait::MovieSetting, Some(0 | 1)) => 3,
+            (Wait::MovieOpen(_), None) => 2,
+            (Wait::MovieWait, Some(0 | 1)) | (Wait::MovieClose, None) => 1,
+            (Wait::NoticesActive, Some(0 | 1)) => 2,
             (Wait::ClearStandingCache, None) => 2,
             (Wait::CgLoad, None) => 3,
             (Wait::CgTransition, None) => self.cg.finish_transition()?,
@@ -590,8 +633,18 @@ impl Room {
                             self.wait = Wait::Hotspot { member, count };
                             return Ok(());
                         }
+                        (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/Movie/Play" => {
+                            self.wait = Wait::MovieSetting;
+                            return Ok(());
+                        }
+                        (23, [Bytes(file), Int(0)]) => {
+                            self.wait = Wait::MovieOpen(resource(file, "movie", ".VSD")?);
+                            return Ok(());
+                        }
+                        (23, [Int(3)]) => { self.wait = Wait::MovieWait; return Ok(()); }
+                        (23, [Int(2)]) => { self.wait = Wait::MovieClose; return Ok(()); }
                         (25, [Int(default), Bytes(key), Int(0)]) if key == b"/Config/SceneSkip" => {
-                            result = Some(Int(*default))
+                            result = Some(Int(if self.scene_skip { 1 } else { *default }))
                         }
                         (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/IsEmote_CG" => {
                             self.wait = Wait::CgAnimation;
@@ -630,6 +683,14 @@ impl Room {
                         (29, [Int(10), Int(10)]) => {
                             self.page = None;
                             self.last_page = None;
+                        }
+                        (29, [Int(2), Int(44)]) => {
+                            self.wait = Wait::DismissNotices;
+                            return Ok(());
+                        }
+                        (29, [Int(4), Int(44)]) => {
+                            self.wait = Wait::NoticesActive;
+                            return Ok(());
                         }
                         (29, [Int(3), Int(44)]) => self.notices.clear(),
                         (29, [Bytes(text), Int(0), Int(44)]) => {
@@ -818,10 +879,17 @@ impl Room {
                         (29, [Bytes(name), Int(11)]) => {
                             self.speaker = Some(crate::story::decode(name, false)?)
                         }
-                        (29, [Int(0), Int(0), Int(1001)]) => bail!(
-                            "{}:{:#x} label {:?}: unsupported surface soot emitter (29/1001 start, mode 0)",
-                            self.vm.module_name(script, library), self.vm.pc, self.vm.label
-                        ),
+                        (29, [Int(kind @ (0 | 1 | 4)), Int(0), Int(1001)]) => {
+                            let style = match kind {
+                                0 => soot::SootStyle::StillAir,
+                                1 => soot::SootStyle::Draft,
+                                _ => soot::SootStyle::Pale,
+                            };
+                            if !self.scene_skip { self.soot = Some(soot::Soot::start(style)?); }
+                        }
+                        (29, [Int(1 | 2), Int(1001)]) => {
+                            self.soot = None;
+                        }
                         (29, [Int(hold), Int(frames), Int(rule), Int(h), Int(w), Int(y), Int(x), Int(1000)]) => {
                             let mask = RuleMask { index: u16::try_from(*rule)?,
                                 rect: [u32::try_from(*x)?, u32::try_from(*y)?, u32::try_from(*w)?, u32::try_from(*h)?] };
@@ -832,7 +900,9 @@ impl Room {
                             return Ok(());
                         }
                         (29, [Bytes(file), Int(0), Int(12)]) => {
-                            self.pending_background = Some(resource(file, "layer", ".AKB")?)
+                            let image = resource(file, "layer", ".AKB")?;
+                            self.gallery_requests.push(image.clone());
+                            self.pending_background = Some(image);
                         }
                         // Finish the background preparation. In this path its full
                         // surface has already been copied by 19/3 under the cover.
@@ -868,6 +938,7 @@ impl Room {
                             ],
                         ) => {
                             ensure!((0..4).contains(plane), "invalid standing plane");
+                            self.standing_change = None;
                             replaced_standing = self.scene.portrait.as_ref().map(|_| self.scene.clone());
                             let model = crate::story::StandingModels::new([
                                 resource(first, "data", ".PSB")?,
@@ -925,6 +996,10 @@ impl Room {
                             }
                         }
                         (29, [Int(31), Int(40)]) => {
+                            if !self.retained_curve_applies() {
+                                self.retained_lip_curve = None;
+                                self.retained_lip_banks = None;
+                            }
                             self.wait = Wait::ClearStandingCache;
                             return Ok(());
                         }
@@ -935,16 +1010,29 @@ impl Room {
                         }
                         (29, [Int(_duration), Int(plane), Int(3), Int(40)]) => {
                             if self.model.as_ref().is_some_and(|(p, _)| p == plane) {
-                                self.model = None;
-                                self.scene.portrait = None;
+                                self.retire_standing();
                             }
                         }
                         (29, [Int(_duration), Int(4), Int(40)]) => {
-                            self.model = None;
-                            self.scene.portrait = None;
+                            self.retire_standing();
                         }
                         (29, [Bytes(file), Int(16), Int(40)]) => {
-                            self.lip_curve = Some(resource(file, "data", ".CSV")?)
+                            let curve = resource(file, "data", ".CSV")?;
+                            self.retained_lip_curve = Some(curve.clone());
+                            self.retained_lip_banks = self.model.as_ref().map(|(_, model)| model.banks().clone());
+                            self.lip_curve = Some(curve);
+                        }
+                        (29, [Int(21), Int(40)]) => {
+                            // The standing, message and CG controllers rewind their
+                            // loaded face_talk arrays to sample zero. No CSV is read
+                            // from the script stack by this operation.
+                            self.lip_curve = self.retained_lip_curve.as_ref()
+                                .filter(|_| self.retained_curve_applies()).cloned();
+                        }
+                        (18, [Int(0), Int(2)]) => {
+                            self.voice = None;
+                            self.wait = Wait::StopVoice;
+                            return Ok(());
                         }
                         (18, [Int(0), Bytes(member), Int(5)]) => {
                             self.voice = Some(resource(member, "voice", ".OGG")?)
@@ -1017,6 +1105,17 @@ impl Room {
         }
         self.activate(Some(std::sync::Arc::new(module)), opening);
         self.drive(opening, library)
+    }
+
+    fn retire_standing(&mut self) {
+        self.model = None;
+        self.scene.portrait = None;
+        self.standing_change = None;
+    }
+
+    fn retained_curve_applies(&self) -> bool {
+        self.retained_lip_banks.as_ref().is_some_and(|banks|
+            self.model.as_ref().is_some_and(|(_, model)| model.uses(banks)))
     }
 
     fn activate(&mut self, loaded: Option<std::sync::Arc<Module>>, opening: &Module) {

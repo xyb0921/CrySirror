@@ -154,7 +154,7 @@ impl View {
     fn pic(&mut self, id: u32, r: Rect, asset: &str) {
         self.layer(id, r, json!({"kind":"image","asset":asset}), None);
     }
-    fn room_images(&mut self, room: &crate::room::Room) {
+    fn room_images(&mut self, room: &crate::room::Room, overlay: Option<&str>) {
         if let Some((asset, alpha)) = room.voice_track.as_ref().and_then(|track| track.background_layer()) {
             if room.surface_behind_standing {
                 self.0.get_mut(&20).unwrap()["layer"]["order"] = json!([19, 0]);
@@ -165,6 +165,23 @@ impl View {
             layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
         }
         self.cut_in(room);
+        if let Some(effect) = &room.soot {
+            if let Some(path) = overlay.filter(|_| effect.style == crate::room::soot::SootStyle::Draft) {
+                let layer = &mut self.layer(640, FULL, json!({"kind":"image","asset":path}), None)["layer"];
+                layer["order"] = json!([21, 1]);
+                layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+            }
+            for (slot, [x, y], alpha) in effect.sprites().filter(|(_, _, alpha)| *alpha != 0) {
+                let row = if effect.style == crate::room::soot::SootStyle::Pale { 0.5 } else { 0.0 };
+                let layer = &mut self.layer(512 + slot as u32, [0, 0, 8, 8],
+                    json!({"kind":"image","asset":"silky/layer/SOOT.AKB"}),
+                    Some([0.0, row, 1.0, row + 0.5]))["layer"];
+                layer["rect"] = json!([x, y, 8, 8]);
+                layer["order"] = json!([21, 2 + slot as i32]);
+                layer["opacity"] = json!(alpha);
+                layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+            }
+        }
     }
     fn cut_in(&mut self, room: &crate::room::Room) {
         let Some((asset, [left, top, width, height])) = room.cut_in_layer.as_ref().zip(room.cut_in_layer_bounds) else { return };
@@ -361,7 +378,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             let page = if let Some(page)=room_page {page} else if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
             v.pic(20, FULL, &page.scene.background);
             if room_page.is_some() && let Some(room) = &p.room {
-                v.room_images(room);
+                v.room_images(room, p.soot_overlay_path());
             }
             if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
                 return v.0;
@@ -526,8 +543,12 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
         }
         Screen::Investigation => {
             let Some(room)=p.room.as_ref() else {return v.0;};
+            if let Some(path) = &p.movie_surface {
+                if p.movie_visible { v.pic(20, FULL, path); } else { v.panel(20, FULL, [0, 0, 0, 255]); }
+                return v.0;
+            }
             v.pic(20, FULL, &room.scene.background);
-            v.room_images(room);
+            v.room_images(room, p.soot_overlay_path());
             for (index, (asset, rect)) in room.revealed_strips.iter().enumerate() {
                 let layer = v.surface_region(200 + index as u32, asset, *rect);
                 layer["order"] = json!([20, 2 + index as u32]);

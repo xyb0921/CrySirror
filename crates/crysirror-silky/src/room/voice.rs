@@ -142,6 +142,7 @@ impl VoiceTrack {
                 if *alpha < 255 {
                     return Ok(());
                 }
+                room.gallery_requests.push(asset.clone());
                 room.scene.background = asset.clone();
                 room.revealed_strips.clear();
                 self.fades.remove(&i);

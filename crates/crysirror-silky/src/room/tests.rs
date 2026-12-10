@@ -4,6 +4,7 @@ use crate::story::Scene;
 pub(super) mod message_services;
 mod apartment;
 mod chapter_two;
+mod chapter_end;
 
 #[test]
 #[ignore = "requires installed Kimaten scripts"]

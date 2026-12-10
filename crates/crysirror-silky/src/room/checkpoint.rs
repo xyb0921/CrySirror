@@ -88,6 +88,7 @@ impl Room {
     /// Called on detached state. No input is acknowledged and no sound is dispatched here.
     pub(crate) fn validate(&self, scenario: &Module, library: &Library) -> Result<()> {
         use Value::{Bytes, Int};
+        if let Some(soot) = &self.soot { soot.validate()?; }
         self.vm.validate_callers(scenario, library, &self.scenario)?;
         let scenario = self.loaded_module.as_deref().unwrap_or(scenario);
         ensure!(
@@ -175,7 +176,7 @@ impl Room {
         if let Some(path) = &self.voice {
             check_asset(path, "voice", ".OGG")?;
         }
-        if let Some(path) = &self.lip_curve {
+        for path in self.lip_curve.iter().chain(&self.retained_lip_curve) {
             check_asset(path, "data", ".CSV")?;
         }
         ensure!(

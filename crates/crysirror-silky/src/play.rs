@@ -19,6 +19,9 @@ mod scenario_reads;
 use scenario_reads::ScenarioReads;
 mod room_cg;
 mod room_input;
+mod room_movie;
+mod soot_seeds;
+mod soot_overlay;
 mod room_standing;
 mod message_face;
 
@@ -111,6 +114,7 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
     })
 }
 enum Completion {
+    RoomMovie(std::sync::Arc<dyn crysirror_core::service::AssetReader>),
     RoomRule(crate::room::RuleMask, std::sync::Arc<crysirror_core::image_processing::RgbaImage>),
     RoomModule(crate::mes::Module),
     RoomVoice(crate::room::VoiceTrack),
@@ -119,6 +123,7 @@ enum Completion {
     RoomCutInReady(String, [u32; 4]),
     RecallMenu(crate::dynamic_cg::Menu),
     RecallGrants(u8),
+    GalleryGrants(Vec<usize>),
     ScenarioLineRead(String, i32),
     RecallPages(crate::dynamic_cg::Segment),
     GalleryOpened(crate::gallery::Seen),
@@ -176,7 +181,12 @@ pub struct Play {
     read_dirty: bool,
     pub(crate) scenario_reads: ScenarioReads,
     saved_recall_grants: u8,
+    saved_gallery_grants: crate::gallery::Seen,
     read_task: Option<Task<()>>,
+    soot_seeds: soot_seeds::SootSeeds,
+    soot_overlay: soot_overlay::SootOverlay,
+    pub(crate) movie_surface: Option<String>,
+    pub(crate) movie_visible: bool,
     pub forward: Forward,
     pub quick: Vec<usize>,
     pub history: Vec<usize>,
@@ -239,7 +249,12 @@ impl Default for Play {
             read_dirty: false,
             scenario_reads: ScenarioReads::default(),
             saved_recall_grants: 0,
+            saved_gallery_grants: Default::default(),
             read_task: None,
+            soot_seeds: Default::default(),
+            soot_overlay: Default::default(),
+            movie_surface: None,
+            movie_visible: false,
             forward: Forward::Manual,
             quick: Vec::new(),
             history: Vec::new(),
@@ -529,6 +544,17 @@ impl Play {
                 let uploaded = host.publish_image_resource(client, 0x534b0001, image)?;
                 self.room_rule = Some((rule, uploaded.path.relative().to_owned()));
             }
+            Ok(Completion::RoomMovie(reader)) => {
+                ensure!(self.movie_surface.is_none() && matches!(self.room.as_ref().map(|r| &r.wait),
+                    Some(crate::room::Wait::MovieOpen(_))), "lost movie start");
+                let surface = host.media_reader(client, room_movie::ID, reader,
+                    crysirror_core::service::MediaSourceOptions { looping: false, audio: true,
+                        gain: self.settings.gain(0, 0) })?;
+                self.movie_surface = Some(surface.relative().to_owned());
+                self.movie_visible = false;
+                self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
             Ok(Completion::RoomModule(module)) => {
                 self.room.as_mut().context("lost scenario transfer")?.module_loaded(&title.opening.script, &title.library, module)?;
                 self.room_presentation(host, client, pool, now)?;
@@ -547,6 +573,9 @@ impl Play {
                 self.scenario_reads.mark(name, label);
                 room.reply(&title.opening.script, &title.library, None)?;
                 self.room_presentation(host, client, pool, now)?;
+            }
+            Ok(Completion::GalleryGrants(grants)) => {
+                for index in grants { self.saved_gallery_grants.mark(index); }
             }
             Ok(Completion::RecallGrants(grants)) => self.saved_recall_grants |= grants,
             Ok(Completion::RecallMenu(menu)) => {
@@ -717,6 +746,10 @@ impl Play {
         self.next_skip = now.saturating_add(220 - 2 * u64::from(self.settings.skip_speed));
         Ok(())
     }
+    pub(crate) fn soot_overlay_path(&self) -> Option<&str> {
+        self.soot_overlay.path.as_deref()
+    }
+
     pub fn tick(
         &mut self,
         title: &Title,
@@ -726,11 +759,26 @@ impl Play {
         input: InputFrame,
     ) -> Result<()> {
         let now = host.now_ms();
+        if let Some(room) = &mut self.room { room.scene_skip = self.settings.scene_skip; }
         let notices = self.room_notices.len();
         self.room_notices.retain(|notice| notice.until > now);
         self.dirty |= self.room_notices.len() != notices;
         let skip_cg = input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip
             || self.forward == Forward::All;
+        if self.room.as_ref().and_then(|room| room.soot.as_ref()).and_then(|effect| effect.overlay_phases()).is_none() {
+            self.dirty |= self.soot_overlay.clear();
+        }
+        if let Some(effect) = self.room.as_mut().and_then(|room| room.soot.as_mut()) {
+            if matches!(self.screen, Screen::Investigation | Screen::Story) {
+                let ready = match effect.overlay_phases() {
+                    Some(phase) => self.soot_overlay.prepare(host, client, pool, phase)?,
+                    None => true,
+                };
+                if ready { self.dirty |= self.soot_seeds.step(host, client, effect)?; }
+            }
+        } else {
+            self.soot_seeds = Default::default();
+        }
         self.persist_read(host, client, pool)?;
         self.sound.poll(host, client)?;
         self.sound.update_gains(host, client, &self.settings)?;
@@ -754,6 +802,26 @@ impl Play {
                     cancel.check()?;
                     crate::dynamic_cg::save_grants(storage.as_ref(), &flags, grants)?;
                     Ok(Completion::RecallGrants(grants))
+                })?);
+            }
+        }
+        if self.io.is_none() && let Some(room) = &mut self.room {
+            let mut indices = Vec::new();
+            for path in room.gallery_requests.drain(..) {
+                if let Some(index) = title.gallery.images.iter().position(|image| image == &path)
+                    && !self.saved_gallery_grants.has(index) && !indices.contains(&index)
+                {
+                    indices.push(index);
+                }
+            }
+            if !indices.is_empty() {
+                let storage = host.storage(client)?;
+                self.io = Some(pool.spawn(move |cancel| {
+                    for &index in &indices {
+                        cancel.check()?;
+                        crate::gallery::Seen::store(storage.as_ref(), index)?;
+                    }
+                    Ok(Completion::GalleryGrants(indices))
                 })?);
             }
         }
@@ -911,6 +979,7 @@ impl Play {
                 host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":ops}))?)?;
             }
             self.drawn = next;
+            self.soot_overlay.retire(host, client)?;
             let requested = self.room.as_ref().and_then(|room| room.requested_rule()).map(|(mask, _)| mask);
             if self.room_rule.as_ref().is_some_and(|(mask, _)| Some(*mask) != requested)
                 && let Some((_, path)) = self.room_rule.take() {
