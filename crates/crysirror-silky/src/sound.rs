@@ -1,8 +1,10 @@
 //! MES library 13 and audio syscalls 15 / 16 / 18 use separate native channels.
+mod stream_voice;
+
 use anyhow::{Result, bail};
 use crysirror_core::{
     path::{Mount, VfsPath},
-    service::{AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, HostServices},
+    service::{AudioAsset, AudioParameters, AudioPlaybackInfo, AudioPreparePhase, AudioRequest, HostServices},
     state::ClientId,
 };
 
@@ -12,6 +14,7 @@ pub struct Sound {
     pub music: Option<u8>,
     gain: [Option<f32>; 7],
     actor: usize,
+    stream: Option<stream_voice::StreamVoice>,
     pub prepared: [u64; 3],
 }
 
@@ -43,6 +46,7 @@ impl Sound {
         client: ClientId,
         channel: usize,
     ) -> Result<()> {
+        if channel == 1 { self.cancel_stream(host, client)?; }
         self.retire(host, client, channel)?;
         host.submit_audio(
             client,
@@ -62,6 +66,8 @@ impl Sound {
         looping: bool,
     ) -> Result<()> {
         self.retire(host, client, channel)?;
+        let streamed_voice = channel == 1 && !looping && path.rsplit_once('.')
+            .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ogg"));
         let ticket = host.begin_audio(
             client,
             AudioRequest::PlayAsset {
@@ -73,11 +79,13 @@ impl Sound {
                 intro: None,
                 parameters: AudioParameters {
                     looping,
+                    retain_on_finish: streamed_voice,
                     gain: self.gain[channel].unwrap_or(1.),
                     ..Default::default()
                 },
             },
         )?;
+        if streamed_voice { self.stream = Some(Default::default()); }
         self.pending[channel] = Some((ticket, path.into()));
         Ok(())
     }
@@ -186,9 +194,6 @@ impl Sound {
             self.start(host, client, 1, path, repeat)?;
         }
         Ok(())
-    }
-    pub fn voice_busy(&self, host: &mut dyn HostServices, client: ClientId) -> Result<bool> {
-        self.channel_busy(host, client, 1)
     }
     pub(super) fn room_effect_busy(&self, host: &mut dyn HostServices, client: ClientId, lane: u8) -> Result<bool> {
         self.channel_busy(host, client, 2 + usize::from(lane))

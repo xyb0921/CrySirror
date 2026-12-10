@@ -955,14 +955,10 @@ impl Play {
                 self.room_history.publish(room)?;
                 self.dirty |= room.tick_voice_track(now)?;
             }
-        } else if self.screen == Screen::Recall && self.voice_repeat && self.settings.audible[3]
-            && !self.sound.voice_busy(host, client)?
-            && let Some(path) = self.recall_pages[self.recall_at].voice.as_deref()
-        {
-            // The native message controller tests the voice channel on update
-            // and dispatches a fresh one-shot only after the prior clip ends.
-            self.sound.voice(host, client, Some(path), false, &self.settings)?;
         }
+        let repeat = (self.screen == Screen::Recall && self.voice_repeat && self.settings.audible[3])
+            .then(|| self.recall_pages[self.recall_at].voice.as_deref()).flatten();
+        self.sound.update_voice(host, client, repeat, &self.settings)?;
 
         if self.dirty {
             title.room_maps.sync_highlight(&mut self.room_highlight,
