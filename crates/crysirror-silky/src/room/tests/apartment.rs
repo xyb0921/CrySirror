@@ -12,6 +12,10 @@ fn installed_apartment_navigation_and_return() -> Result<()> {
     };
     let source = path("KIMATEN_SCENE_SCRIPTS")?;
     let cues = path("KIMATEN_ROOM_CUES")?;
+    let voice_source = |member: &str| {
+        let file = member.strip_prefix("silky/data/").context("bad VO path")?;
+        VoiceTrack::from_bytes(member.to_owned(), &fs::read(cues.join(file))?)
+    };
     let load = |name: &str| crate::profile::scenarios::installed(name, &source);
     let opening = load("01.MES")?;
     let lib = Library::load(Module::parse(
@@ -57,6 +61,9 @@ fn installed_apartment_navigation_and_return() -> Result<()> {
                     assert_eq!(room.navigation_click(Some(1), false, false), None);
                     assert_eq!(room.navigation_click(Some(1), true, true), None);
                 }
+                if room.scenario == "02_03.MES" && room.label() == Some(43) {
+                    assert_eq!(room.scene.background, "silky/layer/BG003_102_01.AKB");
+                }
                 let data = room.checkpoint()?;
                 if let Some(trace) = &trace {
                     use std::io::Write;
@@ -87,6 +94,9 @@ fn installed_apartment_navigation_and_return() -> Result<()> {
                 let mut restored = Room::decode_checkpoint(&data)?;
                 restored.loaded_module = Some(Arc::new(load(&restored.scenario)?));
                 restored.vm.rebind_callers(load)?;
+                if let Some(track) = &mut restored.voice_track {
+                    track.bind_source(voice_source(track.member())?)?;
+                }
                 restored.validate(&opening, &lib)?;
                 assert!(restored.pressed_door.is_none());
                 assert_eq!(restored.checkpoint()?, data);
@@ -130,10 +140,7 @@ fn installed_apartment_navigation_and_return() -> Result<()> {
                     continue;
                 }
                 Wait::LoadVoice(path) => {
-                    let bytes = fs::read(
-                        cues.join(path.strip_prefix("silky/data/").context("bad VO path")?),
-                    )?;
-                    let voice = VoiceTrack::from_bytes(path.clone(), &bytes)?;
+                    let voice = voice_source(path)?;
                     room.voice_loaded(&opening, &lib, voice)?;
                     continue;
                 }
