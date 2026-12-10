@@ -349,6 +349,14 @@ impl OpacityRamp {
         self.opacity()
     }
 
+    // Script-only route fixtures supply one authored update per call.
+    #[cfg(test)]
+    pub(crate) fn advance(&mut self, skip: bool) -> u8 {
+        let mut clock = crate::motion::EffectClock::default();
+        clock.advance(0, self.step, self.steps, false);
+        self.advance_at(&mut clock, if self.step == 0 { 0 } else { 17 }, skip)
+    }
+
     pub(crate) fn opacity(&self) -> u8 {
         let start = i64::from(self.from);
         (start + (i64::from(self.to) - start) * i64::from(self.step) / i64::from(self.steps)) as u8
