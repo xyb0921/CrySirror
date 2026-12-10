@@ -112,12 +112,7 @@ impl Sound {
     ) -> Result<()> {
         self.bgm(host, client, page.scene.music)?;
         if settings.stop_voice || restored || page.voice.is_some() {
-            self.stop(host, client, 1)?;
-        }
-        if let Some(path) = &page.voice {
-            self.actor = voice_actor(path);
-            self.update_gains(host, client, settings)?;
-            self.start(host, client, 1, path, false)?;
+            self.voice(host, client, page.voice.as_deref(), false, settings)?;
         }
         if restored || page.stop_effect {
             self.stop(host, client, 2)?;
@@ -182,10 +177,12 @@ impl Sound {
         client: ClientId,
         path: Option<&str>,
         repeat: bool,
+        settings: &super::settings::Settings,
     ) -> Result<()> {
         self.stop(host, client, 1)?;
         if let Some(path) = path {
             self.actor = voice_actor(path);
+            self.gain[1] = Some(settings.gain(1, self.actor));
             self.start(host, client, 1, path, repeat)?;
         }
         Ok(())
@@ -243,6 +240,62 @@ impl Sound {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use crysirror_core::{Result as HostResult, service::FileSystem, state::Command};
+
+    #[derive(Default)]
+    struct AudioHost {
+        starts: Vec<f32>,
+        released: Vec<u64>,
+    }
+
+    impl FileSystem for AudioHost {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> HostResult<Vec<u8>> {
+            unreachable!()
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> HostResult<()> {
+            unreachable!()
+        }
+    }
+
+    impl HostServices for AudioHost {
+        fn now_ms(&self) -> u64 { 0 }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> HostResult<()> { unreachable!() }
+        fn submit_audio(&mut self, _: ClientId, _: AudioRequest) -> HostResult<()> { Ok(()) }
+        fn begin_audio(&mut self, _: ClientId, request: AudioRequest) -> HostResult<u64> {
+            let AudioRequest::PlayAsset { channel: 1, parameters, .. } = request else {
+                panic!("expected a voice on channel one");
+            };
+            self.starts.push(parameters.gain);
+            Ok(self.starts.len() as u64)
+        }
+        fn release_audio(&mut self, _: ClientId, ticket: u64) -> HostResult<()> {
+            self.released.push(ticket);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn immediate_voice_uses_the_new_speakers_gain_from_the_first_sample() -> Result<()> {
+        let mut host = AudioHost::default();
+        let mut sound = Sound::default();
+        let client = ClientId(1);
+        let mut settings = Settings::default();
+        settings.audible[5] = false;
+        sound.update_gains(&mut host, client, &settings)?;
+        for path in ["silky/voice/KT_B0000.OGG", "silky/voice/KT_A0000.OGG"] {
+            sound.voice(&mut host, client, Some(path), false, &settings)?;
+            sound.update_gains(&mut host, client, &settings)?;
+        }
+        assert_eq!(host.released, [1]);
+        assert_eq!(host.starts, [0., settings.gain(1, 0)]);
         Ok(())
     }
 }

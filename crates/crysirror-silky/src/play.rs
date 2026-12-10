@@ -858,7 +858,7 @@ impl Play {
                 }
                 let room=self.room.as_ref().unwrap();
                 if room.page.is_none() && (last_screen != self.screen || self.dirty) {
-                    self.sound.voice(host, client, None, false)?;
+                    self.sound.voice(host, client, None, false, &self.settings)?;
                 }
                 self.sound.bgm(host,client,room.scene.music)?;
             }
@@ -869,7 +869,7 @@ impl Play {
             _ => {}
         }
         if matches!(last_screen, Screen::Story | Screen::Recall) && self.screen != last_screen && self.voice_repeat {
-            self.sound.voice(host, client, None, false)?;
+            self.sound.voice(host, client, None, false, &self.settings)?;
             self.voice_repeat = false;
         }
         self.message_faces.update(
@@ -958,7 +958,7 @@ impl Play {
         {
             // The native message controller tests the voice channel on update
             // and dispatches a fresh one-shot only after the prior clip ends.
-            self.sound.voice(host, client, Some(path), false)?;
+            self.sound.voice(host, client, Some(path), false, &self.settings)?;
         }
 
         if self.dirty {
@@ -1137,7 +1137,7 @@ impl Play {
             }
             Screen::Backlog => {
                 if back || click && x >= 1030 && y >= 666 {
-                    self.sound.voice(host, client, None, false)?;
+                    self.sound.voice(host, client, None, false, &self.settings)?;
                     self.back(now);
                 } else if input.buttons_pressed & (buttons::WHEEL_UP | buttons::UP) != 0
                     || click && (65..190).contains(&x) && y >= 666
@@ -1163,7 +1163,7 @@ impl Play {
                             };
                             self.request(action, 8);
                         } else if let Some(path) = self.log_line(title, index).and_then(|(_, _, voice)| voice).map(str::to_owned) {
-                            self.sound.voice(host, client, Some(&path), false)?;
+                            self.sound.voice(host, client, Some(&path), false, &self.settings)?;
                         }
                     }
                 }
@@ -1297,7 +1297,7 @@ impl Play {
                             + 2000 - u64::from(self.settings.auto_speed)*20
                         && !self.sound.voice_busy(host,client)? {
                     if self.voice_repeat {
-                        self.sound.voice(host, client, None, false)?;
+                        self.sound.voice(host, client, None, false, &self.settings)?;
                         self.voice_repeat = false;
                     }
                     if !skipping && self.settings.cg_animation && self.portrait.active().is_some()
@@ -1552,7 +1552,7 @@ impl Play {
                         self.room.as_ref().and_then(|r|r.page.as_ref())
                     } else {title.opening.pages.get(self.page)};
                     let path = page.filter(|_|self.voice_repeat).and_then(|p|p.voice.as_deref());
-                    self.sound.voice(host, client, path, self.voice_repeat)?;
+                    self.sound.voice(host, client, path, self.voice_repeat, &self.settings)?;
                 }
             }
             Button::Jump => {
@@ -1574,7 +1574,7 @@ impl Play {
             }
             Button::Auto | Button::Read | Button::All => {
                 if self.voice_repeat {
-                    self.sound.voice(host, client, None, false)?;
+                    self.sound.voice(host, client, None, false, &self.settings)?;
                     self.voice_repeat = false;
                 }
                 let mode = match button {

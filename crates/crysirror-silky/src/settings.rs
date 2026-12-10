@@ -65,19 +65,24 @@ impl Settings {
                 .all(|v| v <= 100)
     }
     pub fn gain(&self, channel: usize, actor: usize) -> f32 {
-        let gain = |i: usize| {
-            if self.audible[i] {
-                f32::from(self.volume[i]) / 100.
-            } else {
-                0.
-            }
+        let bus = match channel {
+            0 => 1,
+            1 => 3,
+            _ => 2,
         };
-        gain(0)
-            * match channel {
-                0 => gain(1),
-                1 => gain(3) * gain(4 + actor.min(5)),
-                _ => gain(2),
-            }
+        let speaker = 4 + actor.min(5);
+        if !self.audible[0] || !self.audible[bus] || channel == 1 && !self.audible[speaker] {
+            return 0.;
+        }
+        // Silky multiplies the enabled controls before converting to DirectSound
+        // hundredths of a decibel. An enabled slider at zero still has a -50 dB floor.
+        let fraction = |index: usize| f32::from(self.volume[index]) / 100.;
+        let mut level = 5000. * fraction(0) * fraction(bus);
+        if channel == 1 {
+            level *= fraction(speaker);
+        }
+        let hundredths_db = level.trunc() - 5000.;
+        10_f32.powf(hundredths_db / 2000.)
     }
     pub fn effect_time(&self, elapsed: u64) -> u64 {
         match self.effects {
@@ -171,6 +176,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_volume_sliders_compose_before_the_directsound_attenuation() {
+        let mut s = Settings { volume: [100; 10], ..Settings::default() };
+        for (level, expected) in [(0, 0.00316228), (25, 0.01333521), (50, 0.05623413),
+            (75, 0.23713737), (100, 1.)] {
+            s.volume[3] = level;
+            assert!((s.gain(1, 0) - expected).abs() < 0.000001, "voice level {level}");
+        }
+        s.volume[0] = 50;
+        s.volume[3] = 50;
+        assert!((s.gain(1, 0) - 0.01333521).abs() < 0.000001);
+        s.volume[4] = 50;
+        // 12.5 percent of the native 5000 hundredth-dB range.
+        assert!((s.gain(1, 0) - 10_f32.powf(-4375. / 2000.)).abs() < 0.000001);
+        s.audible[4] = false;
+        assert_eq!(s.gain(1, 0), 0.);
+        assert!((s.gain(2, 0) - 0.05623413).abs() < 0.000001);
+        s.audible[0] = false;
+        assert_eq!(s.gain(0, 0), 0.);
+        assert_eq!(s.gain(2, 0), 0.);
+    }
+
     #[test]
     fn migrate_reading_settings() {
         let s: Settings =
