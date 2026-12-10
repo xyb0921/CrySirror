@@ -117,6 +117,7 @@ impl TitleController {
                 self.title = Some(title);
                 self.play.slots = library.slots;
                 self.play.settings = library.settings;
+                self.play.sound.music_loops = library.music_loops;
                 self.play.quick = library.quick;
                 self.play.read = library.read;
                 self.play.scenario_reads = library.scenario_reads;

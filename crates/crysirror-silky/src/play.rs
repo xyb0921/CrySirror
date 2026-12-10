@@ -62,6 +62,7 @@ pub enum Forward {
 const READ_FILE: &str = "silky-kimaten-01-read-v1.bits";
 type ReadBits = [u8; MESSAGES.div_ceil(8)];
 pub struct Library {
+    pub(crate) music_loops: BTreeMap<String, crysirror_resource::WaveLoop>,
     pub slots: [Slot; slots::COUNT],
     pub settings: Settings,
     pub quick: Vec<usize>,
@@ -106,6 +107,7 @@ pub fn initial(storage: &dyn crysirror_core::service::ClientStorage) -> Result<L
         read.copy_from_slice(&bytes);
     }
     Ok(Library {
+        music_loops: super::sound::music_loops(storage)?,
         slots: slots::catalogue(storage)?,
         settings,
         quick: slots::quick_slots(storage)?,

@@ -1,0 +1,7 @@
+# Silky BGM loop boundaries
+
+The chapter-three BGM fixture uses a stereo 44.1 kHz PCM WAVE file. Its `smpl` record declares an indefinite forward loop from frame 198941 through frame 3278008 inclusive. The decoded file continues for almost eight seconds beyond this interval. The first pass includes the introduction. Subsequent passes start at the authored marker, with a period of 69.820136 seconds. The previous player repeated the entire 82.20864-second file.
+
+A Windows process-loopback recording of the original was compared with the independently decoded source. The timing anchor was established in the first pass, before either loop policy could affect it. After the boundary, 21 unambiguous half-second observations supported the marker policy and none supported the whole-file policy. In an unmodified playback path from the preceding engineering build, 163 such observations supported the whole-file policy and none supported the marker policy. The music contains repeated material. A local correlation maximum alone can therefore identify the wrong loop point.
+
+The title worker reads RIFF chunk headers and sampler records from scoped asset readers. The Silky adapter supplies source-frame boundaries to the existing shared mixer when starting looping music. It converts the inclusive end to the mixer's exclusive bound. Music without sampler records retains ordinary whole-file looping. Tests use a synthetic WAVE and the adapter's host requests. No proprietary assets are needed for these tests.

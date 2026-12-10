@@ -12,6 +12,7 @@ use crysirror_core::{
 pub struct Sound {
     pending: [Option<(u64, String)>; 7],
     pub music: Option<u8>,
+    pub(crate) music_loops: std::collections::BTreeMap<String, crysirror_resource::WaveLoop>,
     gain: [Option<f32>; 7],
     actor: usize,
     stream: Option<stream_voice::StreamVoice>,
@@ -28,6 +29,27 @@ fn voice_actor(path: &str) -> usize {
         _ => 5,
     }
 }
+pub(crate) fn music_loops(storage: &dyn crysirror_core::service::ClientStorage)
+    -> Result<std::collections::BTreeMap<String, crysirror_resource::WaveLoop>>
+{
+    let mut loops = std::collections::BTreeMap::new();
+    let members = match storage.list(Mount::Asset, "silky/music") {
+        Ok(members) => members,
+        Err(crysirror_core::Error::NotFound) => return Ok(loops),
+        Err(error) => return Err(error.into()),
+    };
+    for name in members {
+        let member = name.to_ascii_uppercase();
+        if !member.starts_with("KIMA_") || !member.ends_with(".WAV") { continue; }
+        let path = VfsPath::new(Mount::Asset, &format!("silky/music/{name}"))?;
+        let reader = storage.open_asset(&path)?;
+        if let Some(range) = crysirror_resource::wave_forward_loop(reader.as_ref())? {
+            loops.insert(format!("silky/music/{member}"), range);
+        }
+    }
+    Ok(loops)
+}
+
 impl Sound {
     fn retire(
         &mut self,
@@ -68,6 +90,7 @@ impl Sound {
         self.retire(host, client, channel)?;
         let streamed_voice = channel == 1 && !looping && path.rsplit_once('.')
             .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ogg"));
+        let region = self.music_loops.get(path).filter(|_| channel == 0 && looping);
         let ticket = host.begin_audio(
             client,
             AudioRequest::PlayAsset {
@@ -80,6 +103,9 @@ impl Sound {
                 parameters: AudioParameters {
                     looping,
                     retain_on_finish: streamed_voice,
+                    loop_start: region.map_or(0, |r| u64::from(r.start)),
+                    loop_end: region.map(|r| u64::from(r.end) + 1),
+                    loop_passes: region.map(|r| r.play_count).filter(|&n| n != 0),
                     gain: self.gain[channel].unwrap_or(1.),
                     ..Default::default()
                 },
@@ -258,6 +284,7 @@ mod tests {
     #[derive(Default)]
     struct AudioHost {
         starts: Vec<f32>,
+        music: Vec<AudioParameters>,
         released: Vec<u64>,
     }
 
@@ -275,9 +302,14 @@ mod tests {
         fn submit(&mut self, _: ClientId, _: &[Command]) -> HostResult<()> { unreachable!() }
         fn submit_audio(&mut self, _: ClientId, _: AudioRequest) -> HostResult<()> { Ok(()) }
         fn begin_audio(&mut self, _: ClientId, request: AudioRequest) -> HostResult<u64> {
-            let AudioRequest::PlayAsset { channel: 1, parameters, .. } = request else {
-                panic!("expected a voice on channel one");
+            let AudioRequest::PlayAsset { channel, parameters, .. } = request else {
+                panic!("expected asset playback");
             };
+            if channel == 0 {
+                self.music.push(parameters);
+                return Ok(self.music.len() as u64);
+            }
+            assert_eq!(channel, 1);
             self.starts.push(parameters.gain);
             Ok(self.starts.len() as u64)
         }
@@ -287,6 +319,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bgm_repeats_the_authored_inclusive_region_and_leaves_unmarked_tracks_whole() -> Result<()> {
+        let mut host = AudioHost::default();
+        let mut sound = Sound::default();
+        let client = ClientId(1);
+        sound.music_loops.insert("silky/music/KIMA_01.WAV".into(),
+            crysirror_resource::WaveLoop { start: 3, end: 8, play_count: 0 });
+        sound.bgm(&mut host, client, Some(1))?;
+        sound.bgm(&mut host, client, Some(1))?;
+        sound.bgm(&mut host, client, Some(2))?;
+        assert_eq!(host.music.len(), 2);
+        let [marked, whole] = &host.music[..] else { unreachable!() };
+        assert!(marked.looping && whole.looping);
+        assert_eq!((marked.loop_start, marked.loop_end, marked.loop_passes), (3, Some(9), None));
+        assert_eq!((whole.loop_start, whole.loop_end, whole.loop_passes), (0, None, None));
+        Ok(())
+    }
     #[test]
     fn immediate_voice_uses_the_new_speakers_gain_from_the_first_sample() -> Result<()> {
         let mut host = AudioHost::default();
