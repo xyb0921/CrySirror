@@ -36,6 +36,28 @@ mod effect_clock_tests {
     use super::EffectClock;
 
     #[test]
+    fn chapter_four_card_wipes_keep_their_duration_before_each_script_hold() {
+        for hz in [60_u64, 144, 240] {
+            let mut clock = EffectClock::default();
+            let mut now = 0;
+            for duration in std::iter::once(192).chain([128; 8]) {
+                let start = now;
+                let mut step = clock.advance(start, 0, duration, false);
+                for draw in 1.. {
+                    now = start + draw * 1000 / hz;
+                    step = clock.advance(now, step, duration, false);
+                    if step == duration { break; }
+                }
+                let elapsed = now - start;
+                let expected = (u64::from(duration) - 1) * 1000 / 60;
+                assert!((expected..=expected + 17).contains(&elapsed));
+                now += 2300;
+            }
+            assert!((40800..41100).contains(&now));
+        }
+    }
+
+    #[test]
     fn cover_and_model_opacity_follow_effect_time_across_redraw_schedules() {
         for hz in [30, 60, 120, 240] {
             let mut clock = EffectClock::default();

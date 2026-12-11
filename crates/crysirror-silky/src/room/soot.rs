@@ -23,7 +23,7 @@ pub(crate) struct Soot {
     overlay_progress: f32,
 }
 
-fn draw(stream: &mut Mt19937) -> u32 {
+pub(super) fn draw(stream: &mut Mt19937) -> u32 {
     const RANGE: u32 = 0x0b70_a7c3;
     let ceiling = (1_u64 << 32) / u64::from(RANGE) * u64::from(RANGE);
     loop {

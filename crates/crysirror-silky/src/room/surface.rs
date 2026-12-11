@@ -10,14 +10,14 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SurfaceTween {
-    pub rule: Option<u8>,
+    pub rule: Option<u16>,
     steps: u32,
     step: u32,
     phase: f32,
 }
 
 impl SurfaceTween {
-    fn new(rule: Option<u8>, steps: u32) -> Self {
+    fn new(rule: Option<u16>, steps: u32) -> Self {
         Self {
             rule,
             steps,
@@ -59,7 +59,7 @@ pub(super) enum SurfaceTask {
     Empty,
     Editing,
     Visible,
-    Transition(Option<u8>),
+    Transition(Option<u16>),
     Timed(SurfaceTween),
     Allocated(SurfaceTween),
     Attached(SurfaceTween),
@@ -75,8 +75,8 @@ impl SurfaceTask {
         *self = match (*self, args) {
             (Empty, [Int(6), Int(16)]) => Editing,
             (Editing, [Int(1), Int(6), Int(18)]) => Visible,
-            (Visible, [Int(0), Int(1), Int(n @ 0..=99), Int(6), Int(24)]) => {
-                Transition(Some(*n as u8))
+            (Visible, [Int(0), Int(1), Int(n), Int(6), Int(24)]) => {
+                Transition(Some(u16::try_from(*n)?))
             }
             (Visible, [Int(255), Int(0), Int(6), Int(21)]) => Transition(None),
             (Transition(n), [Int(steps), Int(6), Int(17)]) if *steps >= 2 => {
@@ -98,9 +98,9 @@ impl SurfaceTask {
 
 // For a plain 24-bit AKB the decoder fills the entire declared canvas with
 // opaque background color before applying the (possibly empty) coded rectangle.
-fn opaque_rule_canvas(head: &[u8; 32]) -> bool {
+fn rule_canvas(head: &[u8; 32], allow_alpha: bool) -> bool {
     &head[..4] == b"AKB "
-        && head[11] & 0x40 != 0
+        && (allow_alpha || head[11] & 0x40 != 0)
         && u32::from(u16::from_le_bytes([head[4], head[5]])) == CANVAS[0]
         && u32::from(u16::from_le_bytes([head[6], head[7]])) == CANVAS[1]
 }
@@ -112,9 +112,9 @@ pub(crate) struct RuleMask {
 }
 
 impl RuleMask {
-    pub fn full(rule: u8) -> Self {
+    pub fn full(rule: u16) -> Self {
         Self {
-            index: u16::from(rule),
+            index: rule,
             rect: [0, 0, CANVAS[0], CANVAS[1]],
         }
     }
@@ -135,13 +135,14 @@ pub(crate) fn read_rule(
     client: ClientId,
     mask: RuleMask,
     incoming: &str,
+    allow_alpha: bool,
 ) -> Result<Arc<RgbaImage>> {
     let source = storage.open_asset(&VfsPath::new(Mount::Asset, incoming)?)?;
     let mut head = [0u8; 32];
     crysirror_resource::read_exact_at(source.as_ref(), 0, &mut head)?;
     ensure!(
-        opaque_rule_canvas(&head),
-        "rule requires an opaque full canvas at {incoming}"
+        rule_canvas(&head, allow_alpha),
+        "unsupported source format or canvas dimensions for rule at {incoming}"
     );
     ensure!(mask.valid(), "invalid surface rule rectangle");
     let [x, y, w, h] = mask.rect;
@@ -174,18 +175,21 @@ mod tests {
         head[4..6].copy_from_slice(&(CANVAS[0] as u16).to_le_bytes());
         head[6..8].copy_from_slice(&(CANVAS[1] as u16).to_le_bytes());
         head[11] = 0xc0;
-        assert!(opaque_rule_canvas(&head));
+        assert!(rule_canvas(&head, false));
         head[24..28].copy_from_slice(&64u32.to_le_bytes());
         head[28..32].copy_from_slice(&48u32.to_le_bytes());
-        assert!(opaque_rule_canvas(&head));
+        assert!(rule_canvas(&head, false));
         head[3] = b'+';
-        assert!(!opaque_rule_canvas(&head));
+        assert!(!rule_canvas(&head, false));
+        assert!(!rule_canvas(&head, true));
         head[3] = b' ';
         head[11] = 0;
-        assert!(!opaque_rule_canvas(&head));
+        assert!(!rule_canvas(&head, false));
+        assert!(rule_canvas(&head, true));
         head[11] = 0x40;
         head[4] ^= 1;
-        assert!(!opaque_rule_canvas(&head));
+        assert!(!rule_canvas(&head, false));
+        assert!(!rule_canvas(&head, true));
     }
 
     #[test]
@@ -231,6 +235,19 @@ mod tests {
         task.command(&[Int(0), Int(28)]).unwrap();
         task.command(&[Int(6), Int(11)]).unwrap();
         assert!(matches!(task, SurfaceTask::Empty));
+    }
+
+    #[test]
+    fn surface_rules_preserve_three_digit_asset_numbers() -> Result<()> {
+        use Value::Int;
+        let mut task = SurfaceTask::Visible;
+        task.command(&[Int(0), Int(1), Int(304), Int(6), Int(24)])?;
+        assert!(matches!(task, SurfaceTask::Transition(Some(304))));
+        assert_eq!(RuleMask::full(304).index, 304);
+        for invalid in [-1, 65536] {
+            assert!(SurfaceTask::Visible.command(&[Int(0), Int(1), Int(invalid), Int(6), Int(24)]).is_err());
+        }
+        Ok(())
     }
 
     #[test]

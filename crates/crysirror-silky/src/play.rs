@@ -803,6 +803,7 @@ impl Play {
         }
         let deadline = self.room.as_ref().and_then(|room| room.canvas_effect.as_ref())
             .and_then(|effect| effect.deadline());
+        let deadline = deadline.into_iter().chain(self.room.as_ref().and_then(|room| room.text_effect.deadline())).min();
         match (message, deadline) {
             (Some(hint), Some(next)) => Some(FrameSchedule { next_tick_ms: hint.next_tick_ms.min(next), ..hint }),
             (None, Some(next)) => Some(FrameSchedule { next_tick_ms: next, redraw: true }),

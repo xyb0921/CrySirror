@@ -59,6 +59,8 @@ pub(super) enum Chapter {
     Third(Option<u8>),
     Fourth { history: [u8; 4] },
     FourthEffect,
+    FourthMap { label: i32, enabled: [bool; 6] },
+    FourthPage { module: &'static str, label: i32, pc: usize },
 }
 
 pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Result<()> {
@@ -110,7 +112,11 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
     let mut busy_effect_once = true;
     let mut polled_cancel = false;
     let mut inputs = decisions.into_iter();
-    let out = if matches!(chapter, Chapter::FourthEffect) {
+    let out = if let Chapter::FourthMap { label, .. } | Chapter::FourthPage { label, .. } = chapter {
+        assert_eq!((room.scenario.as_str(), room.label(), room.wait_pc()), ("04_02.MES", Some(250), 0x167fe));
+        std::env::var_os("KIMATEN_R33_SLOTS").map(|root| PathBuf::from(root)
+            .join(format!("{}-map-{label}",start.file_stem().unwrap().to_string_lossy())))
+    } else if matches!(chapter, Chapter::FourthEffect) {
         std::env::var_os("KIMATEN_R32_SLOTS")
             .map(|root| PathBuf::from(root).join(start.file_stem().unwrap()))
     } else if fourth {
@@ -126,6 +132,7 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
     }
     let mut gained = std::collections::BTreeSet::new();
     let mut pages = 0;
+    let mut text_presented = false;
     for tick in 0..85000 {
         for resource in room.gallery_requests.drain(..) {
             gained.insert(resource);
@@ -183,6 +190,21 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
                         _ => bail!("unexpected waiting page {label}"),
                     }
                 }
+            }
+            if let Chapter::FourthPage { module, label: end, pc } = chapter
+                && room.scenario == module && room.wait == Wait::Message && label == end
+            {
+                assert_eq!(room.wait_pc(), pc);
+                assert!(inputs.next().is_none());
+                return Ok(());
+            }
+            if let Chapter::FourthMap { label: end, enabled: expected } = chapter
+                && label == end && room.scenario == "04_03.MES" && inputs.len() == 0
+                && let Wait::Navigation { enabled, .. } = &room.wait {
+                assert_eq!(*enabled, expected);
+                assert_eq!(room.vm.context()["scenarios"], serde_json::json!([]));
+                assert!(text_presented);
+                return Ok(());
             }
             if let Chapter::Fourth { history: expected } = chapter {
                 if room.scenario == "04_02.MES" && label == 177 && room.wait == Wait::Message {
@@ -273,6 +295,20 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
             Wait::EvidenceCards(cards) => {
                 presented_evidence = true;
                 cards.advance(true);
+                None
+            }
+            Wait::TextEffect => {
+                assert_eq!(room.scene.music, Some(15));
+                assert!(!text_presented && room.checkpoint().is_err());
+                room.text_effect.start(42, 0);
+                for tick in 1..=255u64 {
+                    assert!(room.text_effect.advance((tick * 1000).div_ceil(60)));
+                }
+                text_presented = true;
+                None
+            }
+            Wait::RuleFlash { step } => {
+                *step = 11;
                 None
             }
             Wait::CutIn { step, .. } => {

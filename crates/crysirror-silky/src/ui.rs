@@ -578,6 +578,32 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
                 return Ok(v.0);
             }
             v.pic(20, FULL, &room.scene.background);
+            if room.wait == crate::room::Wait::TextEffect {
+                let frame = room.text_effect.frame()?;
+                if !frame.parts.is_empty() {
+                    let layer = &mut v.layer(648, FULL, json!({"kind":"mesh","frame":frame}), None)["layer"];
+                    layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                }
+                let alpha = room.text_effect.black_alpha();
+                if alpha > 0 {
+                    let layer = &mut v.layer(649, FULL, json!({"kind":"image","asset":"silky/layer/BLACK.AKB"}), None)["layer"];
+                    layer["opacity"] = json!(alpha);
+                    layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                }
+                return Ok(v.0);
+            }
+            if let crate::room::Wait::RuleFlash { step } = room.wait {
+                if let Some((rule, texture)) = room.requested_rule()
+                    && let Some((_, mask)) = p.room_rule.as_ref().filter(|(key, _)| *key == rule) {
+                    let layer = &mut v.layer(648, FULL, json!({"kind":"image","asset":texture}), None)["layer"];
+                    let phase = 512 * u32::from(step % 6) / 5;
+                    let operation = if step < 6 { "limit" } else { "subtract" };
+                    layer["filter"] = json!({"mask":{"asset":mask,"channel":"red","scale":-1.0,
+                        "offset":phase,"alpha_operation":operation}});
+                    layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                }
+                return Ok(v.0);
+            }
             v.room_images(room, p.soot_overlay_path())?;
             for (index, (asset, rect)) in room.revealed_strips.iter().enumerate() {
                 let layer = v.surface_region(200 + index as u32, asset, *rect);

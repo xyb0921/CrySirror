@@ -27,3 +27,19 @@ source started after 40.79 seconds. The measured source-to-loopback gain
 at 0.20, 0.50, 0.80 and 1.10 seconds into playback was 0.00671, 0.02016,
 0.06264 and 0.13490. The first portion of the source contains silence.
 These are observations on one Windows audio device.
+
+In a matched comparison using the physical button-up as the time origin,
+the original reached the music onset at 41.025 s. An intermediate desktop
+player took 28.395 s. The nine preceding region wipes advanced once per
+redraw. The script requests 192 updates for the first wipe, 128 for each of
+the next eight, and a 2300 ms hold for each. Using the existing 60 Hz
+presentation clock for the wipe, independently of the hold, produced
+41.197 s in the same Windows player and save. No delay was added to music
+selection or activation.
+
+On that corrected run the source-to-loopback gains at 0.20 and 1.10 s
+were 0.00678 and 0.13328. The original yielded 0.00675 and about 0.13490.
+Six steady-state waveform excerpts at 1–3 s located the same onset to
+within one sample group (four samples at 44.1 kHz). Additional excerpts
+later in the desktop capture drifted by up to a few milliseconds.
+The 172 ms difference in trigger time remains a measured single-run result.

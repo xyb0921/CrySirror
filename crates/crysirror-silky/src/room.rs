@@ -17,6 +17,7 @@ pub(crate) mod notebook;
 mod surface;
 pub(crate) mod soot;
 pub(crate) mod canvas_effect;
+pub(crate) mod text_effect;
 pub(crate) use surface::{read_rule, RuleMask};
 mod voice;
 pub(crate) use highlight::ActiveHighlight;
@@ -193,6 +194,8 @@ pub(crate) enum Wait {
     DismissNotices,
     NotebookHint,
     EvidenceCards(evidence::EvidenceCards),
+    TextEffect,
+    RuleFlash { step: u8 },
     LoadCutInSurface(String),
     PrepareCutInLayer(String),
     CutIn { entering: bool, step: u8 },
@@ -275,6 +278,8 @@ pub(crate) struct Room {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) canvas_effect: Option<canvas_effect::CanvasEffect>,
     #[serde(skip)]
+    pub(crate) text_effect: text_effect::TextEffect,
+    #[serde(skip)]
     pub(crate) gallery_requests: Vec<String>,
     #[serde(skip)]
     pub(crate) music_commands: Vec<MusicCommand>,
@@ -299,6 +304,9 @@ pub(crate) struct Room {
 
 impl Room {
     pub(crate) fn requested_rule(&self) -> Option<(RuleMask, &str)> {
+        if matches!(self.wait, Wait::RuleFlash { .. }) {
+            return Some((RuleMask::full(20), "silky/layer/EFF00.AKB"));
+        }
         if let Wait::RevealStrip { mask, .. } = self.wait {
             return Some((mask, self.pending_background.as_deref()?));
         }
@@ -402,6 +410,8 @@ impl Room {
             Wait::NotebookHint => "notebook_hint",
             Wait::LoadCutInSurface(_) | Wait::PrepareCutInLayer(_) => "cut_in_load",
             Wait::EvidenceCards(_) => "evidence_cards",
+            Wait::TextEffect => "text_effect",
+            Wait::RuleFlash { .. } => "rule_flash",
             Wait::CutIn { .. } => "cut_in_slide",
             Wait::MessageFaceLoad => "message_portrait_load",
             Wait::MessageFaceFade { .. } => "message_portrait_fade",
@@ -437,6 +447,9 @@ impl Room {
         }
         if let Some(effect) = &self.canvas_effect {
             state["canvas_effect"] = effect.state();
+        }
+        if self.wait == Wait::TextEffect {
+            state["text_effect"] = self.text_effect.state();
         }
         state
     }
@@ -479,6 +492,7 @@ impl Room {
             cut_in_layer: None,
             soot: None,
             canvas_effect: None,
+            text_effect: Default::default(),
             pending_background: None,
             gallery_requests: Vec::new(),
             music_commands: Vec::new(),
@@ -523,6 +537,11 @@ impl Room {
             (Wait::InputFrame, None) => 1,
             (Wait::Choice { topics, options }, Some(n)) if (*topics && n == 100) || options.iter().any(|(id,_)| *id == n) => 1,
             (Wait::EvidenceCards(cards), None) if cards.finished() => self.vm.arguments().len(),
+            (Wait::RuleFlash { step: 11 }, None) => 3,
+            (Wait::TextEffect, None) if self.text_effect.finished() => {
+                self.text_effect = Default::default();
+                2
+            }
             (Wait::LoadCutInSurface(path), None) => {
                 self.cut_in_surface = Some(path.clone());
                 3
@@ -942,6 +961,14 @@ impl Room {
                         }
                         (29, [Bytes(name), Int(11)]) => {
                             self.speaker = Some(crate::story::decode(name, false)?)
+                        }
+                        (29, [Int(1), Int(1002)]) => {
+                            self.wait = Wait::TextEffect;
+                            return Ok(());
+                        }
+                        (29, [Int(0), Int(2), Int(1002)]) => {
+                            self.wait = Wait::RuleFlash { step: 0 };
+                            return Ok(());
                         }
                         (29, [Int(kind @ (0 | 1 | 4)), Int(0), Int(1001)]) => {
                             let style = match kind {

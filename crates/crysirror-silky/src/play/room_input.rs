@@ -122,6 +122,24 @@ impl Play {
         let Some(room) = self.room.as_ref() else {
             return Ok(());
         };
+        if room.wait == Wait::TextEffect {
+            let read = self.room_line_read();
+            let fast_forward = self.forward == Forward::All
+                || self.forward == Forward::Read && read
+                || input.buttons_down & buttons::CTRL != 0 && (!self.settings.read_only_skip || read);
+            let room = self.room.as_mut().unwrap();
+            if fast_forward {
+                room.text_effect.finish();
+                self.dirty = true;
+            } else {
+                self.dirty |= room.text_effect.update(host, client, now)?;
+            }
+            if room.text_effect.finished() {
+                room.reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            return Ok(());
+        }
         if let Wait::MovieOpen(path) = &room.wait {
             let storage = host.storage(client)?;
             let path = path.clone();
@@ -275,15 +293,27 @@ impl Play {
             if self.room_rule.is_none() {
                 let storage = host.storage(client)?;
                 let incoming = incoming.to_owned();
+                let allow_alpha = matches!(room.wait, Wait::RuleFlash { .. });
                 self.io = Some(pool.spawn(move |cancel| {
                     cancel.check()?;
                     Ok(Completion::RoomRule(
                         rule,
-                        crate::room::read_rule(storage.as_ref(), client, rule, &incoming)?,
+                        crate::room::read_rule(storage.as_ref(), client, rule, &incoming, allow_alpha)?,
                     ))
                 })?);
                 return Ok(());
             }
+        }
+        if let Wait::RuleFlash { step } = room.wait {
+            if step < 11 {
+                let next = self.effect_clock.advance(host.presentation_time_ms(), u32::from(step), 11, false) as u8;
+                self.room.as_mut().unwrap().wait = Wait::RuleFlash { step: next };
+                self.dirty |= next != step;
+            } else {
+                self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            return Ok(());
         }
         if let Wait::RevealStrip { frames, step, hold_ms, .. } = room.wait {
             let pressed = input.buttons_pressed & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0;
@@ -292,9 +322,12 @@ impl Play {
                 // Apply the display-effect speed only on entry.
                 if step == 0 { *duration = frames; }
                 if *progress < *duration {
-                    *progress = if skip || pressed { *duration } else { *progress + 1 };
-                    self.entered = now;
-                    self.dirty = true;
+                    // Keep the script's post-reveal hold distinct from the
+                    // 60 Hz mask updates, including on high-refresh displays.
+                    let next = self.effect_clock.advance(host.presentation_time_ms(), *progress, *duration, skip || pressed);
+                    self.dirty |= next != *progress;
+                    *progress = next;
+                    if next == *duration { self.entered = now; }
                     return Ok(());
                 }
             }
