@@ -251,6 +251,40 @@ fn automatic_library_waits_use_live_voice_and_input_results() -> Result<()> {
 }
 
 #[test]
+fn selecting_a_music_member_preserves_the_playing_channel_until_activation() -> Result<()> {
+    let mut body = Vec::new();
+    for name in ["kima_06.wav", "KIMA_15.WAV"] {
+        integers(&mut body, &[0]);
+        body.push(0x33);
+        body.extend(name.as_bytes());
+        body.push(0);
+        call(&mut body, &[5, 15]);
+    }
+    body.extend(b"\x0bReady\0");
+    call(&mut body, &[3, 22]);
+    call(&mut body, &[0, 64, 4, 15]);
+    body.extend(b"\x0bPlaying\0");
+    call(&mut body, &[3, 22]);
+    let script = scenario(body)?;
+    let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
+    let room = Room::enter(&script, &lib, &Scene { music: Some(7), ..Scene::default() })?;
+    assert_eq!(room.wait, Wait::Message);
+    assert_eq!(room.scene.music, Some(7));
+    assert_eq!(room.staged_music, Some(15));
+    let mut saved = serde_json::to_value(&room)?;
+    let mut restored: Room = serde_json::from_value(saved.clone())?;
+    assert_eq!((restored.scene.music, restored.staged_music), (Some(7), Some(15)));
+    saved.as_object_mut().unwrap().remove("staged_music");
+    let legacy: Room = serde_json::from_value(saved)?;
+    assert_eq!((legacy.scene.music, legacy.staged_music), (Some(7), None));
+    restored.reply(&script, &lib, None)?;
+    assert_eq!(restored.wait, Wait::Message);
+    assert_eq!((restored.scene.music, restored.staged_music), (Some(15), None));
+    assert_eq!(restored.music_commands, [MusicCommand::FadeIn { staged: Some(15), steps: 64 }]);
+    Ok(())
+}
+
+#[test]
 fn disabled_movie_title_card_waits_for_confirmation_before_music_fade() -> Result<()> {
     let mut body = Vec::new();
     call(&mut body, &[-1, 0, 26]);
@@ -262,10 +296,10 @@ fn disabled_movie_title_card_waits_for_confirmation_before_music_fade() -> Resul
     let mut room = Room::enter(&script, &lib, &Scene { music: Some(23), ..Scene::default() })?;
     assert_eq!(room.wait, Wait::ConfirmDelay { held: false });
     assert_eq!(room.scene.music, Some(23));
-    assert!(room.music_fade.is_none());
+    assert!(room.music_commands.is_empty());
     room.reply(&script, &lib, None)?;
     assert_eq!(room.wait, Wait::Message);
-    assert_eq!(room.music_fade, Some(60));
+    assert_eq!(room.music_commands, [MusicCommand::FadeOut(60)]);
     assert_eq!(room.scene.music, None);
     Ok(())
 }
@@ -403,6 +437,6 @@ fn immediate_bgm_stop_clears_the_song_and_requests_zero_fade() -> Result<()> {
     let room = Room::enter(&scenario(body)?, &lib, &scene)?;
     assert_eq!(room.wait, Wait::Message);
     assert_eq!(room.scene.music, None);
-    assert_eq!(room.music_fade, Some(0));
+    assert_eq!(room.music_commands.last(), Some(&MusicCommand::FadeOut(0)));
     Ok(())
 }

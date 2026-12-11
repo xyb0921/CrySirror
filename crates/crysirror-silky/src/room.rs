@@ -6,6 +6,7 @@ use crate::mes::{
 use crate::profile::{Area, CANVAS, areas, read, resource_name as resource, verify_bytes};
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::service::ClientStorage;
+use crate::sound::MusicCommand;
 use std::collections::BTreeMap;
 mod checkpoint;
 mod evidence;
@@ -276,7 +277,9 @@ pub(crate) struct Room {
     #[serde(skip)]
     pub(crate) gallery_requests: Vec<String>,
     #[serde(skip)]
-    pub(crate) music_fade: Option<u32>,
+    pub(crate) music_commands: Vec<MusicCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staged_music: Option<u8>,
     pending_background: Option<String>,
     staged_background: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -478,7 +481,8 @@ impl Room {
             canvas_effect: None,
             pending_background: None,
             gallery_requests: Vec::new(),
-            music_fade: None,
+            music_commands: Vec::new(),
+            staged_music: None,
             staged_background: None,
             revealed_strips: Vec::new(),
             surface: Default::default(),
@@ -680,19 +684,34 @@ impl Room {
                         }
                         (15, [Int(0), Int(2)]) => {
                             self.scene.music = None;
-                            self.music_fade = Some(0);
+                            self.staged_music = None;
+                            self.music_commands.push(MusicCommand::FadeOut(0));
                         }
                         (15, [Int(0), Int(steps), Int(3)]) if *steps >= 0 => {
                             self.scene.music = None;
-                            self.music_fade = Some(*steps as u32);
+                            self.staged_music = None;
+                            self.music_commands.push(MusicCommand::FadeOut(*steps as u32));
                         }
-                        (15, [Int(0), Bytes(file), Int(1)]) => {
+                        (15, [Int(0), Int(steps), Int(4)]) if *steps > 0 => {
+                            let staged = self.staged_music.take();
+                            if staged.is_some() {
+                                self.scene.music = staged;
+                            }
+                            self.music_commands.push(MusicCommand::FadeIn { staged, steps: *steps as u32 });
+                        }
+                        (15, [Int(0), Bytes(file), Int(operation @ (1 | 5))]) => {
                             let name = std::str::from_utf8(file)?.to_ascii_uppercase();
                             let track = name
                                 .strip_prefix("KIMA_")
                                 .and_then(|s| s.strip_suffix(".WAV"))
                                 .context("unknown room music")?;
-                            self.scene.music = Some(track.parse()?);
+                            let track = track.parse()?;
+                            if *operation == 5 {
+                                self.staged_music = Some(track);
+                            } else {
+                                self.scene.music = Some(track);
+                                self.music_commands.push(MusicCommand::Play(track));
+                            }
                         }
                         (16, [Int(lane @ (0..=2 | 4)), Int(7)]) => {
                             self.wait = Wait::EffectPlaying(*lane as u8);

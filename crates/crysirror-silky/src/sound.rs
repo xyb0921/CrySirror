@@ -4,7 +4,7 @@ mod stream_voice;
 use anyhow::{Result, bail};
 use crysirror_core::{
     path::{Mount, VfsPath},
-    service::{AudioAsset, AudioParameters, AudioPlaybackInfo, AudioPreparePhase, AudioRequest, HostServices},
+    service::{AudioAsset, AudioGainEnvelopeSpec, AudioParameters, AudioPlaybackInfo, AudioPreparePhase, AudioRequest, HostServices},
     state::ClientId,
 };
 
@@ -13,6 +13,35 @@ pub(super) enum SpeechStart {
     Normal,
     Restored,
     Skipped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MusicCommand {
+    Play(u8),
+    FadeOut(u32),
+    FadeIn { staged: Option<u8>, steps: u32 },
+}
+
+fn db100(gain: f32) -> i32 {
+    if gain <= 0. { -10000 } else { (2000. * gain.log10()).round() as i32 }
+}
+
+fn music_envelope(start: i32, end: i32, divisions: u32) -> AudioGainEnvelopeSpec {
+    // The native worker divides the distance once, then adds that integer
+    // every tick. It reaches a non-divisible endpoint on an additional tick.
+    let distance = start.abs_diff(end);
+    let increment = distance / divisions;
+    AudioGainEnvelopeSpec {
+        interval_ms: 15,
+        steps: if increment == 0 { 1 } else { distance.div_ceil(increment) },
+        start_db100: start,
+        end_db100: if increment == 0 { start } else { end },
+        increment_db100: (increment > 0).then_some(increment),
+        elapsed_steps: 0,
+        phase_ms: 0,
+        apply_initial: true,
+        stop_at_end: false,
+    }
 }
 
 #[derive(Default)]
@@ -93,6 +122,7 @@ impl Sound {
         channel: usize,
         path: &str,
         looping: bool,
+        gain_envelope: Option<AudioGainEnvelopeSpec>,
     ) -> Result<()> {
         self.retire(host, client, channel)?;
         let streamed_voice = channel == 1 && !looping && path.rsplit_once('.')
@@ -108,6 +138,7 @@ impl Sound {
                 },
                 intro: None,
                 parameters: AudioParameters {
+                    gain_envelope,
                     looping,
                     retain_on_finish: streamed_voice,
                     loop_start: region.map_or(0, |r| u64::from(r.start)),
@@ -136,6 +167,7 @@ impl Sound {
                     0,
                     &format!("silky/music/KIMA_{n:02}.WAV"),
                     true,
+                    None,
                 )?,
                 None => self.stop(host, client, 0)?,
             }
@@ -160,7 +192,7 @@ impl Sound {
             self.stop(host, client, 2)?;
         }
         if start != SpeechStart::Restored && let Some(path) = &page.effect {
-            self.start(host, client, 2, path, false)?;
+            self.start(host, client, 2, path, false, None)?;
         }
         Ok(())
     }
@@ -178,7 +210,7 @@ impl Sound {
         lane: u8,
         path: &str,
     ) -> Result<()> {
-        self.start(host, client, 2 + usize::from(lane), path, false)
+        self.start(host, client, 2 + usize::from(lane), path, false, None)
     }
     pub(super) fn stop_room_effect(
         &mut self,
@@ -190,11 +222,31 @@ impl Sound {
         self.fade_channel(host, client, 2 + usize::from(lane), steps)
     }
 
-    pub(super) fn fade_music(
-        &mut self, host: &mut dyn HostServices, client: ClientId, steps: u32,
+    pub(super) fn room_music(
+        &mut self, host: &mut dyn HostServices, client: ClientId, command: MusicCommand,
     ) -> Result<()> {
-        self.fade_channel(host, client, 0, steps)?;
-        self.music = None;
+        match command {
+            MusicCommand::Play(track) => self.bgm(host, client, Some(track))?,
+            MusicCommand::FadeOut(steps) => {
+                self.fade_channel(host, client, 0, steps)?;
+                self.music = None;
+            }
+            MusicCommand::FadeIn { staged, steps } => {
+                let gain = self.gain[0].unwrap_or(1.);
+                let end = db100(gain);
+                if let Some(track) = staged {
+                    let envelope = (gain > 0.).then(|| music_envelope(-5000, end, steps));
+                    self.start(host, client, 0, &format!("silky/music/KIMA_{track:02}.WAV"),
+                        true, envelope)?;
+                    self.music = Some(track);
+                } else if let Some(info) = host.audio_info(client, 0)? {
+                    let start = db100(info.gain);
+                    if gain > 0. && start != end {
+                        host.set_audio_gain_envelope(client, 0, Some(music_envelope(start, end, steps)))?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -224,7 +276,7 @@ impl Sound {
         if let Some(path) = path {
             self.actor = voice_actor(path);
             self.gain[1] = Some(settings.gain(1, self.actor));
-            self.start(host, client, 1, path, false)?;
+            self.start(host, client, 1, path, false, None)?;
         }
         Ok(())
     }
@@ -294,6 +346,25 @@ mod tests {
         music: Vec<AudioParameters>,
         effects: Vec<String>,
         released: Vec<u64>,
+    }
+
+    #[test]
+    fn staged_music_restarts_the_selected_loop_at_native_gain_and_schedules_its_integer_ramp() -> Result<()> {
+        let mut host = AudioHost::default();
+        let mut sound = Sound::default();
+        let client = ClientId(1);
+        sound.update_gains(&mut host, client, &Settings::default())?;
+        sound.bgm(&mut host, client, Some(15))?;
+        sound.room_music(&mut host, client, MusicCommand::FadeIn { staged: Some(15), steps: 64 })?;
+        sound.bgm(&mut host, client, Some(15))?;
+        assert_eq!(host.music.len(), 2);
+        assert!(host.music[0].gain_envelope.is_none());
+        let fade = host.music[1].gain_envelope.unwrap();
+        assert!(host.music[1].looping && fade.validate().is_ok());
+        assert_eq!((fade.start_db100, fade.end_db100, fade.increment_db100), (-5000, -1750, Some(50)));
+        assert_eq!((fade.interval_ms, fade.steps, fade.db100_at(32)), (15, 65, -3400));
+        assert_eq!(host.released, [1]);
+        Ok(())
     }
 
     impl FileSystem for AudioHost {

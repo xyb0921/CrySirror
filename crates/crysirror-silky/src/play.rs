@@ -936,9 +936,12 @@ impl Play {
                     self.room = Some(crate::room::Room::enter(&title.opening.script,&title.library,&title.opening.pages[self.page].scene)?);
                     self.dirty=true;
                 }
-                let room=self.room.as_ref().unwrap();
+                let room=self.room.as_mut().unwrap();
                 if room.page.is_none() && (last_screen != self.screen || self.dirty) {
                     self.sound.voice(host, client, None, &self.settings)?;
+                }
+                for command in room.music_commands.drain(..) {
+                    self.sound.room_music(host, client, command)?;
                 }
                 self.sound.bgm(host,client,room.scene.music)?;
             }

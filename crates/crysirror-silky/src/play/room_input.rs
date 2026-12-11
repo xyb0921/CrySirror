@@ -467,9 +467,6 @@ impl Play {
         self.voice_repeat = false;
         self.hover = None;
         self.visible = 0;
-        if let Some(steps) = room.music_fade.take() {
-            self.sound.fade_music(host, client, steps)?;
-        }
         if room.wait == Wait::Message && let Some(page) = &mut room.page {
             if let Some(path) = page.lip_curve.take() {
                 let storage = host.storage(client)?;
