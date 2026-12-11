@@ -16,6 +16,21 @@ pub(crate) struct MessageFace {
     last_expression: [Option<(usize, usize)>; 2],
 }
 
+impl super::Room {
+    /// Both script and voice events bind this same pair of players.
+    pub(super) fn bind_message_face(&mut self, banks: [String; 2]) -> Result<bool> {
+        if self.message_face.as_ref().is_some_and(|face| face.models.uses(&banks)) {
+            return Ok(false);
+        }
+        let generation = self.face_generation.checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("message model generation overflow"))?;
+        self.outgoing_face = self.message_face.take().filter(|face| face.visible);
+        self.message_face = Some(MessageFace::new(banks, generation));
+        self.face_generation = generation;
+        Ok(true)
+    }
+}
+
 impl MessageFace {
     pub(crate) fn new(banks: [String; 2], generation: u64) -> Self {
         let models = StandingModels::new(banks);

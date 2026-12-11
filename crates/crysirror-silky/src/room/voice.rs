@@ -21,13 +21,30 @@ pub(crate) struct VoiceTrack {
     applied: Vec<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fades: BTreeMap<usize, u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_fade: Option<VoiceFaceFade>,
     #[serde(skip)]
     events: Vec<Event>,
     #[serde(skip)]
     last_tick: Option<u64>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct VoiceFaceFade {
+    event: usize,
+    step: u8,
+    steps: u8,
+}
+
 impl VoiceTrack {
+    pub(super) fn has_message_crossfade(&self) -> bool {
+        self.message_fade.as_ref().is_some_and(|fade| fade.steps == 8 && (1..8).contains(&fade.step))
+    }
+
+    pub(crate) fn message_alpha(&self) -> Option<u8> {
+        let fade = self.message_fade.as_ref()?;
+        (255 * u16::from(fade.step)).checked_div(u16::from(fade.steps)).map(|alpha| alpha as u8)
+    }
     pub(super) fn member(&self) -> &str {
         &self.member
     }
@@ -40,6 +57,7 @@ impl VoiceTrack {
             elapsed_ms: 0,
             applied: vec![false; events.len()],
             fades: BTreeMap::new(),
+            message_fade: None,
             events,
             last_tick: None,
         })
@@ -111,6 +129,14 @@ impl VoiceTrack {
                 "invalid saved VO fade at record {i}"
             );
         }
+        if let Some(fade) = &self.message_fade {
+            let i = fade.event;
+            let event = source.events.get(i).context("saved VO portrait fade index out of range")?;
+            ensure!(matches!(&event.effect, Effect::Portrait(cue) if cue.message_window)
+                && enabled[i] && !self.applied[i] && u64::from(event.time) <= self.elapsed_ms
+                && matches!(fade.steps, 8 | 16) && fade.step > 0 && fade.step < fade.steps,
+                "invalid saved VO portrait fade");
+        }
         self.events = source.events;
         Ok(())
     }
@@ -147,7 +173,20 @@ impl VoiceTrack {
                 room.revealed_strips.clear();
                 self.fades.remove(&i);
             }
-            Effect::Portrait(cue) => cue.show(room)?,
+            Effect::Portrait(cue) => {
+                if cue.message_window && room.bind_message_face(cue.model_banks()?)? {
+                    self.message_fade = Some(VoiceFaceFade {
+                        event: i, step: 0, steps: if room.outgoing_face.is_some() { 8 } else { 16 },
+                    });
+                }
+                cue.show(room)?;
+                if let Some(fade) = self.message_fade.as_mut().filter(|fade| fade.event == i) {
+                    fade.step += 1;
+                    if !finish && fade.step < fade.steps { return Ok(()); }
+                    room.outgoing_face = None;
+                    self.message_fade = None;
+                }
+            }
         }
         self.applied[i] = true;
         Ok(())
@@ -220,20 +259,20 @@ impl VoiceTrack {
 }
 
 impl PortraitCue {
-    fn show(&self, room: &mut Room) -> Result<()> {
-        let banks = [
+    fn model_banks(&self) -> Result<[String; 2]> {
+        Ok([
             resource_name(&self.banks[0], "data", ".PSB")?,
             resource_name(&self.banks[1], "data", ".PSB")?,
-        ];
+        ])
+    }
+
+    fn show(&self, room: &mut Room) -> Result<()> {
         if self.message_window {
             let face = room
                 .message_face
                 .as_mut()
                 .context("message VO without a loaded portrait")?;
-            ensure!(
-                face.models.uses(&banks),
-                "message VO refers to different expression banks"
-            );
+            face.visible = true;
             if self.face >= 0 {
                 face.models.cue_expression(self.face, self.blush)?;
             }
@@ -255,6 +294,7 @@ impl PortraitCue {
             }
             return Ok(());
         }
+        let banks = self.model_banks()?;
         if !room
             .model
             .as_ref()
@@ -368,6 +408,7 @@ impl Room {
             || previous.is_none()
                 && (track.elapsed_ms > 0
                     || !track.fades.is_empty()
+                    || track.message_fade.is_some()
                     || track.applied.contains(&true))
         {
             track.last_tick = Some(previous.unwrap_or(now));

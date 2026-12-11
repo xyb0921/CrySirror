@@ -165,7 +165,16 @@ impl Room {
                 ensure!(scenario.fetch(pc)?.0.op == 0x18, "invalid saved message motion PC");
             }
         }
-        ensure!(self.outgoing_face.is_none(), "unfinished message transition in stable checkpoint");
+        let track = self.voice_track.as_ref();
+        ensure!(self.outgoing_face.is_some() == track.is_some_and(|t| t.has_message_crossfade()),
+            "saved voice crossfade requires its outgoing portrait");
+        if track.is_some_and(|t| t.message_alpha().is_some()) {
+            ensure!(self.wait == super::Wait::Message
+                && self.message_face.as_ref().is_some_and(|face| face.visible)
+                && self.outgoing_face.as_ref().is_none_or(|face| face.visible
+                    && face.generation.checked_add(1) == Some(self.face_generation)),
+                "invalid message portrait transition in stable checkpoint");
+        }
         if let Some((plane, model)) = &self.model {
             ensure!((0..4).contains(plane), "invalid saved standing plane");
             model.validate()?;

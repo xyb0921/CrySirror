@@ -145,8 +145,8 @@ impl Players {
                 let a = (255 * u16::from(*step) / u16::from(*steps)) as u8;
                 if *show { a } else { 255 - a }
             }
-            _ if outgoing.is_some() => 0,
-            _ => 255,
+            _ => room.and_then(|r| r.voice_track.as_ref()?.message_alpha())
+                .unwrap_or(if outgoing.is_some() { 0 } else { 255 }),
         };
         let page = room.and_then(|r| r.page.as_ref());
         self.outgoing.update(

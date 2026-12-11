@@ -760,11 +760,7 @@ impl Room {
                                 resource(first, "data", ".PSB")?,
                                 resource(second, "data", ".PSB")?,
                             ];
-                            if !self.message_face.as_ref().is_some_and(|face| face.models.uses(&banks)) {
-                                self.outgoing_face = self.message_face.take().filter(|face| face.visible);
-                                self.face_generation = self.face_generation.checked_add(1).context("message model generation overflow")?;
-                                self.message_face = Some(MessageFace::new(banks, self.face_generation));
-                            }
+                            self.bind_message_face(banks)?;
                             self.wait = Wait::MessageFaceLoad;
                             return Ok(());
                         }

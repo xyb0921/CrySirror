@@ -182,6 +182,40 @@ fn cold_binding_rejects_another_resource_or_impossible_fade() -> Result<()> {
 }
 
 #[test]
+fn voice_can_replace_the_visible_message_banks_while_the_page_is_waiting() -> Result<()> {
+    let mut event: Vec<_> = [4_i32, 1, -1, 30, 2, 0, 50, 5, 0, -1, 5, 34, -1]
+        .into_iter().flat_map(i32::to_le_bytes).collect();
+    for bank in [b"IncomingA.psb", b"IncomingB.psb"] {
+        let mut field = [0; 260];
+        field[..bank.len()].copy_from_slice(bank);
+        event.extend(field);
+    }
+    let bytes = member(&[event]);
+    let mut room = room(&bytes)?;
+    room.bind_message_face(["silky/data/FIRST.PSB".into(), "silky/data/SECOND.PSB".into()])?;
+    room.message_face.as_mut().unwrap().visible = true;
+    assert!(!room.tick_voice_track(100)?);
+    assert!(!room.tick_voice_track(129)?);
+    assert!(room.tick_voice_track(130)?);
+    assert_eq!(room.outgoing_face.as_ref().unwrap().generation, 1);
+    assert_eq!(room.message_face.as_ref().unwrap().generation, 2);
+    assert_eq!(room.message_face.as_ref().unwrap().scene.pose, Some(5));
+    assert_eq!(room.voice_track.as_ref().unwrap().message_alpha(), Some(31));
+    assert!(!room.tick_voice_track(130)?);
+    cold(&mut room, &bytes)?;
+    assert!(!room.tick_voice_track(4000)?);
+    assert_eq!(room.voice_track.as_ref().unwrap().message_alpha(), Some(31));
+    for now in 4001..4008 { assert!(room.tick_voice_track(now)?); }
+    assert!(room.outgoing_face.is_none());
+    assert!(room.message_face.as_ref().unwrap().visible);
+    assert_eq!(room.voice_track.as_ref().unwrap().message_alpha(), None);
+    assert!(!room.tick_voice_track(4010)?);
+    room.finish_voice_track()?;
+    assert_eq!(room.message_face.as_ref().unwrap().scene.idle, Some(34));
+    Ok(())
+}
+
+#[test]
 fn portrait_records_share_the_clock_with_an_independent_background() -> Result<()> {
     let mut portrait: Vec<_> = [3_i32, 1, -1, 30, 2, 2, 80, 1, 1, 0, 12, 7, -1]
         .into_iter()
