@@ -27,6 +27,7 @@ pub mod xorshift;
 pub mod drifting_atlas;
 pub mod rising_sprites;
 pub mod rule_reveal;
+pub mod scanline_copy;
 
 ///Integer atlas pools independent of resources, VM and renderer.
 pub mod cyclic_atlas;

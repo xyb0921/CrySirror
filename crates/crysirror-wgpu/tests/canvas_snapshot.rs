@@ -96,6 +96,44 @@ fn bakes(r: &mut Renderer) -> u64 {
 
 #[test]
 #[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn displaced_rows_sample_the_source_on_restart_and_leave_clipped_edges_clear() {
+    let (dir, mut rt, mut renderer) = fixture();
+    let offsets = [0, -2, -1, 0, 3, 3, -20, 20, -8, 4, -5, 2, -3, 1, 1, 0];
+    for generation in [0u8, 73] {
+        let name = format!("rows-{generation}.png");
+        let source = image::RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([generation + x as u8 * 8, 200 - y as u8 * 5, (x * y) as u8, 255])
+        });
+        source.save(dir.path().join("assets").join(&name)).unwrap();
+        let frame = crysirror_vfx::scanline_copy::pack_rows(&name, [16, 16], &offsets).unwrap();
+        submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+            "id":1,"rect":[0,0,16,16],"paint":{"kind":"mesh","frame":frame},
+            "blend":{"stored_byte":{"mode":"alpha_over255"}}
+        }}]}));
+        let result = capture(&mut rt, &mut renderer);
+        for (x, y, pixel) in result.enumerate_pixels() {
+            let sx = x as i32 - offsets[y as usize];
+            let expected = if (0..16).contains(&sx) {
+                source.get_pixel(sx as u32, y).0
+            } else {
+                [0; 4]
+            };
+            assert_eq!(pixel.0, expected, "generation {generation}, pixel {x},{y}");
+        }
+        // The logical canvas stays 16x16 when the presentation target doubles.
+        // Two whole clipped rows and the uncovered left of the +3 band must
+        // remain transparent away from the resampled band boundaries.
+        let scaled = renderer.capture(&rt.host.scene, &mut rt.assets, [32, 32], [0; 4]).unwrap();
+        assert_eq!(scaled.get_pixel(15, 13).0, [0; 4]);
+        assert_eq!(scaled.get_pixel(1, 9).0, [0; 4]);
+        assert_eq!(scaled.get_pixel(15, 9).0[3], 255);
+        submit(&mut rt, json!({"layers":[{"op":"remove","id":1}]}));
+        assert!(capture(&mut rt, &mut renderer).pixels().all(|p| p.0 == [0; 4]));
+    }
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
 fn rotated_bitmap_samples_the_clipped_source_before_transforming() {
     let (_dir, mut rt, mut renderer) = fixture();
     let matrix = [0.8660254, 0.5, -0.5, 0.8660254, 6.0, 0.0];
