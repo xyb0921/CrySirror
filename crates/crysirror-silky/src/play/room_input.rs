@@ -315,6 +315,16 @@ impl Play {
             }
             return Ok(());
         }
+        if let Wait::ZoomFlash { step } = room.wait {
+            if step == 8 {
+                self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+                return self.room_presentation(host, client, pool, now);
+            }
+            let next = self.effect_clock.advance(host.presentation_time_ms(), u32::from(step), 8, false) as u8;
+            self.room.as_mut().unwrap().wait = Wait::ZoomFlash { step: next };
+            self.dirty |= next != step;
+            return Ok(());
+        }
         if let Wait::RevealStrip { frames, step, hold_ms, .. } = room.wait {
             let pressed = input.buttons_pressed & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::SPACE) != 0;
             let frames = match self.settings.effects { 1 => (frames / 2).max(1), 2 => 1, _ => frames };

@@ -97,6 +97,17 @@ pub const LOG_ROWS: usize = 5;
 mod tests {
     use super::*;
     #[test]
+    fn zoom_flash_samples_the_center_and_retires_after_eight_updates() {
+        for (step, scale, alpha) in [(0, 1.2, 128), (3, 1.125, 160), (6, 1.05, 64), (8, 1.0, 0)] {
+            let ([left, top, right, bottom], opacity) = super::zoom_flash_sample(step);
+            assert_eq!(opacity, alpha);
+            assert_eq!((left, right), (top, bottom));
+            assert!((left + right - 1.0).abs() < 1e-6);
+            assert!(((right - left).recip() - scale).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn cut_in_enters_from_the_right_and_exits_to_the_left() {
         assert_eq!(cut_in_sample(true, 0), (1280, 0));
         assert_eq!(cut_in_sample(true, 4), (640, 127));
@@ -146,6 +157,14 @@ fn cut_in_sample(entering: bool, step: u8) -> (i32, u8) {
     }
 }
 
+fn zoom_flash_sample(step: u8) -> ([f32; 4], u8) {
+    let step = step.min(8);
+    let scale = 1.0 + 0.2 * f32::from(8 - step) / 8.0;
+    let edge = (1.0 - scale.recip()) * 0.5;
+    let alpha = if step == 0 { 128 } else { 255 - (255 * u16::from(step) / 8) as u8 };
+    ([edge, edge, 1.0 - edge, 1.0 - edge], alpha)
+}
+
 struct View(BTreeMap<u32, Value>);
 impl View {
     fn layer(&mut self, id: u32, r: Rect, paint: Value, uv: Option<[f32; 4]>) -> &mut Value {
@@ -191,6 +210,13 @@ impl View {
                 layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
             }
         }
+        if let crate::room::Wait::ZoomFlash { step } = room.wait {
+            let (uv, alpha) = zoom_flash_sample(step);
+            let layer = &mut self.layer(650, FULL, json!({"kind":"image","asset":room.scene.background}), Some(uv))["layer"];
+            layer["order"] = json!([21, 647]);
+            layer["opacity"] = json!(alpha);
+            layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+        }
         if let Some(effect) = &room.canvas_effect {
             let alpha = effect.wave_alpha();
             if alpha != 0 {
@@ -206,7 +232,7 @@ impl View {
             }
             if effect.pulse() != 0 {
                 let layer = &mut self.layer(647, FULL, json!({"kind":"solid","color":[0,0,0,255]}), None)["layer"];
-                layer["order"] = json!([21, 647]);
+                layer["order"] = json!([21, 648]);
                 layer["opacity"] = json!(effect.pulse());
                 layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
             }

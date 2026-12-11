@@ -196,6 +196,7 @@ pub(crate) enum Wait {
     EvidenceCards(evidence::EvidenceCards),
     TextEffect,
     RuleFlash { step: u8 },
+    ZoomFlash { step: u8 },
     LoadCutInSurface(String),
     PrepareCutInLayer(String),
     CutIn { entering: bool, step: u8 },
@@ -412,6 +413,7 @@ impl Room {
             Wait::EvidenceCards(_) => "evidence_cards",
             Wait::TextEffect => "text_effect",
             Wait::RuleFlash { .. } => "rule_flash",
+            Wait::ZoomFlash { .. } => "zoom_flash",
             Wait::CutIn { .. } => "cut_in_slide",
             Wait::MessageFaceLoad => "message_portrait_load",
             Wait::MessageFaceFade { .. } => "message_portrait_fade",
@@ -538,6 +540,7 @@ impl Room {
             (Wait::Choice { topics, options }, Some(n)) if (*topics && n == 100) || options.iter().any(|(id,_)| *id == n) => 1,
             (Wait::EvidenceCards(cards), None) if cards.finished() => self.vm.arguments().len(),
             (Wait::RuleFlash { step: 11 }, None) => 3,
+            (Wait::ZoomFlash { step: 8 }, None) => 2,
             (Wait::TextEffect, None) if self.text_effect.finished() => {
                 self.text_effect = Default::default();
                 2
@@ -968,6 +971,11 @@ impl Room {
                         }
                         (29, [Int(0), Int(2), Int(1002)]) => {
                             self.wait = Wait::RuleFlash { step: 0 };
+                            return Ok(());
+                        }
+                        (29, [Int(3), Int(1002)]) => {
+                            ensure!(self.cut_in_layer.is_none(), "unsupported composite source for surface-two zoom");
+                            self.wait = Wait::ZoomFlash { step: 0 };
                             return Ok(());
                         }
                         (29, [Int(kind @ (0 | 1 | 4)), Int(0), Int(1001)]) => {

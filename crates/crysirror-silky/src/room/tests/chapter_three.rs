@@ -196,6 +196,8 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
             {
                 assert_eq!(room.wait_pc(), pc);
                 assert!(inputs.next().is_none());
+                assert_eq!(room.vm.context()["scenarios"], serde_json::json!([]));
+                if module == "05_BAD1.MES" { assert_eq!(room.vm.vars.byte(3105), 1); }
                 return Ok(());
             }
             if let Chapter::FourthMap { label: end, enabled: expected } = chapter
@@ -280,6 +282,10 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
             }
             Wait::EffectPlaying(_) => Some(i32::from(std::mem::take(&mut busy_effect_once))),
             Wait::ConfirmDelay { .. } => None,
+            Wait::ZoomFlash { step } => {
+                *step = 8;
+                None
+            }
             Wait::Cover { step, steps, .. } => {
                 *step = *steps;
                 None

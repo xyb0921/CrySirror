@@ -46,6 +46,23 @@ fn installed_fourth_chapter_apartment_visits_and_departure() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires installed scripts, voice cues and the earned first chapter-four history"]
+fn installed_fourth_chapter_decision_selects_distinct_exits() -> Result<()> {
+    let root = PathBuf::from(std::env::var_os("KIMATEN_R33_CHECKPOINTS").context("set KIMATEN_R33_CHECKPOINTS")?);
+    let start = root.join("history-a.cursor");
+    let visits = [5, 1, 2, 3, 4, 1, 2, 4, 3, 2, 1, 2, 1, 2, 1, 2, 2, 1, 2, 2, 1, 3];
+    for (answer, module, label, pc) in [
+        (1, "05_BAD1.MES", 1, 0x30a),
+        (2, "04_05.MES", 140, 0xd4ae),
+    ] {
+        let mut inputs = visits.to_vec();
+        inputs.push(answer);
+        replay(&start, inputs, Chapter::FourthPage { module, label, pc })?;
+    }
+    Ok(())
+}
+
 // Checkpoints are earned with normal chapter-three choices. Inputs below are
 // action and region IDs. 100 returns from the hotspot map.
 fn investigation(route: &str, flags: [u8; 4], decisions: &[i32]) -> Result<()> {
