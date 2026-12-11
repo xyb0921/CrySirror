@@ -1,5 +1,13 @@
 # Kimaten fourth-chapter opening and room investigation
 
+The user accepted the R31 Windows player at commit
+`f06e31e4380c769a812706e00057de0fea863110`. The annotated `kimaten-r31`
+tag and the RC1 tag on the personal fork both resolve to this commit. The
+release receipt identifies the source tree as `fa074eaf841f1b5248cc76468ca14aefcd6a50a4`
+and the player SHA-256 as
+`b53d2688c3061e40abed4c2518bb434f1036cce407afabb29f4e12330a44969a`.
+Ten launch entries and their isolated progress belong to this acceptance set.
+
 The supported route begins at the earned fourth-chapter message in `04.MES` (label 1, PC `0x233`). A normal transfer at `0x137ac` loads `04_02.MES`. The installed profile pins its exact bytes. The action menu at label 2 and the four-region `BG009_A.CAREA` at label 3 use the existing VM input and save contracts. Examining the same region again, talking and leaving are ordinary script decisions. On leaving, the script compares byte 807 with 3 to select the later background and dialogue. The last stable page covered here is label 177, message PC `0x13d8f`.
 
 Run the installed `installed_fourth_chapter_` tests with `KIMATEN_SCENE_SCRIPTS`, `KIMATEN_ROOM_CUES` and `KIMATEN_R31_CHECKPOINTS`. The last directory holds four locally earned chapter-opening SK02 checkpoints named `full-0.cursor`, `full-3.cursor`, `cross-0.cursor` and `cross-3.cursor`. Each route rebinds and round-trips every stable wait, including repeated visits to individual hotspots. It checks the starting and ending investigation count, recall flags, selected background and empty scenario call stack. A separate synthetic test checks the unsupported presentation diagnostic without game data.
