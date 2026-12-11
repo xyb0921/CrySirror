@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 const SIMULATION_STEP_LIMIT: Duration = Duration::from_millis(250);
@@ -18,10 +19,19 @@ impl FrameClock {
         }
     }
 
-    pub(super) fn finish_active_interval(&mut self, now: Instant) {
+    fn active_elapsed(&self, now: Instant, opening: Option<Range<Instant>>) -> Duration {
+        let elapsed = now.saturating_duration_since(self.last_sample);
+        let excluded = opening.map_or(Duration::ZERO, |interval| {
+            now.min(interval.end)
+                .saturating_duration_since(self.last_sample.max(interval.start))
+        });
+        elapsed.saturating_sub(excluded)
+    }
+
+    pub(super) fn finish_active_interval(&mut self, now: Instant, opening: Option<Range<Instant>>) {
         self.active_time = self
             .active_time
-            .saturating_add(now.saturating_duration_since(self.last_sample));
+            .saturating_add(self.active_elapsed(now, opening));
         self.reanchor(now);
     }
 
@@ -30,8 +40,13 @@ impl FrameClock {
         self.simulation_remainder = Duration::ZERO;
     }
 
-    pub(super) fn sample(&mut self, now: Instant, fixed: bool) -> (u64, Option<u64>) {
-        let elapsed = now.saturating_duration_since(self.last_sample);
+    pub(super) fn sample(
+        &mut self,
+        now: Instant,
+        fixed: bool,
+        opening: Option<Range<Instant>>,
+    ) -> (u64, Option<u64>) {
+        let elapsed = self.active_elapsed(now, opening);
         self.last_sample = now;
         if fixed {
             self.simulation_remainder = Duration::ZERO;
@@ -58,11 +73,11 @@ mod tests {
         let start = Instant::now();
         let mut clock = FrameClock::new(start, 1000);
         let sample = start + Duration::from_micros(16_500);
-        assert_eq!(clock.sample(sample, false), (16, Some(1016)));
+        assert_eq!(clock.sample(sample, false, None), (16, Some(1016)));
         let resume = sample + Duration::from_micros(825_750);
-        assert_eq!(clock.sample(resume, false), (250, Some(1842)));
+        assert_eq!(clock.sample(resume, false, None), (250, Some(1842)));
         assert_eq!(
-            clock.sample(resume + Duration::from_micros(500), false),
+            clock.sample(resume + Duration::from_micros(500), false, None),
             (1, Some(1842))
         );
     }
@@ -72,9 +87,9 @@ mod tests {
         let start = Instant::now();
         let mut clock = FrameClock::new(start, 900);
         let wake = start + Duration::from_secs(65);
-        assert_eq!(clock.sample(wake, false), (250, Some(65_900)));
+        assert_eq!(clock.sample(wake, false, None), (250, Some(65_900)));
         assert_eq!(
-            clock.sample(wake + Duration::from_millis(17), false),
+            clock.sample(wake + Duration::from_millis(17), false, None),
             (17, Some(65_917))
         );
     }
@@ -84,19 +99,47 @@ mod tests {
         let start = Instant::now();
         let mut clock = FrameClock::new(start, 100);
         assert_eq!(
-            clock.sample(start + Duration::from_millis(20), false),
+            clock.sample(start + Duration::from_millis(20), false, None),
             (20, Some(120))
         );
         // Resizing an active window closes the current simulation sample but
         // retains the time before the pause for the next visual publication.
-        clock.finish_active_interval(start + Duration::from_millis(28));
+        clock.finish_active_interval(start + Duration::from_millis(28), None);
         let resume = start + Duration::from_secs(3600);
         clock.reanchor(resume);
         assert_eq!(
-            clock.sample(resume + Duration::from_millis(16), false),
+            clock.sample(resume + Duration::from_millis(16), false, None),
             (16, Some(144))
         );
         let mut fixed = FrameClock::new(start, 100);
-        assert_eq!(fixed.sample(resume, true), (16, None));
+        assert_eq!(fixed.sample(resume, true, None), (16, None));
+    }
+
+    #[test]
+    fn setup_between_redraws_excludes_only_the_worker_interval() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let setup = at(7)..at(167);
+        let mut clock = FrameClock::new(start, 0);
+        assert_eq!(
+            clock.sample(at(177), false, Some(setup.clone())),
+            (17, Some(17))
+        );
+        assert_eq!(clock.sample(at(477), false, Some(setup)), (250, Some(317)));
+    }
+
+    #[test]
+    fn setup_spanning_resize_and_resume_does_not_double_count() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = FrameClock::new(start, 100);
+        clock.finish_active_interval(at(30), Some(at(8)..at(30)));
+        clock.reanchor(at(75));
+        let setup = at(8)..at(168);
+        assert_eq!(
+            clock.sample(at(179), false, Some(setup.clone())),
+            (11, Some(119))
+        );
+        assert_eq!(clock.sample(at(195), true, Some(setup)), (16, None));
     }
 }

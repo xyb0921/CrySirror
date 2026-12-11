@@ -707,13 +707,16 @@ impl App {
         }
         self.audio.poll_device()?;
         if self.audio.device_opening() {
-            self.frame_clock.reanchor(Instant::now());
             w.window.request_redraw();
             return Ok(());
         }
         if !self.core.frame_pending(&self.audio) {
-            let (ms, presentation_ms) =
-                self.frame_clock.sample(Instant::now(), self.options.frames.is_some());
+            let now = Instant::now();
+            let (ms, presentation_ms) = self.frame_clock.sample(
+                now,
+                self.options.frames.is_some(),
+                self.audio.device_opening_interval(now),
+            );
             if let Some(menu) = &mut self.native_menu {
                 if menu.drain(&mut self.core.rt().host.engine.ui)?.quit && !self.core.rt().request_close() {
                     el.exit();
@@ -988,10 +991,11 @@ impl App {
             WindowEvent::Resized(size) => {
                 let now = Instant::now();
                 if let Some(w) = self.window.as_mut() {
-                    if w.minimized || self.audio.device_opening() {
+                    if w.minimized {
                         self.frame_clock.reanchor(now);
                     } else {
-                        self.frame_clock.finish_active_interval(now);
+                        self.frame_clock
+                            .finish_active_interval(now, self.audio.device_opening_interval(now));
                     }
                     w.minimized = size.width == 0 || size.height == 0;
                     if !w.minimized {
@@ -1283,8 +1287,10 @@ impl ApplicationHandler for App {
         }
     }
     fn suspended(&mut self, el: &ActiveEventLoop) {
-        if self.window.as_ref().is_some_and(|w| !w.minimized) && !self.audio.device_opening() {
-            self.frame_clock.finish_active_interval(Instant::now());
+        if self.window.as_ref().is_some_and(|w| !w.minimized) {
+            let now = Instant::now();
+            self.frame_clock
+                .finish_active_interval(now, self.audio.device_opening_interval(now));
         }
         self.core.rt().host.text_input.set_presenter_available(false);
         self.text_input.reset();
@@ -1583,9 +1589,13 @@ mod audio_frame_tests {
         let mut audio = Audio::with_output(output);
         let (_dir, rt) = runtime();
         let mut core = Core::Plain(rt);
+        assert!(audio.device_opening_interval(Instant::now()).is_none());
         audio.sync_mixed(&[[0.25; 2]], false, 0).unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(audio.device_opening());
+        let observed = Instant::now();
+        let pending = audio.device_opening_interval(observed).unwrap();
+        assert_eq!(pending.end, observed);
         assert!(
             core.begin_tick(&mut audio, 10, InputFrame::default())
                 .is_err()
@@ -1598,6 +1608,15 @@ mod audio_frame_tests {
             std::thread::yield_now();
         }
         audio.poll_device().unwrap();
+        let completed = audio.device_opening_interval(Instant::now()).unwrap();
+        assert_eq!(completed.start, pending.start);
+        assert!(completed.end >= observed);
+        let after = completed.end + Duration::from_millis(10);
+        let mut clock = FrameClock::new(completed.start, 0);
+        assert_eq!(
+            clock.sample(after, false, audio.device_opening_interval(after)),
+            (10, Some(10))
+        );
         core.begin_tick(&mut audio, 10, InputFrame::default())
             .unwrap();
         while !core.poll_tick(&mut audio).unwrap() {
