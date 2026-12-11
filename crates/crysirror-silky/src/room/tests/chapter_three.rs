@@ -43,15 +43,25 @@ fn apartment_inputs(main: bool) -> Vec<i32> {
 fn installed_third_chapter_routes() -> Result<()> {
     if std::env::var_os("KIMATEN_R30_INPUT").is_some() {
         let inputs = serde_json::from_slice(&fs::read(path("KIMATEN_R30_INPUT")?)?)?;
-        return replay(&path("KIMATEN_R30_START")?, inputs, None);
+        return replay(&path("KIMATEN_R30_START")?, inputs, Chapter::Third(None));
     }
     for (key, count) in [("KIMATEN_R30_MAIN", 0), ("KIMATEN_R30_ALT", 3)] {
-        replay(&path(key)?, apartment_inputs(count == 0), Some(count))?;
+        replay(
+            &path(key)?,
+            apartment_inputs(count == 0),
+            Chapter::Third(Some(count)),
+        )?;
     }
     Ok(())
 }
 
-fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Result<()> {
+pub(super) enum Chapter {
+    Third(Option<u8>),
+    Fourth { history: [u8; 4] },
+}
+
+pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Result<()> {
+    let fourth = matches!(chapter, Chapter::Fourth { .. });
     let scripts = path("KIMATEN_SCENE_SCRIPTS")?;
     let cues = path("KIMATEN_ROOM_CUES")?;
     let load = |name: &str| crate::profile::scenarios::installed(name, &scripts);
@@ -75,19 +85,32 @@ fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Resu
     let mut room = Room::decode_checkpoint(&fs::read(start)?)?;
     bind(&mut room)?;
     let _trace = crate::mes::machine::trace::capture_from_env()?;
-    if let Some(count) = expected_count {
+    if let Chapter::Third(Some(count)) = chapter {
         assert_eq!(
             (room.scenario.as_str(), room.label(), room.wait_pc()),
             ("03.MES", Some(1), 0x26d)
         );
         assert_eq!(room.vm.vars.byte(101), count);
     }
+    let history = |r: &Room| [101, 3102, 3103, 3104].map(|id| r.vm.vars.byte(id));
+    if let Chapter::Fourth { history: expected } = chapter {
+        assert_eq!(history(&room), expected);
+        assert_eq!(
+            (room.scenario.as_str(), room.label(), room.wait_pc()),
+            ("04.MES", Some(1), 0x233)
+        );
+    }
     let mut nested = false;
     let mut presented_evidence = false;
     let mut busy_effect_once = true;
     let mut polled_cancel = false;
     let mut inputs = decisions.into_iter();
-    let out = std::env::var_os("KIMATEN_R30_SLOTS").map(PathBuf::from);
+    let out = if fourth {
+        std::env::var_os("KIMATEN_R31_SLOTS")
+            .map(|root| PathBuf::from(root).join(start.file_stem().unwrap()))
+    } else {
+        std::env::var_os("KIMATEN_R30_SLOTS").map(PathBuf::from)
+    };
     let mut log = None;
     if let Some(dir) = &out {
         fs::create_dir_all(dir)?;
@@ -105,7 +128,7 @@ fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Resu
         );
         if menu || matches!(room.wait, Wait::Message) {
             let label = room.label().context("stable wait without a label")?;
-            let inner = room.scenario == "03_03_103.MES";
+            let inner = !fourth && room.scenario == "03_03_103.MES";
             if inner {
                 let ctx = room.vm.context();
                 let callers = ctx["scenarios"]
@@ -116,7 +139,7 @@ fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Resu
                 assert_eq!(callers[1][0], "03_03_B-3.MES");
                 nested = true;
             }
-            if menu || inner || out.is_some() || room.scenario == "04.MES" {
+            if fourth || menu || inner || out.is_some() || room.scenario == "04.MES" {
                 let bytes = room.checkpoint()?;
                 if let Some(dir) = &out {
                     let diag = room.diagnostics(&opening, &lib);
@@ -136,11 +159,27 @@ fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Resu
                 assert_eq!(bytes, restored.checkpoint()?);
                 room = restored;
             }
-            if room.scenario == "04.MES" && room.wait == Wait::Message {
+            if let Chapter::Fourth { history: expected } = chapter {
+                if room.scenario == "04_02.MES" && label == 177 && room.wait == Wait::Message {
+                    assert_eq!(room.wait_pc(), 0x13d8f);
+                    assert_eq!(inputs.len(), 0);
+                    assert_eq!(history(&room), expected);
+                    assert_eq!(room.vm.context()["scenarios"], serde_json::json!([]));
+                    let background = if room.vm.vars.byte(807) == 3 {
+                        "silky/layer/BG002_02E.AKB"
+                    } else {
+                        "silky/layer/BG002_02.AKB"
+                    };
+                    assert_eq!(room.scene.background, background);
+                    assert!(gained.contains(background));
+                    return Ok(());
+                }
+            }
+            if !fourth && room.scenario == "04.MES" && room.wait == Wait::Message {
                 assert!(inputs.next().is_none() && pages > 0);
                 assert_eq!((label, room.wait_pc()), (1, 0x233));
                 assert_eq!(room.vm.context()["scenarios"], serde_json::json!([]));
-                if let Some(count) = expected_count {
+                if let Chapter::Third(Some(count)) = chapter {
                     assert_eq!(room.vm.vars.byte(101), count);
                     assert_eq!(room.vm.vars.byte(3103), u8::from(count == 0));
                     assert_eq!(room.vm.vars.byte(3104), u8::from(count == 3));
@@ -241,5 +280,5 @@ fn replay(start: &Path, decisions: Vec<i32>, expected_count: Option<u8>) -> Resu
             )
         })?;
     }
-    bail!("third chapter did not reach the next chapter within its replay budget")
+    bail!("story did not reach the expected checkpoint within its replay budget")
 }

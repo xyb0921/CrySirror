@@ -48,6 +48,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "03_03_D-3.MES", sha256: "4c3439fd6b19ea7050d5973fe9fe3d5e78aa6712acb8cc1dde3050ce3b56c56c" },
     Scenario { name: "03_04.MES", sha256: "0401a89c00d66f31c46cbfe446e1d08447e3120ea5c11a9d80ad0ab1aae3424c" },
     Scenario { name: "04.MES", sha256: "00f525c46638cf4e210a70f0b5a8d49c42f6b0776e6b972c0d572e3bad4ea183" },
+    Scenario { name: "04_02.MES", sha256: "1d026d7c1454c11f3da5de9ba77531103b29e2c2b37c4a7cf0593534b3d3321f" },
 ];
 
 pub(crate) fn admitted(name: &str) -> bool {

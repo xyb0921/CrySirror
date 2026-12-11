@@ -354,3 +354,21 @@ fn direct_voice_and_effect_status_do_not_replace_the_next_page_voice() -> Result
     assert!(room.page.unwrap().voice.is_none());
     Ok(())
 }
+
+#[test]
+fn unimplemented_canvas_effect_keeps_the_native_call_context() -> Result<()> {
+    let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
+    for style in [2, 3] {
+        let mut body = Vec::new();
+        call(&mut body, &[style, 0, 1001, 29]);
+        let script = scenario(body)?;
+        let err = Room::enter(&script, &lib, &Scene::default())
+            .err()
+            .context("canvas effect unexpectedly completed")?
+            .to_string();
+        assert!(err.contains(&format!("29/1001 start, style {style}")), "{err}");
+        assert!(err.contains("SYNTHETIC.MES:0x") && err.contains("label Some("), "{err}");
+        assert!(err.contains(&format!(r#""stack_tail":[{style},0,1001]"#)), "{err}");
+    }
+    Ok(())
+}

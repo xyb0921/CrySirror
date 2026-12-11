@@ -925,6 +925,10 @@ impl Room {
                             };
                             self.soot = Some(soot::Soot::start(style)?);
                         }
+                        (29, [Int(style @ (2 | 3)), Int(0), Int(1001)]) => bail!(
+                            "{}:{:#x} label {:?}: unsupported CS0402 surface composition (29/1001 start, style {style}), execution state {}",
+                            self.vm.module_name(script, library), self.vm.pc, self.vm.label, self.vm.context()
+                        ),
                         (29, [Int(1 | 2), Int(1001)]) => {
                             self.soot = None;
                         }

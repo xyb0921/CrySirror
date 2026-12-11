@@ -6,6 +6,7 @@ mod apartment;
 mod chapter_two;
 mod chapter_end;
 mod chapter_three;
+mod chapter_four;
 
 #[test]
 #[ignore = "requires installed Kimaten scripts"]
