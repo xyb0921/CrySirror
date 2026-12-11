@@ -101,24 +101,20 @@ impl Settings {
         elapsed_ms > 500 + units as u64 * ms_per_unit
     }
 
-    pub fn visible(&self, text: &str, elapsed: u64) -> usize {
+    pub(crate) fn reveal(&self, text: &str, shown: usize, now: u64, next_glyph: &mut u64) -> usize {
         if !self.progressive || self.speed == 100 {
             return text.chars().count();
         }
-        let interval = ((1. - f32::from(self.speed) / 100.) * 150.) as u64;
-        let mut next = 0;
-        let mut count = 0;
-        for c in text.chars() {
-            if next > elapsed {
-                break;
-            }
-            count += 1;
-            next += interval;
-            if self.punctuation && matches!(c, '。' | '、' | '・' | '　') {
-                next += 300;
-            }
+        if shown != 0 && now < *next_glyph {
+            return shown;
         }
-        count
+        let Some(c) = text.chars().nth(shown) else { return shown };
+        let interval = ((1. - f32::from(self.speed) / 100.) * 150.) as u64;
+        let punctuation = self.punctuation && matches!(c, '。' | '、' | '・' | '　');
+        // The native presenter rearms after publishing the character. A late
+        // update does not spend its overshoot on the next character.
+        *next_glyph = now.saturating_add(interval + if punctuation { 300 } else { 0 });
+        shown + 1
     }
     pub fn change(&mut self, sound: bool, id: u32, percent: u8, pressed: bool) {
         let g = (id >> 8) as usize;
@@ -230,17 +226,35 @@ mod tests {
     #[test]
     fn message_reveal_uses_native_speed_and_punctuation_intervals() {
         let mut s = Settings::default();
+        let two_updates = |settings: &Settings, text: &str, elapsed| {
+            let mut next = 0;
+            let shown = settings.reveal(text, 0, 0, &mut next);
+            settings.reveal(text, shown, elapsed, &mut next)
+        };
         for mark in ['。', '、', '・', '　'] {
             let line = format!("{mark}字");
-            assert_eq!(s.visible(&line, 374), 1);
-            assert_eq!(s.visible(&line, 375), 2);
+            assert_eq!(two_updates(&s, &line, 374), 1);
+            assert_eq!(two_updates(&s, &line, 375), 2);
         }
-        assert_eq!(s.visible("！字", 74), 1);
-        assert_eq!(s.visible("！字", 75), 2);
+        assert_eq!(two_updates(&s, "！字", 74), 1);
+        assert_eq!(two_updates(&s, "！字", 75), 2);
         s.punctuation = false;
-        assert_eq!(s.visible("。字", 75), 2);
+        assert_eq!(two_updates(&s, "。字", 75), 2);
         s.speed = 100;
-        assert_eq!(s.visible("。字", 0), 2);
+        assert_eq!(two_updates(&s, "。字", 0), 2);
+    }
+
+    #[test]
+    fn a_late_message_update_rearms_from_the_actual_glyph_time() {
+        let s = Settings::default();
+        let mut next = 0;
+        let mut shown = 0;
+        for (now, expected) in [(0, 1), (400, 2), (401, 2), (474, 2), (475, 3)] {
+            shown = s.reveal("あいうえ", shown, now, &mut next);
+            assert_eq!(shown, expected);
+        }
+        assert_eq!(s.reveal("次頁", 0, 480, &mut next), 1);
+        assert_eq!(next, 555);
     }
 
     #[test]

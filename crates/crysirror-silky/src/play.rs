@@ -191,6 +191,7 @@ pub struct Play {
     entered: u64,
     effect_clock: crate::motion::EffectClock,
     next_skip: u64,
+    next_glyph: u64,
     pub read: ReadBits,
     read_dirty: bool,
     pub(crate) scenario_reads: ScenarioReads,
@@ -260,6 +261,7 @@ impl Default for Play {
             entered: 0,
             effect_clock: Default::default(),
             next_skip: 0,
+            next_glyph: 0,
             read: Default::default(),
             read_dirty: false,
             scenario_reads: ScenarioReads::default(),
@@ -1112,9 +1114,8 @@ impl Play {
                     return Ok(());
                 }
                 let total = title.opening.pages[self.page].text.chars().count();
-                let count = self.settings.visible(
-                    &title.opening.pages[self.page].text,
-                    now.saturating_sub(self.entered),
+                let count = self.settings.reveal(
+                    &title.opening.pages[self.page].text, self.visible, now, &mut self.next_glyph,
                 );
                 if count > self.visible {
                     self.visible = count;
@@ -1337,7 +1338,7 @@ impl Play {
                         self.next_recall_message(host, client, now, skipping)?;
                     }
                 } else {
-                    let count = self.settings.visible(&page.text, now.saturating_sub(self.entered));
+                    let count = self.settings.reveal(&page.text, self.visible, now, &mut self.next_glyph);
                     if count > self.visible { self.visible=count;self.dirty=true; }
                 }
             }

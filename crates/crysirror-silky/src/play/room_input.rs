@@ -533,7 +533,7 @@ impl Play {
         let page = room.page.as_ref().context("message wait without a page")?;
         let total = page.text.chars().count();
         let elapsed = now.saturating_sub(self.entered);
-        let visible = self.settings.visible(&page.text, elapsed);
+        let visible = self.settings.reveal(&page.text, self.visible, now, &mut self.next_glyph);
         if visible > self.visible {
             self.visible = visible;
             self.dirty = true;
