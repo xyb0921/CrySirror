@@ -54,8 +54,9 @@ impl Default for Settings {
         }
     }
 }
-/// The Windows presenter polls for another glyph or a completed message once
-/// per game update. Faster host callbacks may still handle input and audio.
+/// Silky registers the message presenter as a 15 ms application task. The
+/// scheduler samples its millisecond clock again after each callback and only
+/// dispatches when that timestamp plus the interval is strictly in the past.
 #[derive(Default)]
 pub(crate) struct MessageClock {
     last_poll: Option<u64>,
@@ -64,12 +65,8 @@ pub(crate) struct MessageClock {
 }
 
 impl MessageClock {
-    fn frame(now: u64) -> u64 {
-        now.saturating_mul(60) / 1000
-    }
-
     fn polling(&mut self, now: u64) -> bool {
-        if self.last_poll.is_none_or(|last| Self::frame(last) != Self::frame(now)) {
+        if self.last_poll.is_none_or(|last| now.saturating_sub(last) > 15) {
             self.last_poll = Some(now);
         }
         self.last_poll == Some(now)
@@ -95,16 +92,15 @@ impl MessageClock {
         if !self.polling(now) {
             return false;
         }
-        let frame = Self::frame(now);
         // Completing the native presenter wakes the script. Its next message
         // is entered on a subsequent update even if the read deadline has passed.
         if let Some((page, first)) = self.pending_advance
-            && page == entered && frame > first
+            && page == entered && now > first
         {
             self.cancel_advance();
             return true;
         }
-        self.pending_advance = Some((entered, frame));
+        self.pending_advance = Some((entered, now));
         false
     }
 }
@@ -316,26 +312,48 @@ mod tests {
     fn message_completion_is_delivered_once_on_a_later_poll() {
         let mut clock = MessageClock::default();
         assert!(!clock.advance(5, 113, true));
-        assert!(!clock.advance(5, 115, true));
-        assert!(clock.advance(5, 120, true));
-        assert!(!clock.advance(120, 126, true));
-        assert!(!clock.advance(120, 137, false));
-        assert!(!clock.advance(120, 138, true));
+        assert!(!clock.advance(5, 128, true));
+        assert!(clock.advance(5, 129, true));
+        assert!(!clock.advance(129, 145, true));
+        assert!(!clock.advance(129, 153, false));
+        assert!(!clock.advance(129, 162, true));
         clock.cancel_advance();
-        assert!(!clock.advance(120, 160, true));
-        assert!(!clock.advance(160, 187, true));
-        assert!(clock.advance(160, 206, true));
+        assert!(!clock.advance(129, 180, true));
+        assert!(!clock.advance(180, 196, true));
+        assert!(clock.advance(180, 212, true));
     }
 
     #[test]
-    fn message_polling_keeps_fractional_host_frames_and_coalesces_late_calls() {
+    fn message_task_rearms_from_its_last_poll_and_coalesces_late_calls() {
         let mut clock = MessageClock::default();
         let settings = Settings { speed: 99, ..Settings::default() };
         let mut shown = 0;
-        for (now, expected) in [(0,1), (6,1), (12,1), (17,2), (34,3), (50,4), (400,5), (401,5)] {
+        // Crossing an absolute frame boundary does not make the task ready.
+        // Both 16 and 17 ms host updates can deliver a character.
+        for (now, expected) in [
+            (7, 1), (17, 1), (22, 1), (23, 2), (39, 3), (56, 4),
+            (400, 5), (401, 5), (415, 5), (416, 6),
+        ] {
             shown = clock.reveal(&settings, "あいうえおかき", shown, now);
             assert_eq!(shown, expected);
         }
+    }
+
+    #[test]
+    fn slow_text_uses_each_task_opportunity_without_accumulating_glyph_credit() {
+        let mut clock = MessageClock::default();
+        let settings = Settings { speed: 25, ..Settings::default() };
+        let mut shown = 0;
+        let mut published = Vec::new();
+        // Millisecond offsets from a single native message task, replayed with synthetic text.
+        for now in [0, 85, 116, 132, 148, 164, 180, 197, 213, 230, 246, 263, 279, 295, 314, 331, 347] {
+            let count = clock.reveal(&settings, "abcd", shown, now);
+            if count > shown {
+                published.push(now);
+            }
+            shown = count;
+        }
+        assert_eq!(published, [0, 116, 230, 347]);
     }
 
     #[test]
