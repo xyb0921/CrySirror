@@ -46,3 +46,14 @@ fn installed_fourth_chapter_cross_3() -> Result<()> {
         &[2, 2, 1, 4, 4, 4, 2, 2, 2, 3, 3, 3, 1, 1, 1, 100, 2, 2, 3],
     )
 }
+
+#[test]
+#[ignore = "requires the installed scripts, cues and both earned label-177 backgrounds"]
+fn installed_fourth_chapter_pulse_upgrade_and_release_on_both_routes() -> Result<()> {
+    let root = std::env::var_os("KIMATEN_R32_CHECKPOINTS").context("set KIMATEN_R32_CHECKPOINTS")?;
+    for route in ["full-0", "full-3"] {
+        let start = PathBuf::from(&root).join(format!("{route}.cursor"));
+        replay(&start, vec![], Chapter::FourthEffect)?;
+    }
+    Ok(())
+}

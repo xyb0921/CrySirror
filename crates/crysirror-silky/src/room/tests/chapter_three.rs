@@ -58,10 +58,11 @@ fn installed_third_chapter_routes() -> Result<()> {
 pub(super) enum Chapter {
     Third(Option<u8>),
     Fourth { history: [u8; 4] },
+    FourthEffect,
 }
 
 pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Result<()> {
-    let fourth = matches!(chapter, Chapter::Fourth { .. });
+    let fourth = !matches!(chapter, Chapter::Third(_));
     let scripts = path("KIMATEN_SCENE_SCRIPTS")?;
     let cues = path("KIMATEN_ROOM_CUES")?;
     let load = |name: &str| crate::profile::scenarios::installed(name, &scripts);
@@ -93,6 +94,10 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
         assert_eq!(room.vm.vars.byte(101), count);
     }
     let history = |r: &Room| [101, 3102, 3103, 3104].map(|id| r.vm.vars.byte(id));
+    if let Chapter::FourthEffect = chapter {
+        assert_eq!((room.scenario.as_str(), room.label(), room.wait_pc()), ("04_02.MES", Some(177), 0x13d8f));
+        assert!(room.canvas_effect.is_none());
+    }
     if let Chapter::Fourth { history: expected } = chapter {
         assert_eq!(history(&room), expected);
         assert_eq!(
@@ -105,7 +110,10 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
     let mut busy_effect_once = true;
     let mut polled_cancel = false;
     let mut inputs = decisions.into_iter();
-    let out = if fourth {
+    let out = if matches!(chapter, Chapter::FourthEffect) {
+        std::env::var_os("KIMATEN_R32_SLOTS")
+            .map(|root| PathBuf::from(root).join(start.file_stem().unwrap()))
+    } else if fourth {
         std::env::var_os("KIMATEN_R31_SLOTS")
             .map(|root| PathBuf::from(root).join(start.file_stem().unwrap()))
     } else {
@@ -158,6 +166,23 @@ pub(super) fn replay(start: &Path, decisions: Vec<i32>, chapter: Chapter) -> Res
                 bind(&mut restored)?;
                 assert_eq!(bytes, restored.checkpoint()?);
                 room = restored;
+            }
+            if let Chapter::FourthEffect = chapter {
+                assert_eq!(room.scenario, "04_02.MES");
+                if room.wait == Wait::Message {
+                    let waves = room.canvas_effect.as_ref().map(|effect| effect.waves);
+                    match label {
+                        177 | 246..=249 => assert_eq!(waves, None),
+                        178..=185 => assert_eq!(waves, Some(false)),
+                        186..=245 => assert_eq!(waves, Some(true)),
+                        250 => {
+                            assert_eq!(waves, None);
+                            assert!(room.scene.music.is_none());
+                            return Ok(());
+                        }
+                        _ => bail!("unexpected waiting page {label}"),
+                    }
+                }
             }
             if let Chapter::Fourth { history: expected } = chapter {
                 if room.scenario == "04_02.MES" && label == 177 && room.wait == Wait::Message {

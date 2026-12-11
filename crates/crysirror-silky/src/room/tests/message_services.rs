@@ -356,19 +356,53 @@ fn direct_voice_and_effect_status_do_not_replace_the_next_page_voice() -> Result
 }
 
 #[test]
-fn unimplemented_canvas_effect_keeps_the_native_call_context() -> Result<()> {
+fn canvas_effect_admits_both_starts_and_clears_on_release() -> Result<()> {
     let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
     for style in [2, 3] {
         let mut body = Vec::new();
         call(&mut body, &[style, 0, 1001, 29]);
+        body.extend(b"\x0bFirst\0");
+        call(&mut body, &[3, 22]);
+        call(&mut body, &[3, 0, 1001, 29]);
+        body.extend(b"\x0bSecond\0");
+        call(&mut body, &[3, 22]);
+        call(&mut body, &[1, 1001, 29]);
+        body.extend(b"\x0bThird\0");
+        call(&mut body, &[3, 22]);
         let script = scenario(body)?;
-        let err = Room::enter(&script, &lib, &Scene::default())
-            .err()
-            .context("canvas effect unexpectedly completed")?
-            .to_string();
-        assert!(err.contains(&format!("29/1001 start, style {style}")), "{err}");
-        assert!(err.contains("SYNTHETIC.MES:0x") && err.contains("label Some("), "{err}");
-        assert!(err.contains(&format!(r#""stack_tail":[{style},0,1001]"#)), "{err}");
+        let mut room = Room::enter(&script, &lib, &Scene::default())?;
+        let first = room.canvas_effect.as_mut().context("missing initial effect")?;
+        assert_eq!(first.waves, style == 3);
+        first.tick(0);
+        first.tick(16);
+        let pulse = first.pulse();
+        room.reply(&script, &lib, None)?;
+        let upgraded = room.canvas_effect.as_ref().context("missing upgraded effect")?;
+        assert!(upgraded.waves);
+        assert_eq!(upgraded.pulse(), pulse);
+        room.reply(&script, &lib, None)?;
+        assert_eq!(room.wait, Wait::Message);
+        assert!(room.canvas_effect.is_none());
     }
+    let mut invalid = Vec::new();
+    call(&mut invalid, &[99, 0, 1001, 29]);
+    let error = Room::enter(&scenario(invalid)?, &lib, &Scene::default())
+        .err().context("unknown style completed")?.to_string();
+    assert!(error.contains("SYNTHETIC.MES") && error.contains("1001"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn immediate_bgm_stop_clears_the_song_and_requests_zero_fade() -> Result<()> {
+    let lib = Library::load(Module::parse("SYNTHETIC.LIB", vec![0; 9])?)?;
+    let mut body = Vec::new();
+    call(&mut body, &[0, 2, 15]);
+    body.extend(b"\x0bAfter stop\0");
+    call(&mut body, &[3, 22]);
+    let scene = Scene { music: Some(14), ..Scene::default() };
+    let room = Room::enter(&scenario(body)?, &lib, &scene)?;
+    assert_eq!(room.wait, Wait::Message);
+    assert_eq!(room.scene.music, None);
+    assert_eq!(room.music_fade, Some(0));
     Ok(())
 }

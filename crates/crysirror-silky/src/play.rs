@@ -796,7 +796,18 @@ impl Play {
     }
 
     pub(super) fn frame_schedule(&self) -> Option<crysirror_core::vm::FrameSchedule> {
-        if self.automatic_message() { self.message_clock.frame_schedule() } else { None }
+        use crysirror_core::vm::FrameSchedule;
+        let message = if self.automatic_message() { self.message_clock.frame_schedule() } else { None };
+        if self.screen != Screen::Story && !self.screen.runs_investigation_events(self.parent) {
+            return message;
+        }
+        let deadline = self.room.as_ref().and_then(|room| room.canvas_effect.as_ref())
+            .and_then(|effect| effect.deadline());
+        match (message, deadline) {
+            (Some(hint), Some(next)) => Some(FrameSchedule { next_tick_ms: hint.next_tick_ms.min(next), ..hint }),
+            (None, Some(next)) => Some(FrameSchedule { next_tick_ms: next, redraw: true }),
+            _ => message,
+        }
     }
 
     pub fn tick(
@@ -827,6 +838,12 @@ impl Play {
         self.dirty |= self.room_notices.len() != notices;
         let skip_cg = input.buttons_down & buttons::CTRL != 0 && !self.settings.read_only_skip
             || self.forward == Forward::All;
+        if (self.screen == Screen::Story || self.screen.runs_investigation_events(self.parent))
+            && let Some(effect) = self.room.as_mut().and_then(|room| room.canvas_effect.as_mut())
+        {
+            let changed = effect.tick(now);
+            self.dirty |= changed && matches!(self.screen, Screen::Investigation | Screen::Story);
+        }
         if self.room.as_ref().and_then(|room| room.soot.as_ref()).and_then(|effect| effect.overlay_phases()).is_none() {
             self.dirty |= self.soot_overlay.clear();
         }
@@ -1023,7 +1040,7 @@ impl Play {
         if self.dirty {
             title.room_maps.sync_highlight(&mut self.room_highlight,
                 self.room.as_ref().filter(|_|self.screen==Screen::Investigation),host,client)?;
-            let next = ui::draw(self, title);
+            let next = ui::draw(self, title)?;
             let mut ops = Vec::new();
             for id in self.drawn.keys().filter(|id| !next.contains_key(id)) {
                 ops.push(json!({"op":"remove","id":id}));

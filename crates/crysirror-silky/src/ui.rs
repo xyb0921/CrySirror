@@ -154,7 +154,7 @@ impl View {
     fn pic(&mut self, id: u32, r: Rect, asset: &str) {
         self.layer(id, r, json!({"kind":"image","asset":asset}), None);
     }
-    fn room_images(&mut self, room: &crate::room::Room, overlay: Option<&str>) {
+    fn room_images(&mut self, room: &crate::room::Room, overlay: Option<&str>) -> anyhow::Result<()> {
         if let Some((asset, alpha)) = room.voice_track.as_ref().and_then(|track| track.background_layer()) {
             if room.surface_behind_standing {
                 self.0.get_mut(&20).unwrap()["layer"]["order"] = json!([19, 0]);
@@ -191,6 +191,27 @@ impl View {
                 layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
             }
         }
+        if let Some(effect) = &room.canvas_effect {
+            let alpha = effect.wave_alpha();
+            if alpha != 0 {
+                // Both copies sample the live room surface. The native second
+                // copy is painted first, followed by the first copy and black.
+                for (id, second) in [(645, true), (646, false)] {
+                    let frame = effect.rows(&room.scene.background, second)?;
+                    let layer = &mut self.layer(id, FULL, json!({"kind":"mesh","frame":frame}), None)["layer"];
+                    layer["order"] = json!([21, id]);
+                    layer["opacity"] = json!(alpha);
+                    layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                }
+            }
+            if effect.pulse() != 0 {
+                let layer = &mut self.layer(647, FULL, json!({"kind":"solid","color":[0,0,0,255]}), None)["layer"];
+                layer["order"] = json!([21, 647]);
+                layer["opacity"] = json!(effect.pulse());
+                layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+            }
+        }
+        Ok(())
     }
     fn cut_in(&mut self, room: &crate::room::Room) {
         let Some((asset, [left, top, width, height])) = room.cut_in_layer.as_ref().zip(room.cut_in_layer_bounds) else { return };
@@ -373,7 +394,7 @@ pub(crate) fn recall_choice_hit(x: i32, y: i32) -> bool {
     (left..left + width).contains(&x) && (top..top + height).contains(&y)
 }
 
-pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
+pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
     let mut v = View(BTreeMap::new());
     if p.screen == Screen::Investigation {
         v.notices(p);
@@ -387,10 +408,10 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             let page = if let Some(page)=room_page {page} else if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
             v.pic(20, FULL, &page.scene.background);
             if room_page.is_some() && let Some(room) = &p.room {
-                v.room_images(room, p.soot_overlay_path());
+                v.room_images(room, p.soot_overlay_path())?;
             }
             if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
-                return v.0;
+                return Ok(v.0);
             }
             let [r, g, b, alpha] = p.settings.window_color;
             let base =
@@ -551,13 +572,13 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             v.text(64, [1070, 672, 140, 38], 22, WHITE, "戻る");
         }
         Screen::Investigation => {
-            let Some(room)=p.room.as_ref() else {return v.0;};
+            let Some(room)=p.room.as_ref() else {return Ok(v.0);};
             if let Some(path) = &p.movie_surface {
                 if p.movie_visible { v.pic(20, FULL, path); } else { v.panel(20, FULL, [0, 0, 0, 255]); }
-                return v.0;
+                return Ok(v.0);
             }
             v.pic(20, FULL, &room.scene.background);
-            v.room_images(room, p.soot_overlay_path());
+            v.room_images(room, p.soot_overlay_path())?;
             for (index, (asset, rect)) in room.revealed_strips.iter().enumerate() {
                 let layer = v.surface_region(200 + index as u32, asset, *rect);
                 layer["order"] = json!([20, 2 + index as u32]);
@@ -569,30 +590,30 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                     let phase = if frames == 1 { 512 } else { (512 * u64::from(step) / u64::from(frames - 1)).min(512) };
                     layer["filter"] = json!({"mask":{"asset":path,"channel":"red","scale":-1.0,"offset":phase}});
                 }
-                return v.0;
+                return Ok(v.0);
             }
             if let Some((background, tween)) = room.surface_tween() {
                 let op = v.layer(21, FULL, json!({"kind":"image","asset":background}), None);
                 if let Some(rule) = tween.rule {
                     let Some((_, path)) = p.room_rule.as_ref().filter(|(id, _)| *id == crate::room::RuleMask::full(rule)) else {
                         v.0.remove(&21);
-                        return v.0;
+                        return Ok(v.0);
                     };
                     op["layer"]["filter"] = json!({"mask":{"asset":path,"channel":"red","scale":-1.0,"offset":tween.offset()}});
                 } else {
                     op["layer"]["opacity"] = json!(tween.opacity());
                 }
                 op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
-                return v.0;
+                return Ok(v.0);
             }
             if let Some(color) = room.cover_color() {
                 let op = v.layer(85, FULL, json!({"kind":"solid","color":color}), None);
                 op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
-                return v.0;
+                return Ok(v.0);
             }
             if let crate::room::Wait::Choice { topics, options } = &room.wait {
                 v.choice_rows(options, room.hover);
-                if !topics { return v.0; }
+                if !topics { return Ok(v.0); }
                 if let Some(back) = title.room_maps.hotspot_controls.iter().find(|area| area.id == 256) {
                     v.atlas(47, "MOVE_P", [1600, 1200], back.rect, [1143, 854 + 57 * u32::from(room.hover == Some(100))]);
                 }
@@ -602,7 +623,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
                     v.atlas(36, "MESSAGE_P", [1480,920], [591 + 48*11,682,44,36],
                         [682 + 44*11, if p.notebook_hint_step % 2 == 0 {512} else {440}]);
                 }
-                return v.0;
+                return Ok(v.0);
             }
             let atlas = [1600, 1200];
             if let crate::room::Wait::Action(enabled)=&room.wait {
@@ -690,7 +711,7 @@ pub fn draw(p: &Play, title: &Title) -> BTreeMap<u32, Value> {
             "　はい　　　　　いいえ",
         );
     }
-    v.0
+    Ok(v.0)
 }
 #[path = "ui_controls.rs"]
 mod controls;

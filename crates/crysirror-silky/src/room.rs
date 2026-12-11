@@ -15,6 +15,7 @@ mod highlight;
 pub(crate) mod notebook;
 mod surface;
 pub(crate) mod soot;
+pub(crate) mod canvas_effect;
 pub(crate) use surface::{read_rule, RuleMask};
 mod voice;
 pub(crate) use highlight::ActiveHighlight;
@@ -270,6 +271,8 @@ pub(crate) struct Room {
     pub(crate) cut_in_layer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) soot: Option<soot::Soot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) canvas_effect: Option<canvas_effect::CanvasEffect>,
     #[serde(skip)]
     pub(crate) gallery_requests: Vec<String>,
     #[serde(skip)]
@@ -429,6 +432,9 @@ impl Room {
                 })),
             });
         }
+        if let Some(effect) = &self.canvas_effect {
+            state["canvas_effect"] = effect.state();
+        }
         state
     }
     pub(crate) fn enter(
@@ -469,6 +475,7 @@ impl Room {
             cut_in_layer_bounds: None,
             cut_in_layer: None,
             soot: None,
+            canvas_effect: None,
             pending_background: None,
             gallery_requests: Vec::new(),
             music_fade: None,
@@ -670,6 +677,10 @@ impl Room {
                         (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/AutoRead" => {
                             self.wait = Wait::AutoRead;
                             return Ok(());
+                        }
+                        (15, [Int(0), Int(2)]) => {
+                            self.scene.music = None;
+                            self.music_fade = Some(0);
                         }
                         (15, [Int(0), Int(steps), Int(3)]) if *steps >= 0 => {
                             self.scene.music = None;
@@ -924,13 +935,19 @@ impl Room {
                                 _ => soot::SootStyle::Pale,
                             };
                             self.soot = Some(soot::Soot::start(style)?);
+                            self.canvas_effect = None;
                         }
-                        (29, [Int(style @ (2 | 3)), Int(0), Int(1001)]) => bail!(
-                            "{}:{:#x} label {:?}: unsupported CS0402 surface composition (29/1001 start, style {style}), execution state {}",
-                            self.vm.module_name(script, library), self.vm.pc, self.vm.label, self.vm.context()
-                        ),
+                        (29, [Int(2), Int(0), Int(1001)]) => {
+                            self.canvas_effect = Some(Default::default());
+                            self.soot = None;
+                        }
+                        (29, [Int(3), Int(0), Int(1001)]) => {
+                            self.canvas_effect.get_or_insert_with(Default::default).waves = true;
+                            self.soot = None;
+                        }
                         (29, [Int(1 | 2), Int(1001)]) => {
                             self.soot = None;
+                            self.canvas_effect = None;
                         }
                         (29, [Int(hold), Int(frames), Int(rule), Int(h), Int(w), Int(y), Int(x), Int(1000)]) => {
                             let mask = RuleMask { index: u16::try_from(*rule)?,
