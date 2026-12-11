@@ -123,7 +123,8 @@ fn displaced_rows_sample_the_source_on_restart_and_leave_clipped_edges_clear() {
         // The logical canvas stays 16x16 when the presentation target doubles.
         // Two whole clipped rows and the uncovered left of the +3 band must
         // remain transparent away from the resampled band boundaries.
-        let scaled = renderer.capture(&rt.host.scene, &mut rt.assets, [32, 32], [0; 4]).unwrap();
+        let scaled = renderer.capture_scaled(&rt.host.scene, &mut rt.assets, [16, 16], [0; 4], 2).unwrap();
+        assert_eq!(scaled.dimensions(), (32, 32));
         assert_eq!(scaled.get_pixel(15, 13).0, [0; 4]);
         assert_eq!(scaled.get_pixel(1, 9).0, [0; 4]);
         assert_eq!(scaled.get_pixel(15, 9).0[3], 255);
