@@ -546,12 +546,12 @@ impl Play {
         {
             return Ok(now >= self.next_skip);
         }
-        if self.forward == Forward::Auto && self.visible == total {
-            if self.message_clock.advance(self.entered, now,
-                self.settings.auto_read_due(&page.text, elapsed) && !self.sound.voice_busy(host, client)?,
-            ) {
-                return Ok(true);
-            }
+        if self.forward == Forward::Auto && self.new_speech.is_none()
+            && self.message_clock.advance(self.entered, now, self.settings.auto_message_ready(
+                &page.text, elapsed, self.visible == total, self.sound.page_voice_busy(host, client, page)?,
+            ))
+        {
+            return Ok(true);
         }
         Ok(self.message_acknowledged(
             total,

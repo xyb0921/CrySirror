@@ -1116,9 +1116,10 @@ impl Play {
                 if self.message_hidden {
                     return Ok(());
                 }
-                let total = title.opening.pages[self.page].text.chars().count();
+                let page = &title.opening.pages[self.page];
+                let total = page.text.chars().count();
                 let count = self.message_clock.reveal(
-                    &self.settings, &title.opening.pages[self.page].text, self.visible, now,
+                    &self.settings, &page.text, self.visible, now,
                 );
                 if count > self.visible {
                     self.visible = count;
@@ -1153,11 +1154,11 @@ impl Play {
                 {
                     self.advance(now);
                 } else if self.forward == Forward::Auto
-                    && self.visible == total
-                    && self.message_clock.advance(self.entered, now,
-                        self.settings.auto_read_due(&title.opening.pages[self.page].text, now.saturating_sub(self.entered))
-                            && !self.sound.voice_busy(host, client)?,
-                    )
+                    && self.new_speech.is_none()
+                    && self.message_clock.advance(self.entered, now, self.settings.auto_message_ready(
+                        &page.text, now.saturating_sub(self.entered), self.visible == total,
+                        self.sound.page_voice_busy(host, client, page)?,
+                    ))
                 {
                     self.advance(now);
                 } else {
@@ -1324,11 +1325,11 @@ impl Play {
                     self.visible = length;
                     self.dirty = true;
                 } else if click || enter || skipping && now >= self.next_skip
-                    || self.forward == Forward::Auto && self.visible == length
-                        && self.message_clock.advance(self.entered, now,
-                            self.settings.auto_read_due(&page.text, now.saturating_sub(self.entered))
-                                && !self.sound.voice_busy(host, client)?,
-                        ) {
+                    || self.forward == Forward::Auto && self.new_speech.is_none()
+                        && self.message_clock.advance(self.entered, now, self.settings.auto_message_ready(
+                            &page.text, now.saturating_sub(self.entered), self.visible == length,
+                            self.sound.page_voice_busy(host, client, page)?,
+                        )) {
                     if self.voice_repeat {
                         self.sound.voice(host, client, None, &self.settings)?;
                         self.voice_repeat = false;

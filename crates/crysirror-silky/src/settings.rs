@@ -10,6 +10,7 @@ pub struct Settings {
     pub skip_speed: u8,
     pub auto: bool,
     pub auto_speed: u8,
+    pub auto_voice_wait: bool,
     pub continue_auto: bool,
     pub continue_skip: bool,
     pub choice_save: bool,
@@ -36,6 +37,7 @@ impl Default for Settings {
             skip_speed: 50,
             auto: false,
             auto_speed: 50,
+            auto_voice_wait: true,
             continue_auto: true,
             continue_skip: true,
             choice_save: true,
@@ -142,7 +144,20 @@ impl Settings {
             _ => elapsed,
         }
     }
-    pub(crate) fn auto_read_due(&self, text: &str, elapsed_ms: u64) -> bool {
+    /// A voiced message is notified by its voice channel, independently of
+    /// progressive text. AutoVoiceWait also applies the CP932 read deadline.
+    /// An unvoiced message waits for its presenter and that deadline.
+    pub(crate) fn auto_message_ready(
+        &self, text: &str, elapsed_ms: u64, fully_visible: bool, page_voice_busy: Option<bool>,
+    ) -> bool {
+        match page_voice_busy {
+            Some(true) => false,
+            Some(false) => !self.auto_voice_wait || self.auto_read_due(text, elapsed_ms),
+            None => fully_visible && self.auto_read_due(text, elapsed_ms),
+        }
+    }
+
+    fn auto_read_due(&self, text: &str, elapsed_ms: u64) -> bool {
         // MES stores the message as CP932. A native line break occupies two
         // bytes and the timer counts pairs across the entire message buffer.
         let encoded = encoding_rs::SHIFT_JIS.encode(text).0;
@@ -272,6 +287,20 @@ mod tests {
         s.auto_speed = 0;
         assert!(!s.auto_read_due("一二", 1000));
         assert!(s.auto_read_due("一二", 1001));
+    }
+
+    #[test]
+    fn auto_read_routes_voiced_pages_to_sound_and_unvoiced_pages_to_the_presenter() {
+        let mut settings = Settings { auto_speed: 0, ..Settings::default() };
+        let text = "一二";
+        assert!(!settings.auto_message_ready(text, 1000, true, Some(false)));
+        assert!(settings.auto_message_ready(text, 1001, false, Some(false)));
+        assert!(!settings.auto_message_ready(text, 1001, false, None));
+        assert!(settings.auto_message_ready(text, 1001, true, None));
+        settings.auto_voice_wait = false;
+        assert!(settings.auto_message_ready(text, 100, false, Some(false)));
+        assert!(!settings.auto_message_ready(text, 1001, true, Some(true)));
+        assert!(!settings.auto_message_ready(text, 100, true, None));
     }
 
     #[test]

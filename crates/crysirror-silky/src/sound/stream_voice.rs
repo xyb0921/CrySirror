@@ -48,6 +48,12 @@ fn notify_frames(frames: u64, source_rate: u32, output_rate: u32) -> u64 {
 }
 
 impl Sound {
+    pub(crate) fn page_voice_busy(
+        &self, host: &mut dyn HostServices, client: ClientId, page: &crate::story::Page,
+    ) -> Result<Option<bool>> {
+        page.voice.as_ref().map(|_| self.voice_busy(host, client)).transpose()
+    }
+
     pub(crate) fn voice_busy(&self, host: &mut dyn HostServices, client: ClientId) -> Result<bool> {
         if self.pending[1].is_some() {
             return Ok(true);
