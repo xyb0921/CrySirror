@@ -1,5 +1,16 @@
 # Fourth-chapter screen effects
 
+## Accepted Windows build
+
+The user completed manual acceptance of R32-RC1 on Windows. The annotated
+`kimaten-r32` and `kimaten-r32-rc1` tags identify commit
+`7ab3f2e9be15bfa7cf3591cdda84f589261deb5f`. The desktop executable from
+the locked Release build has SHA-256
+`7b73ae4c737f8bd1d7118eabbc8e42b5643a2248564120d17bf428d482001a10`.
+Both earned histories end on the label-250 message. Their saved cursor
+digests are `6f9b0d4102b51951cc5d34996b1e96b4310413f3d15085338704853b29f4621a`
+and `8b1d183f6b626e9b9c56d6f7804d5121348f1eeb904249b1a81bfd34b8ee41ad`.
+
 ## Original presentation
 
 Both earned histories resume in `04_02.MES` at the label-177 message,
@@ -65,7 +76,8 @@ and wave counters are recreated when loading a waiting page.
 
 The message at label 250 is stable at PC `0x167fe`. After confirmation the
 player first stops inside library function 14, at `LIBLARY.LIB:0x15b0`,
-on service 15/5 (channel 0, track 15, caller's duration argument 64).
+on service 15/5 (channel 0, track 15). Library function 14 passes the
+caller's other argument, 64, to service 15/4 at library PC `0x1843`.
 The subsequent script call at `04_02.MES:0x16dda` uses service 29/group
 1002/operation 1. The
 original creates a separate presentation with up to 255 textured sprites,
