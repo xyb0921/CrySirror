@@ -1,5 +1,15 @@
 # API change log
 
+## `cdab0c25333daa89` (2026-12-12) — Per-texel source alpha for rule masks
+
+`LayerMask.alpha_operation` accepts `"limit"` or `"subtract"` on a
+single-channel byte mask. For each source texel, `limit` takes the smaller
+of its alpha and the transformed mask byte. `subtract` removes that byte
+from source alpha with saturation at zero. Both operations precede texture
+filtering. Omit the field to keep the existing mask behavior. Rust struct
+literals can add `alpha_operation: None`. The previous fingerprint was
+`e377125d7ec95bfd`.
+
 ## `e377125d7ec95bfd` (2026-12-07) — Puppet clipping and destination color
 
 Existing serialized rigs and frames default to linear-light composition and

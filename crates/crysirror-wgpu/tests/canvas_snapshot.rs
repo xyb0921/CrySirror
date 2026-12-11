@@ -82,6 +82,38 @@ fn submit(rt: &mut Runtime, value: serde_json::Value) {
     let batch: ServiceBatch = serde_json::from_value(value).unwrap();
     rt.host.engine.submit(ClientId(1), &batch).unwrap();
 }
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn a_rule_limits_or_removes_existing_alpha_before_sampling() {
+    let (dir, mut rt, mut renderer) = fixture();
+    let assets = dir.path().join("assets");
+    let source = image::RgbaImage::from_fn(16, 16, |_, y| {
+        image::Rgba([255, 0, 0, [0, 40, 128, 255][y as usize / 4]])
+    });
+    source.save(assets.join("partial.png")).unwrap();
+    image::RgbaImage::from_fn(16, 16, |x, _| {
+        image::Rgba([[0, 64, 128, 255][x as usize / 4], 0, 0, 255])
+    }).save(assets.join("rule.png")).unwrap();
+    for phase in [0, 102, 204, 307, 409, 512] {
+        for operation in ["limit", "subtract"] {
+            submit(&mut rt, json!({"layers":[{"op":"put","layer":{
+                "id":1,"rect":[0,0,16,16],"paint":{"kind":"image","asset":"partial.png"},
+                "filter":{"mask":{"asset":"rule.png","channel":"red","scale":-1.0,
+                    "offset":phase,"alpha_operation":operation}},
+                "blend":{"stored_byte":{"mode":"alpha_over255"}}
+            }}]}));
+            let image = capture(&mut rt, &mut renderer);
+            for (x, rule) in [(1,0), (5,64), (9,128), (13,255)] {
+                let mask = (phase - rule).clamp(0i32, 255) as u8;
+                for (y, alpha) in [(1,0u8), (5,40), (9,128), (13,255)] {
+                    let expected = if operation == "limit" { alpha.min(mask) } else { alpha.saturating_sub(mask) };
+                    assert_eq!(image.get_pixel(x,y).0, [expected, 0, 0, expected], "{operation} at phase {phase}");
+                }
+            }
+        }
+    }
+}
 fn capture(rt: &mut Runtime, r: &mut Renderer) -> image::RgbaImage {
     r.set_engine_frame(rt.host.engine.frame([16, 16]).unwrap())
         .unwrap();

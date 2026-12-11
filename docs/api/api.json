@@ -28181,6 +28181,12 @@
         },
         {
           "default": null,
+          "doc": "Combine each source texel's stored alpha with the selected mask byte before sampling. An absent value uses the existing replacement or multiplication behavior.",
+          "name": "alpha_operation",
+          "rust_type": "Option<MaskAlphaOperation>"
+        },
+        {
+          "default": null,
           "doc": "Address mask pixels in source-image coordinates; outside pixels keep their original alpha instead of stretching or clamping the mask.",
           "name": "source_space",
           "rust_type": "bool"
@@ -31211,7 +31217,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "e377125d7ec95bfd",
+  "fingerprint": "cdab0c25333daa89",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {
