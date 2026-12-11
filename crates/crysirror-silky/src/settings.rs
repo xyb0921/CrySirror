@@ -54,6 +54,61 @@ impl Default for Settings {
         }
     }
 }
+/// The Windows presenter polls for another glyph or a completed message once
+/// per game update. Faster host callbacks may still handle input and audio.
+#[derive(Default)]
+pub(crate) struct MessageClock {
+    last_poll: Option<u64>,
+    next_glyph: u64,
+    pending_advance: Option<(u64, u64)>,
+}
+
+impl MessageClock {
+    fn frame(now: u64) -> u64 {
+        now.saturating_mul(60) / 1000
+    }
+
+    fn polling(&mut self, now: u64) -> bool {
+        if self.last_poll.is_none_or(|last| Self::frame(last) != Self::frame(now)) {
+            self.last_poll = Some(now);
+        }
+        self.last_poll == Some(now)
+    }
+
+    pub(crate) fn reveal(&mut self, settings: &Settings, text: &str, shown: usize, now: u64) -> usize {
+        if self.polling(now) || shown == 0 || !settings.progressive || settings.speed == 100 {
+            settings.reveal(text, shown, now, &mut self.next_glyph)
+        } else {
+            shown
+        }
+    }
+
+    pub(crate) fn cancel_advance(&mut self) {
+        self.pending_advance = None;
+    }
+
+    pub(crate) fn advance(&mut self, entered: u64, now: u64, ready: bool) -> bool {
+        if !ready {
+            self.cancel_advance();
+            return false;
+        }
+        if !self.polling(now) {
+            return false;
+        }
+        let frame = Self::frame(now);
+        // Completing the native presenter wakes the script. Its next message
+        // is entered on a subsequent update even if the read deadline has passed.
+        if let Some((page, first)) = self.pending_advance
+            && page == entered && frame > first
+        {
+            self.cancel_advance();
+            return true;
+        }
+        self.pending_advance = Some((entered, frame));
+        false
+    }
+}
+
 impl Settings {
     pub fn valid(&self) -> bool {
         self.effects < 3
@@ -255,6 +310,32 @@ mod tests {
         }
         assert_eq!(s.reveal("次頁", 0, 480, &mut next), 1);
         assert_eq!(next, 555);
+    }
+
+    #[test]
+    fn message_completion_is_delivered_once_on_a_later_poll() {
+        let mut clock = MessageClock::default();
+        assert!(!clock.advance(5, 113, true));
+        assert!(!clock.advance(5, 115, true));
+        assert!(clock.advance(5, 120, true));
+        assert!(!clock.advance(120, 126, true));
+        assert!(!clock.advance(120, 137, false));
+        assert!(!clock.advance(120, 138, true));
+        clock.cancel_advance();
+        assert!(!clock.advance(120, 160, true));
+        assert!(!clock.advance(160, 187, true));
+        assert!(clock.advance(160, 206, true));
+    }
+
+    #[test]
+    fn message_polling_keeps_fractional_host_frames_and_coalesces_late_calls() {
+        let mut clock = MessageClock::default();
+        let settings = Settings { speed: 99, ..Settings::default() };
+        let mut shown = 0;
+        for (now, expected) in [(0,1), (6,1), (12,1), (17,2), (34,3), (50,4), (400,5), (401,5)] {
+            shown = clock.reveal(&settings, "あいうえおかき", shown, now);
+            assert_eq!(shown, expected);
+        }
     }
 
     #[test]

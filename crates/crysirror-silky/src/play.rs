@@ -191,7 +191,7 @@ pub struct Play {
     entered: u64,
     effect_clock: crate::motion::EffectClock,
     next_skip: u64,
-    next_glyph: u64,
+    message_clock: super::settings::MessageClock,
     pub read: ReadBits,
     read_dirty: bool,
     pub(crate) scenario_reads: ScenarioReads,
@@ -261,7 +261,7 @@ impl Default for Play {
             entered: 0,
             effect_clock: Default::default(),
             next_skip: 0,
-            next_glyph: 0,
+            message_clock: Default::default(),
             read: Default::default(),
             read_dirty: false,
             scenario_reads: ScenarioReads::default(),
@@ -794,6 +794,9 @@ impl Play {
         input: InputFrame,
     ) -> Result<()> {
         let now = host.now_ms();
+        if self.forward != Forward::Auto {
+            self.message_clock.cancel_advance();
+        }
         let notices = self.room_notices.len();
         self.room_notices.retain(|notice| notice.until > now);
         self.dirty |= self.room_notices.len() != notices;
@@ -1114,8 +1117,8 @@ impl Play {
                     return Ok(());
                 }
                 let total = title.opening.pages[self.page].text.chars().count();
-                let count = self.settings.reveal(
-                    &title.opening.pages[self.page].text, self.visible, now, &mut self.next_glyph,
+                let count = self.message_clock.reveal(
+                    &self.settings, &title.opening.pages[self.page].text, self.visible, now,
                 );
                 if count > self.visible {
                     self.visible = count;
@@ -1151,10 +1154,10 @@ impl Play {
                     self.advance(now);
                 } else if self.forward == Forward::Auto
                     && self.visible == total
-                    && self.settings.auto_read_due(
-                        &title.opening.pages[self.page].text, now.saturating_sub(self.entered),
+                    && self.message_clock.advance(self.entered, now,
+                        self.settings.auto_read_due(&title.opening.pages[self.page].text, now.saturating_sub(self.entered))
+                            && !self.sound.voice_busy(host, client)?,
                     )
-                    && !self.sound.voice_busy(host, client)?
                 {
                     self.advance(now);
                 } else {
@@ -1322,8 +1325,10 @@ impl Play {
                     self.dirty = true;
                 } else if click || enter || skipping && now >= self.next_skip
                     || self.forward == Forward::Auto && self.visible == length
-                        && self.settings.auto_read_due(&page.text, now.saturating_sub(self.entered))
-                        && !self.sound.voice_busy(host,client)? {
+                        && self.message_clock.advance(self.entered, now,
+                            self.settings.auto_read_due(&page.text, now.saturating_sub(self.entered))
+                                && !self.sound.voice_busy(host, client)?,
+                        ) {
                     if self.voice_repeat {
                         self.sound.voice(host, client, None, &self.settings)?;
                         self.voice_repeat = false;
@@ -1338,7 +1343,7 @@ impl Play {
                         self.next_recall_message(host, client, now, skipping)?;
                     }
                 } else {
-                    let count = self.settings.reveal(&page.text, self.visible, now, &mut self.next_glyph);
+                    let count = self.message_clock.reveal(&self.settings, &page.text, self.visible, now);
                     if count > self.visible { self.visible=count;self.dirty=true; }
                 }
             }

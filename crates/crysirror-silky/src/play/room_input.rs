@@ -533,7 +533,7 @@ impl Play {
         let page = room.page.as_ref().context("message wait without a page")?;
         let total = page.text.chars().count();
         let elapsed = now.saturating_sub(self.entered);
-        let visible = self.settings.reveal(&page.text, self.visible, now, &mut self.next_glyph);
+        let visible = self.message_clock.reveal(&self.settings, &page.text, self.visible, now);
         if visible > self.visible {
             self.visible = visible;
             self.dirty = true;
@@ -547,9 +547,9 @@ impl Play {
             return Ok(now >= self.next_skip);
         }
         if self.forward == Forward::Auto && self.visible == total {
-            if self.settings.auto_read_due(&page.text, elapsed)
-                && !self.sound.voice_busy(host, client)?
-            {
+            if self.message_clock.advance(self.entered, now,
+                self.settings.auto_read_due(&page.text, elapsed) && !self.sound.voice_busy(host, client)?,
+            ) {
                 return Ok(true);
             }
         }
