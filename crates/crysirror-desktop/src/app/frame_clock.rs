@@ -28,6 +28,13 @@ impl FrameClock {
         elapsed.saturating_sub(excluded)
     }
 
+    pub(super) fn until_next_tick(
+        &self, now: Instant, remaining_ms: u64, opening: Option<Range<Instant>>,
+    ) -> Duration {
+        let elapsed = self.active_elapsed(now, opening).min(SIMULATION_STEP_LIMIT);
+        Duration::from_millis(remaining_ms).saturating_sub(elapsed + self.simulation_remainder)
+    }
+
     pub(super) fn finish_active_interval(&mut self, now: Instant, opening: Option<Range<Instant>>) {
         self.active_time = self
             .active_time
@@ -67,6 +74,22 @@ impl FrameClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_deadline_uses_the_same_active_fraction_as_the_simulation() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut clock = FrameClock::new(start, 0);
+        let sample = start + Duration::from_micros(6500);
+        assert_eq!(clock.sample(sample, false, None).0, 6);
+        let due = start + ms(16);
+        assert_eq!(clock.until_next_tick(sample, 10, None), due - sample);
+        assert!(clock.until_next_tick(due, 10, None).is_zero());
+        let open = Some(start + ms(7)..start + ms(57));
+        assert_eq!(clock.until_next_tick(start + ms(60), 10, open), ms(6));
+        clock.reanchor(start + ms(1000));
+        assert_eq!(clock.until_next_tick(start + ms(1003), 10, None), ms(7));
+    }
 
     #[test]
     fn live_presentation_consumes_the_full_active_interval_and_fraction() {

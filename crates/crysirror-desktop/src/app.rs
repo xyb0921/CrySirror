@@ -214,6 +214,7 @@ struct WindowState {
     renderer: Renderer,
     config: wgpu::SurfaceConfiguration,
     minimized: bool,
+    repaint: bool,
     window_policy: Option<(bool, bool)>,
     applied_fullscreen_request: Option<(u32, bool)>,
     fps_sample: (Instant, u32),
@@ -446,6 +447,9 @@ impl App {
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let event_loop = EventLoop::new()?;
+        if options.frames.is_none() {
+            core.rt().enable_task_driven_presentation();
+        }
         let frame_clock = FrameClock::new(Instant::now(), core.rt().now_ms());
         let mut app = Self {
             core,
@@ -657,6 +661,7 @@ impl App {
             renderer,
             config,
             minimized: false,
+            repaint: true,
             fps_sample: (Instant::now(), 0),
             window_policy: None,
             applied_fullscreen_request: None,
@@ -691,6 +696,7 @@ impl App {
         let dir = cap_dir(&self.options.state_dir)?;
         let bytes = vfs::read_limited(&dir, "quick.save").map_err(|e| anyhow::anyhow!("{e}"))?;
         self.core.rt().restore(&bytes)?;
+        if let Some(w) = &mut self.window { w.repaint = true; }
         self.input.buttons_pressed = 0;
         self.frame_clock = FrameClock::new(Instant::now(), self.core.rt().now_ms());
         log::info!("restored quick.save; audio restarts at sample zero");
@@ -892,15 +898,20 @@ impl App {
         };
         w.renderer.set_profiler(rt.profiler.clone(), snapshot.frame);
         let acquire_span = profiler.span(profiler.frame(), "desktop.acquire");
+        if !w.repaint && rt.frame_schedule().is_some_and(|hint| !hint.redraw) {
+            return Ok(());
+        }
         let (frame, reconfigure) = match w.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Lost => {
+                w.repaint = true;
                 w.surface = self.instance.create_surface(w.window.clone())?;
                 w.surface.configure(&w.renderer.gpu.device, &w.config);
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
+                w.repaint = true;
                 w.surface.configure(&w.renderer.gpu.device, &w.config);
                 return Ok(());
             }
@@ -943,6 +954,7 @@ impl App {
         {
             let _present_span = profiler.span(profiler.frame(), "desktop.present");
             w.renderer.gpu.queue.present(frame);
+            w.repaint = false;
         }
         if reconfigure {
             w.surface.configure(&w.renderer.gpu.device, &w.config);
@@ -979,6 +991,12 @@ impl App {
         if self.error.is_some() {
             el.exit();
             return Ok(());
+        }
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Occluded(false) | WindowEvent::Focused(true))
+            && let Some(window) = self.window.as_mut()
+        {
+            window.repaint = true;
         }
         match event {
             // A running game may confirm or save first; it halts when done.
@@ -1332,6 +1350,22 @@ impl ApplicationHandler for App {
         }
         if let Err(error) = self.audio.poll_device() {
             self.fail(el, error);
+            return;
+        }
+        let now = Instant::now();
+        let can_wait = self.window.as_ref().is_some_and(|w| !w.minimized && !w.repaint)
+            && !self.core.frame_pending(&self.audio) && !self.audio.device_opening();
+        if can_wait && let Some(remaining) = {
+            let rt = self.core.rt();
+            rt.frame_schedule().map(|s| s.next_tick_ms.saturating_sub(rt.now_ms()))
+        } {
+            let wait = self.frame_clock.until_next_tick(now, remaining, self.audio.device_opening_interval(now));
+            // Native application tasks share a millisecond poll loop. Only a
+            // due task, an invalidated window or unfinished host work needs a redraw.
+            el.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(1)));
+            if wait.is_zero() && let Some(w) = &self.window {
+                w.window.request_redraw();
+            }
             return;
         }
         el.set_control_flow(ControlFlow::WaitUntil(

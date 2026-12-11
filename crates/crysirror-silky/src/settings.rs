@@ -64,9 +64,62 @@ pub(crate) struct MessageClock {
     last_poll: Option<u64>,
     next_glyph: u64,
     pending_advance: Option<(u64, u64)>,
+    live: Option<LiveMessageTasks>,
+}
+
+struct LiveMessageTasks {
+    emote_finished: u64,
+    next_tick_ms: u64,
+    task_redraw: bool,
+    redraw: bool,
 }
 
 impl MessageClock {
+    /// Silky serially visits the 15 ms presenter/sprite tasks and the 16 ms
+    /// E-mote task, then draws if a task changed the scene. The first
+    /// eligible integer millisecond is one past each registered interval.
+    pub(super) fn begin_live_tasks(
+        &mut self, now: u64, active: bool, emote: bool, animated_speaker: bool,
+    ) -> Option<bool> {
+        if !active {
+            self.live = None;
+            return None;
+        }
+        let first = self.live.as_ref().is_none_or(|tasks| now < tasks.emote_finished);
+        if first {
+            self.last_poll = Some(now);
+        }
+        let message_due = self.polling(now);
+        let message_finished = self.last_poll.unwrap_or(now);
+        let tasks = self.live.get_or_insert(LiveMessageTasks {
+            emote_finished: now, next_tick_ms: now, task_redraw: true, redraw: true,
+        });
+        let emote_due = emote && (first || now.saturating_sub(tasks.emote_finished) > 16);
+        if emote_due {
+            tasks.emote_finished = now;
+        }
+        tasks.next_tick_ms = message_finished.saturating_add(16);
+        if emote {
+            tasks.next_tick_ms = tasks.next_tick_ms.min(tasks.emote_finished.saturating_add(17));
+        }
+        tasks.task_redraw = first || emote_due || message_due && animated_speaker;
+        // Retain presentation while frame/resource preparation is unfinished.
+        tasks.redraw = true;
+        emote.then_some(emote_due)
+    }
+
+    pub(super) fn finish_live_tasks(&mut self, scene_changed: bool) {
+        if let Some(tasks) = &mut self.live {
+            tasks.redraw = tasks.task_redraw || scene_changed;
+        }
+    }
+
+    pub(super) fn frame_schedule(&self) -> Option<crysirror_core::vm::FrameSchedule> {
+        self.live.as_ref().map(|tasks| crysirror_core::vm::FrameSchedule {
+            next_tick_ms: tasks.next_tick_ms, redraw: tasks.redraw,
+        })
+    }
+
     fn polling(&mut self, now: u64) -> bool {
         if self.last_poll.is_none_or(|last| now.saturating_sub(last) > 15) {
             self.last_poll = Some(now);
@@ -383,6 +436,46 @@ mod tests {
             shown = count;
         }
         assert_eq!(published, [0, 116, 230, 347]);
+    }
+
+    #[test]
+    fn live_message_and_emote_tasks_rearm_independently_and_publish_on_change() {
+        let mut clock = MessageClock::default();
+        assert_eq!(clock.begin_live_tasks(100, true, true, false), Some(true));
+        clock.finish_live_tasks(false);
+        assert_eq!(clock.frame_schedule().unwrap().next_tick_ms, 116);
+        assert!(clock.frame_schedule().unwrap().redraw);
+
+        assert_eq!(clock.begin_live_tasks(116, true, true, false), Some(false));
+        clock.finish_live_tasks(false);
+        let next = clock.frame_schedule().unwrap();
+        assert_eq!(next.next_tick_ms, 117);
+        assert!(!next.redraw);
+        clock.finish_live_tasks(true);
+        assert!(clock.frame_schedule().unwrap().redraw);
+
+        assert_eq!(clock.begin_live_tasks(117, true, true, false), Some(true));
+        clock.finish_live_tasks(false);
+        assert_eq!(clock.frame_schedule().unwrap().next_tick_ms, 132);
+        assert!(clock.frame_schedule().unwrap().redraw);
+        assert_eq!(clock.begin_live_tasks(132, true, true, true), Some(false));
+        clock.finish_live_tasks(false);
+        assert!(clock.frame_schedule().unwrap().redraw);
+
+        // A long frame runs each due callback once. Returning from a panel
+        // or restoring an earlier logical time reinitializes the live tasks.
+        assert_eq!(clock.begin_live_tasks(970, true, true, false), Some(true));
+        assert_eq!(clock.frame_schedule().unwrap().next_tick_ms, 986);
+        assert_eq!(clock.begin_live_tasks(50, true, true, false), Some(true));
+        assert_eq!(clock.frame_schedule().unwrap().next_tick_ms, 66);
+        assert_eq!(clock.begin_live_tasks(51, false, true, false), None);
+        assert!(clock.frame_schedule().is_none());
+        assert_eq!(clock.begin_live_tasks(1000, true, false, false), None);
+        assert_eq!(clock.begin_live_tasks(1016, true, false, false), None);
+        clock.finish_live_tasks(false);
+        let text_only = clock.frame_schedule().unwrap();
+        assert_eq!(text_only.next_tick_ms, 1032);
+        assert!(!text_only.redraw);
     }
 
     #[test]

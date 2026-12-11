@@ -249,6 +249,9 @@ impl TitleController {
 }
 
 impl VmAdapter for TitleController {
+    fn frame_schedule(&self) -> Option<crysirror_core::vm::FrameSchedule> {
+        self.play.frame_schedule()
+    }
     fn engine_id(&self) -> &'static str {
         "silky"
     }

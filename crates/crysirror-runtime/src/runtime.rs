@@ -165,6 +165,7 @@ pub struct SharedHost {
     /// Active elapsed time published by the platform for the current simulation frame.
     /// Fixed-step and headless hosts leave this unset.
     pub presentation_clock_ms: Option<u64>,
+    task_driven_presentation: bool,
     /// Backend metadata, independent of saved simulation/input state. The
     /// position is absent until the backend actually reports one.
     pub pointer_observation: crysirror_core::service::PointerObservation,
@@ -1850,6 +1851,9 @@ impl HostServices for SharedHost {
     fn now_ms(&self) -> u64 {
         self.clock_ms
     }
+    fn task_driven_presentation(&self) -> bool {
+        self.task_driven_presentation
+    }
     fn presentation_time_ms(&self) -> u64 {
         self.presentation_clock_ms.unwrap_or(self.clock_ms)
     }
@@ -2649,6 +2653,7 @@ impl Runtime {
                 window_geometry: None,
                 presentation_fps: None,
                 presentation_clock_ms: None,
+                task_driven_presentation: false,
                 pointer_observation: Default::default(),
                 pointer_activity: None,
                 input_observation: None,
@@ -2846,6 +2851,23 @@ impl Runtime {
             .iter()
             .any(|session| session.vm.preparation_pending()))
     }
+    /// The live native desktop owns the window cadence only for a sole client.
+    pub fn enable_task_driven_presentation(&mut self) {
+        self.host.task_driven_presentation = self.sessions.len() == 1;
+    }
+
+    pub fn frame_schedule(&self) -> Option<crysirror_core::vm::FrameSchedule> {
+        let [session] = self.sessions.as_slice() else { return None };
+        if !self.host.task_driven_presentation || session.yielded == VmYield::Halted {
+            return None;
+        }
+        let schedule = session.vm.frame_schedule()?;
+        if self.presentation_pending() || self.native_restores.active(session.id) {
+            return None;
+        }
+        Some(schedule)
+    }
+
     /// Keep displaying the last complete frame while a native callback awaits
     /// resources. This does not block internal image/canvas preparation.
     pub fn presentation_pending(&self) -> bool {

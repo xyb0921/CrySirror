@@ -785,6 +785,20 @@ impl Play {
         self.soot_overlay.path.as_deref()
     }
 
+    fn automatic_message(&self) -> bool {
+        self.forward == Forward::Auto && self.confirm.is_none() && !self.message_hidden
+            && match self.screen {
+                Screen::Story => true,
+                Screen::Recall => self.recall_ramp.is_none() && self.recall_choice().is_none(),
+                Screen::Investigation => self.room.as_ref().is_some_and(|r| r.wait == crate::room::Wait::Message),
+                _ => false,
+            }
+    }
+
+    pub(super) fn frame_schedule(&self) -> Option<crysirror_core::vm::FrameSchedule> {
+        if self.automatic_message() { self.message_clock.frame_schedule() } else { None }
+    }
+
     pub fn tick(
         &mut self,
         title: &Title,
@@ -794,6 +808,17 @@ impl Play {
         input: InputFrame,
     ) -> Result<()> {
         let now = host.now_ms();
+        let message = match self.screen {
+            Screen::Story => title.opening.pages.get(self.page),
+            Screen::Recall => self.recall_pages.get(self.recall_at),
+            Screen::Investigation => self.room.as_ref().and_then(|r| r.page.as_ref()),
+            _ => None,
+        };
+        let active = host.task_driven_presentation() && self.automatic_message() && message.is_some();
+        let emote = self.portrait.active().is_some() || message.is_some_and(|p| p.scene.portrait.is_some());
+        self.portrait.emote_task_due = self.message_clock.begin_live_tasks(
+            now, active, emote, message.is_some_and(|p| p.voice.is_some()),
+        );
         if self.forward != Forward::Auto {
             self.message_clock.cancel_advance();
         }
@@ -993,6 +1018,8 @@ impl Play {
         }
         self.update_dialogue_voice(host, client, &title.opening.pages)?;
 
+        // The investigation can also change independent room layers.
+        self.message_clock.finish_live_tasks(self.dirty || self.portrait.layer_changed || self.screen == Screen::Investigation);
         if self.dirty {
             title.room_maps.sync_highlight(&mut self.room_highlight,
                 self.room.as_ref().filter(|_|self.screen==Screen::Investigation),host,client)?;

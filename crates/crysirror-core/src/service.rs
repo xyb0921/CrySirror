@@ -2383,6 +2383,10 @@ pub trait HostServices: FileSystem {
     }
     fn submit(&mut self, client: ClientId, commands: &[Command]) -> Result<()>;
     fn now_ms(&self) -> u64;
+    /// A live host can poll native timer tasks independently of surface refresh.
+    fn task_driven_presentation(&self) -> bool {
+        false
+    }
     /// Session presentation time for visuals driven by active elapsed time.
     /// Hosts without a separate display clock use the logical VM clock.
     fn presentation_time_ms(&self) -> u64 {

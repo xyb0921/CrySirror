@@ -70,6 +70,8 @@ fn advance_pose(
 #[derive(Default)]
 pub struct Portrait {
     plane: u8,
+    pub(super) emote_task_due: Option<bool>,
+    pub(super) layer_changed: bool,
     fixed_origin: Option<[f32; 2]>,
     // Message-window banks continue evaluating while only the selected bank draws.
     sample_only: bool,
@@ -226,6 +228,7 @@ impl Portrait {
         prefetch: Option<&str>,
         continuing_speech: bool,
     ) -> Result<()> {
+        self.layer_changed = false;
         let layer = self.layer();
         let wanted = scene.and_then(|scene| scene.portrait.as_deref());
         let cg_generation = scene.and_then(|scene| scene.cg_load_pc);
@@ -237,6 +240,7 @@ impl Portrait {
                 1,
                 &serde_json::to_vec(&json!({"layers":[{"op":"remove","id":layer}]}))?,
             )?;
+            self.layer_changed = true;
             self.layer_present = false;
         }
         if rebind { self.shown = None; }
@@ -402,6 +406,9 @@ impl Portrait {
             self.last_ms = now;
             return Ok(());
         }
+        if !updated && !create_layer && self.emote_task_due == Some(false) {
+            return Ok(());
+        }
         if !updated && !create_layer && now >= self.last_ms && elapsed < 16 {
             return Ok(());
         }
@@ -428,6 +435,7 @@ impl Portrait {
                 "paint":{"kind":"solid","color":[0,0,0,0]}}}]}))?)?;
         }
         host.present_puppet_frame(client, layer, &serde_json::to_vec(&frame)?)?;
+        self.layer_changed = true;
         self.layer_present = true;
         Ok(())
     }
