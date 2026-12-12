@@ -97,6 +97,38 @@ pub const LOG_ROWS: usize = 5;
 mod tests {
     use super::*;
     #[test]
+    fn surface_effects_include_the_destination_before_add_and_rotation() -> anyhow::Result<()> {
+        use crate::room::{floating_lights::{BACKGROUND, FloatingLights}, spin::Spin};
+        use crysirror_puppet::{PartBlend, PuppetFrame};
+        let lights = FloatingLights::default();
+        let spin: Spin = serde_json::from_value(json!({"source":"copy"}))?;
+        for (id, scene, effect, texture_count) in [
+            (651, BACKGROUND, lights.frame(0)?, 4),
+            (651, BACKGROUND, lights.frame(24)?, 3),
+            (651, BACKGROUND, lights.frame(47)?, 1),
+            (652, "copy", spin.frame()?, 2),
+            (652, "scene", spin.frame()?, 3),
+        ] {
+            let mut view = View(BTreeMap::new());
+            view.pic(20, FULL, "prior");
+            view.surface_effect(id, scene, effect.clone())?;
+            assert!(!view.0.contains_key(&20));
+            let layer = &view.0[&id]["layer"];
+            let full: PuppetFrame = serde_json::from_value(layer["paint"]["frame"].clone())?;
+            assert!(full.stored_rgb);
+            assert_eq!(full.parts[1..], effect.parts);
+            assert_eq!(full.textures.len(), texture_count);
+            let base = &full.parts[0];
+            assert_eq!(full.textures[base.texture as usize], scene);
+            assert_eq!(base.blend, PartBlend::Normal);
+            assert_eq!(base.positions[0], [0., 0.]);
+            assert_eq!(base.positions[3], [1280., 720.]);
+            assert_eq!(base.colors, [[1.; 4]; 4]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn screen_shift_keeps_the_second_capture_stationary() {
         let mut view = View(BTreeMap::new());
         view.screen_shift("still", 4, -2);
@@ -207,6 +239,44 @@ impl View {
             layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
         }
     }
+    // Group 1001 draws onto surface 0. Add retains the destination alpha,
+    // so an empty mesh target would hide all three lights. Style 7 also
+    // exposes part of surface 0 under its rotating translucent overlay.
+    // Keep the destination and both effects in one stored-color pass.
+    fn surface_effect(
+        &mut self,
+        id: u32,
+        scene: &str,
+        mut frame: crysirror_puppet::PuppetFrame,
+    ) -> anyhow::Result<()> {
+        use crysirror_vfx::{screen::ScreenSpriteOptions, sprite_reveal::{self, RevealSprite}};
+        let options = ScreenSpriteOptions { canvas: [1280, 720], anchor: [0.; 2] };
+        let sprite = RevealSprite {
+            position: [0.; 2],
+            scale: [1.; 2],
+            radians: 0.,
+            start_tick: 0,
+            fade_ticks: 0,
+        };
+        let mut backdrop = sprite_reveal::pack(scene, options.canvas, &options, &[sprite], 0)?;
+        let mut base = backdrop.parts.remove(0);
+        base.id = "surface-0".into();
+        base.texture = match frame.textures.iter().position(|s| s == scene) {
+            Some(slot) => slot as u32,
+            None => {
+                let slot = frame.textures.len() as u32;
+                frame.textures.extend(backdrop.textures);
+                slot
+            }
+        };
+        frame.parts.insert(0, base);
+        frame.validate()?;
+        self.0.remove(&20);
+        let layer = &mut self.layer(id, FULL, json!({"kind":"mesh","frame":frame}), None)["layer"];
+        layer["order"] = json!([21, id]);
+        Ok(())
+    }
+
     fn room_images(&mut self, room: &crate::room::Room, overlay: Option<&str>) -> anyhow::Result<()> {
         if let Some((asset, offset)) = room.shake.as_ref().and_then(|shake| shake.sample()) {
             let layer = &mut self.layer(653, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
@@ -220,9 +290,7 @@ impl View {
             layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
         }
         if let Some(spin) = &room.spin {
-            let frame = spin.frame()?;
-            let layer = &mut self.layer(652, FULL, json!({"kind":"mesh","frame":frame}), None)["layer"];
-            layer["order"] = json!([21, 652]);
+            self.surface_effect(652, &room.scene.background, spin.frame()?)?;
         }
         if let Some(lights) = &room.lights {
             let exit = match room.wait {
@@ -231,18 +299,12 @@ impl View {
                 _ => 0,
             };
             if !lights.departing || matches!(room.wait, crate::room::Wait::LightExit { .. }) {
-                self.0.remove(&20);
-                self.pic(20, FULL, crate::room::floating_lights::BACKGROUND);
-                let frame = lights.frame(exit)?;
-                if !frame.parts.is_empty() {
-                    let layer = &mut self.layer(651, FULL, json!({"kind":"mesh","frame":frame}), None)["layer"];
-                    layer["order"] = json!([21, 651]);
-                }
+                self.surface_effect(651, crate::room::floating_lights::BACKGROUND, lights.frame(exit)?)?;
             }
         }
         if let Some((asset, alpha)) = room.voice_track.as_ref().and_then(|track| track.background_layer()) {
-            if room.surface_behind_standing {
-                self.0.get_mut(&20).unwrap()["layer"]["order"] = json!([19, 0]);
+            if room.surface_behind_standing && let Some(surface) = self.0.get_mut(&20) {
+                surface["layer"]["order"] = json!([19, 0]);
             }
             let layer = &mut self.layer(89, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
             layer["order"] = json!([20, i32::from(!room.surface_behind_standing)]);
@@ -515,26 +577,7 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
     }
     let opening = &title.opening;
     let room_page = p.room.as_ref().filter(|_|p.screen==Screen::Investigation).and_then(|r|r.page.as_ref());
-    match if room_page.is_some() { Screen::Story } else {p.screen} {
-        Screen::Title | Screen::ExitPrompt => {}
-        Screen::Card(i) => v.pic(20, FULL, &opening.cards[i]),
-        Screen::Story | Screen::Recall => {
-            if p.screen == Screen::Recall && let Some((image, color)) = p.recall_stills.display() {
-                v.pic(20, FULL, image);
-                if let Some(color) = color {
-                    let op = v.layer(85, FULL, json!({"kind":"solid","color":color}), None);
-                    op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
-                }
-                return Ok(v.0);
-            }
-            let page = if let Some(page)=room_page {page} else if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
-            v.pic(20, FULL, &page.scene.background);
-            if room_page.is_some() && let Some(room) = &p.room {
-                v.room_images(room, p.soot_overlay_path())?;
-            }
-            if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
-                return Ok(v.0);
-            }
+    let message = |v: &mut View, page: &crate::story::Page, visible: usize| {
             let [r, g, b, alpha] = p.settings.window_color;
             let base =
                 &mut v.atlas(21, "MESSAGE_P", [1480, 920], [0, 505, 1280, 215], [0, 0])["layer"];
@@ -551,7 +594,7 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
             let choices = p.room.as_ref().filter(|_| p.screen == Screen::Investigation).and_then(|room| {
                 if let crate::room::Wait::Choice { topics: false, options } = &room.wait { Some((options, room.hover)) } else { None }
             });
-            let shown = page.text.chars().take(if choices.is_some() { usize::MAX } else { p.visible }).collect::<String>();
+            let shown = page.text.chars().take(if choices.is_some() { usize::MAX } else { visible }).collect::<String>();
             if let Some((options, hover)) = choices { v.choice_rows(options, hover); }
             v.text(24, [280, 576, 940, 110], 28, WHITE, &shown);
             if p.screen == Screen::Recall && let Some(option) = p.recall_choice() {
@@ -599,6 +642,28 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
             if !p.note.is_empty() {
                 v.text(39, [275, 680, 305, 37], 18, WHITE, &p.note);
             }
+    };
+    match if room_page.is_some() { Screen::Story } else {p.screen} {
+        Screen::Title | Screen::ExitPrompt => {}
+        Screen::Card(i) => v.pic(20, FULL, &opening.cards[i]),
+        Screen::Story | Screen::Recall => {
+            if p.screen == Screen::Recall && let Some((image, color)) = p.recall_stills.display() {
+                v.pic(20, FULL, image);
+                if let Some(color) = color {
+                    let op = v.layer(85, FULL, json!({"kind":"solid","color":color}), None);
+                    op["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+                }
+                return Ok(v.0);
+            }
+            let page = if let Some(page)=room_page {page} else if p.screen == Screen::Recall { &p.recall_pages[p.recall_at] } else { &opening.pages[p.page] };
+            v.pic(20, FULL, &page.scene.background);
+            if room_page.is_some() && let Some(room) = &p.room {
+                v.room_images(room, p.soot_overlay_path())?;
+            }
+            if p.message_hidden || p.recall_ramp.as_ref().is_some_and(|r| r.to == 255) {
+                return Ok(v.0);
+            }
+            message(&mut v, page, p.visible);
         }
         Screen::Settings => v.settings(p, title),
         Screen::Bonus => v.bonus(p, title),
@@ -717,13 +782,18 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
             } else {
                 v.pic(20, FULL, &room.scene.background);
             }
+            if !p.message_hidden && let Some(page) = room.effect_page() {
+                message(&mut v, page, usize::MAX);
+            }
             if let crate::room::Wait::ScreenShift { x, y } = room.wait {
                 let asset = room.shift_surface.as_deref().ok_or_else(|| anyhow::anyhow!("missing screen shift capture"))?;
                 v.screen_shift(asset, x, y);
                 return Ok(v.0);
             }
             if let Some((asset, opacity)) = room.presentation_fade() {
-                let layer = &mut v.layer(23, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
+                let id = if room.effect_page().is_some() { 649 } else { 23 };
+                let layer = &mut v.layer(id, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
+                if id == 649 { layer["order"] = json!([20, id]); }
                 layer["opacity"] = json!(opacity);
                 layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
                 return Ok(v.0);
@@ -756,23 +826,32 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
                     let (key, mask) = p.room_rules[slot].as_ref()?;
                     (*key == rule).then_some((texture, mask.as_str()))
                 };
-                let reveal = |layer: &mut Value, mask: &str, offset: u32, subtract: bool| {
+                let reveal = |layer: &mut Value, mask: &str, (channel, offset): (&str, u32), subtract: bool| {
                     let operation = if subtract { "subtract" } else { "limit" };
-                    layer["filter"] = json!({"mask":{"asset":mask,"channel":"red","scale":-1.0,
+                    layer["filter"] = json!({"mask":{"asset":mask,"channel":channel,"scale":-1.0,
                         "offset":offset,"alpha_operation":operation}});
                     layer["blend"] = json!({"stored_byte":{"mode":"add"}});
                 };
+                if let Some(pair) = flash.full_pair() {
+                    v.0.remove(&20);
+                    v.pic(20, FULL, room.flash_surface()?);
+                    for (slot, asset) in pair.into_iter().enumerate() {
+                        let layer = &mut v.layer(648 + slot as u32, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
+                        layer["blend"] = json!({"stored_byte":{"mode":"add"}});
+                    }
+                    return Ok(v.0);
+                }
                 match flash.sample() {
                     Sample::Pulse { slot, y, threshold, subtract } => {
                         let Some((asset, mask)) = loaded(slot) else { return Ok(v.0); };
                         let layer = &mut v.layer(648, [0, y, 1280, 720], json!({"kind":"image","asset":asset}), None)["layer"];
-                        reveal(layer, mask, threshold, subtract);
+                        reveal(layer, mask, flash.rule_channel(slot, threshold), subtract);
                     }
                     Sample::PairedRules { thresholds } => {
                         let (Some(first), Some(second)) = (loaded(0), loaded(1)) else { return Ok(v.0); };
                         for (slot, (asset, mask)) in [first, second].into_iter().enumerate() {
                             let layer = &mut v.layer(648 + slot as u32, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
-                            reveal(layer, mask, thresholds[slot], false);
+                            reveal(layer, mask, flash.rule_channel(slot, thresholds[slot]), false);
                         }
                     }
                     Sample::Fade { asset, opacity } => {
@@ -786,7 +865,7 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
                         layer["opacity"] = json!(first);
                         layer["blend"] = json!({"stored_byte":{"mode":"add"}});
                         let layer = &mut v.layer(649, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
-                        reveal(layer, mask, threshold, false);
+                        reveal(layer, mask, flash.rule_channel(0, threshold), false);
                         if surface > 0 {
                             let asset = room.flash_surface()?;
                             let layer = &mut v.layer(650, FULL, json!({"kind":"image","asset":asset}), None)["layer"];
@@ -800,6 +879,7 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
                         let uv = [edge, edge, 1.0 - edge, 1.0 - edge];
                         let layer = &mut v.layer(648, FULL, json!({"kind":"image","asset":"silky/layer/EFF03.AKB"}), Some(uv))["layer"];
                         layer["opacity"] = json!(opacity);
+                        layer["order"] = json!([20, 648]);
                         layer["filter"] = json!({"encoded_sampling":true});
                         layer["blend"] = json!({"stored_byte":{"mode":"add"}});
                     }

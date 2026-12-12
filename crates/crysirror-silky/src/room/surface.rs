@@ -158,12 +158,17 @@ pub(crate) fn read_rule(
         bytes.len() == count as usize,
         "invalid dimensions for surface rule {path}"
     );
+    let colors = if allow_alpha {
+        super::display_flash::pair_mask_table()
+    } else {
+        std::array::from_fn(|i| [i as u8, i as u8, i as u8, 255])
+    };
     // The shared shader samples the mask and the source with identical UVs.
     let mut rgba = vec![0; (CANVAS[0] * CANVAS[1] * 4) as usize];
     for (row, pixels) in bytes.chunks_exact(w as usize).enumerate() {
         let start = ((y as usize + row) * CANVAS[0] as usize + x as usize) * 4;
         for (dst, &byte) in rgba[start..].chunks_exact_mut(4).zip(pixels) {
-            dst.copy_from_slice(&[byte, byte, byte, 255]);
+            dst.copy_from_slice(&colors[byte as usize]);
         }
     }
     Ok(Arc::new(RgbaImage::new(client, CANVAS, rgba.into())?))

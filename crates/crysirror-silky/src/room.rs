@@ -356,6 +356,10 @@ pub(crate) struct Room {
     pub(crate) surface_behind_standing: bool,
     #[serde(skip)]
     last_page: Option<crate::story::Page>,
+    // Render-only lifetime. Never promote an acknowledged message to an
+    // interactive page, a second voice start or a new save opportunity.
+    #[serde(skip)]
+    effect_caption: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) notices: Vec<String>,
 }
@@ -638,6 +642,7 @@ impl Room {
             page: None,
             surface_behind_standing: false,
             last_page: None,
+            effect_caption: false,
             notices: Vec::new(),
         }
     }
@@ -783,6 +788,13 @@ impl Room {
         use Value::{Bytes, Int};
         let opening = script;
         let mut budget = 65_536;
+        let from_message = self.wait == Wait::Message;
+        let mut keep_caption = from_message || self.effect_caption;
+        let after_flash = matches!(
+            self.wait,
+            Wait::DisplayFlash(flash) if flash.stages_replacement()
+        );
+        self.effect_caption = false;
         self.wait = Wait::Dispatch;
         let mut replaced_standing = None;
         loop {
@@ -939,6 +951,8 @@ impl Room {
                             return Ok(());
                         }
                         (16, [Int(lane @ (0..=2 | 4)), Bytes(file), Int(1)]) => {
+                            // Posting a sound alone does not erase the message window.
+                            self.effect_caption = from_message && keep_caption;
                             self.wait = Wait::PlayEffect { lane: *lane as u8, path: resource(file, "effect", ".WAV")? };
                             return Ok(());
                         }
@@ -1028,6 +1042,7 @@ impl Room {
                             return Ok(());
                         }
                         (29, [Int(14)]) => {
+                            keep_caption = false;
                             self.page = None;
                         }
                         (2, [Int(0 | 1), Int(2)]) => {
@@ -1203,6 +1218,7 @@ impl Room {
                             return Ok(());
                         }
                         (29, [Int(mode @ (2 | 3)), Int(2), Int(1002)]) => {
+                            self.effect_caption = *mode == 2 && keep_caption;
                             self.begin_flash(if *mode == 2 { FlashKind::Expanding } else { FlashKind::OffsetPulse })?;
                             return Ok(());
                         }
@@ -1305,12 +1321,21 @@ impl Room {
                             if self.staff.and_then(staff::Staff::result) == Some(0) {
                                 self.staff = None;
                             }
-                            self.gallery_requests.push(image.clone());
+                            // An explicit load can immediately follow a gallery-only
+                            // commit of the same file in this VM step.
+                            if self.gallery_requests.last() != Some(&image) {
+                                self.gallery_requests.push(image.clone());
+                            }
                             self.pending_background = Some(image);
                             self.preloaded_background = None;
                         }
                         (29, [Int(11), Int(12)]) if self.preloaded_background.is_some() => {
-                            self.preloaded_background = None;
+                            // Group 12/10 stages the gallery key (0x497967).
+                            // 12/11 commits it (0x497939 -> 0x453920) without
+                            // publishing a replacement scene background.
+                            if let Some(image) = self.preloaded_background.take() {
+                                self.gallery_requests.push(image);
+                            }
                         }
                         (29, [Int(11), Int(12)]) if self.pending_background.as_ref()
                             .is_none_or(|path| path == &self.scene.background || Some(path) == self.cut_in_layer.as_ref()) => {
@@ -1329,7 +1354,8 @@ impl Room {
                             }
                         }
                         (29, [Int(duration), Int(3), Int(12)]) => {
-                            if self.interrupted_fade(*duration) {
+                            if self.replacement_fade(*duration, after_flash) {
+                                self.effect_caption = after_flash && keep_caption;
                                 return Ok(());
                             }
                             if let Some(name) = self.pending_background.take() {
@@ -1471,6 +1497,7 @@ impl Room {
                             self.voice = Some(resource(member, "voice", ".OGG")?)
                         }
                         (22, [Int(2)]) => {
+                            keep_caption = false;
                             self.text.clear();
                             self.speaker = None;
                         }

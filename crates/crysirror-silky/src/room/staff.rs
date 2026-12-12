@@ -97,12 +97,12 @@ impl Room {
         Ok((staff.frame() != previous, staff.result))
     }
 
-    // An interrupted presentation can be followed by a prepared replacement
-    // on surface 6 (12/3 at 0x484ad0). Keep the last visible composition until
-    // this separate, script-timed fade has joined and copied its source.
-    pub(super) fn interrupted_fade(&mut self, duration: i32) -> bool {
+    // Both interrupted credits and a mode-2 flash can be followed by
+    // a prepared surface 6 replacement (12/3 at 0x484ad0). Keep surface 0
+    // intact until the script-timed fade has joined and copied its source.
+    pub(super) fn replacement_fade(&mut self, duration: i32, after_flash: bool) -> bool {
         let interrupted = self.movie_interrupted || self.staff.and_then(Staff::result) == Some(1);
-        if interrupted
+        if (after_flash || interrupted)
             && duration > 0
             && self.cover.is_none()
             && self.staged_background.is_some()
@@ -110,7 +110,11 @@ impl Room {
         {
             self.wait = Wait::PresentationFade {
                 step: 0,
-                steps: duration as u32,
+                steps: if after_flash {
+                    self.effective_display_steps(duration as u32)
+                } else {
+                    duration as u32
+                },
             };
             return true;
         }

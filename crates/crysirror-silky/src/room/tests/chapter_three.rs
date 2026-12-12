@@ -13,6 +13,134 @@ fn path(key: &str) -> Result<PathBuf> {
 }
 
 #[test]
+fn committing_a_gallery_preload_does_not_replace_the_displayed_surface() -> Result<()> {
+    use message_services::call;
+    let mut body = Vec::new();
+    body.extend(b"\x33insert.akb\0");
+    call(&mut body, &[10, 12, 29]);
+    call(&mut body, &[11, 12, 29]);
+    let (mut room, script, library) = flash_script(body)?;
+    assert!(matches!(room.wait, Wait::PrepareCutInLayer(_)));
+    assert!(room.gallery_requests.is_empty());
+    room.reply(&script, &library, None)?;
+    assert_eq!(room.wait, Wait::Message);
+    assert_eq!(room.gallery_requests, ["silky/layer/INSERT.AKB"]);
+    assert!(room.preloaded_background.is_none());
+    assert!(room.pending_background.is_none());
+    assert_eq!(room.scene.background, "silky/layer/OLD.AKB");
+    Ok(())
+}
+
+#[test]
+fn consecutive_rule_masks_roll_independently_and_reset_when_accelerated() -> Result<()> {
+    use crate::room::display_flash::Sample;
+    use message_services::call;
+    for (mode, op, speed, channels) in [
+        (
+            2,
+            4,
+            0,
+            &[
+                "red", "red", "green", "red", "red", "red", "red", "blue", "alpha", "red",
+            ][..],
+        ),
+        (2, 4, 1, &["red"; 5][..]),
+        (
+            3,
+            2,
+            0,
+            &["red", "red", "red", "blue", "alpha", "red", "red"][..],
+        ),
+    ] {
+        let mut body = Vec::new();
+        call(&mut body, &[mode, op, 1002, 29]);
+        let (mut room, _, _) = flash_script(body)?;
+        let mut clock = crate::motion::EffectClock::default();
+        for (i, expected) in channels.iter().enumerate() {
+            room.advance_flash(&mut clock, (i as u64 * 1000).div_ceil(60), speed, false)?;
+            let Wait::DisplayFlash(flash) = room.wait else {
+                bail!("missing pulse")
+            };
+            let Sample::Pulse {
+                slot,
+                threshold,
+                subtract,
+                ..
+            } = flash.sample()
+            else {
+                bail!("missing pulse sample")
+            };
+            let (channel, offset) = flash.rule_channel(slot, threshold);
+            assert_eq!(channel, *expected);
+            assert_eq!(offset, if channel == "red" { threshold } else { 255 });
+            if channel == "alpha" || channel == "blue" {
+                assert_eq!(subtract, op == 4);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rolling_pair_mask_retains_partial_bytes_until_the_surface_handoff() -> Result<()> {
+    use crate::room::display_flash::{Sample, pair_mask_table};
+    use message_services::call;
+    let table = pair_mask_table();
+    // Probe both sides of each native band boundary. Rule 101 was last
+    // updated at 307, rule 102 at 409 and rule 204 at 512.
+    assert_eq!(table[101], [101, 15, 49, 49]);
+    assert_eq!(table[102], [102, 16, 0, 0]);
+    assert_eq!(table[169], [169, 83, 15, 15]);
+    assert_eq!(table[170], [170, 0, 16, 16]);
+    assert_eq!(table[203], [203, 0, 49, 49]);
+    assert_eq!(table[204], [204, 0, 50, 0]);
+    assert_eq!(table[255], [255, 0, 101, 0]);
+    let mut body = b"\x33next.akb\0".to_vec();
+    call(&mut body, &[0, 12, 29]);
+    call(&mut body, &[0, 4, 1002, 29]);
+    let (mut room, _, _) = flash_script(body)?;
+    let mut clock = crate::motion::EffectClock::default();
+    for tick in [1_u64, 3, 4, 5, 6, 7] {
+        room.advance_flash(&mut clock, ((tick - 1) * 1000).div_ceil(60), 0, false)?;
+        let Wait::DisplayFlash(flash) = room.wait else {
+            bail!("missing paired rules")
+        };
+        if let Sample::PairedRules { thresholds } = flash.sample() {
+            let channels = [0, 1].map(|slot| flash.rule_channel(slot, thresholds[slot]));
+            assert_eq!(
+                channels,
+                match tick {
+                    1 => [("red", 170), ("red", 102)],
+                    3 => [("green", 255), ("red", 307)],
+                    4 => [("red", 512), ("blue", 255)],
+                    5 => [("red", 512), ("alpha", 255)],
+                    _ => bail!("unexpected rule duration"),
+                }
+            );
+        }
+        if tick == 6 {
+            assert_eq!(
+                flash.full_pair(),
+                Some(["silky/layer/EFF02.AKB", "silky/layer/HG011100_02.AKB"])
+            );
+            assert_eq!(room.scene.background, "silky/layer/NEXT.AKB");
+            assert_eq!(room.flash_surface()?, "silky/layer/OLD.AKB");
+        } else {
+            assert!(flash.full_pair().is_none());
+            assert!(room.staged_background.is_none());
+        }
+    }
+    assert_eq!(
+        flash_sample(&room)?,
+        Sample::Fade {
+            asset: "silky/layer/HG011100_02.AKB",
+            opacity: 252
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn paired_flash_keeps_surface_zero_until_both_rules_have_finished() -> Result<()> {
     use crate::room::display_flash::Sample;
     use message_services::call;
@@ -189,6 +317,64 @@ fn flash_sample(room: &Room) -> Result<crate::room::display_flash::Sample> {
         bail!("not in a flash")
     };
     Ok(flash.sample())
+}
+
+#[test]
+fn flash_replacement_holds_surface_zero_and_only_a_still_visible_caption() -> Result<()> {
+    use message_services::call;
+    for (op, hide, immediate) in [(2, false, true), (4, true, true), (4, true, false)] {
+        let mut body = b"\x0bBefore\0".to_vec();
+        call(&mut body, &[3, 22]);
+        if hide {
+            call(&mut body, &[0, 2, 2]);
+        }
+        body.extend(b"\x32\0\0\0\0\x33sound.wav\0");
+        call(&mut body, &[1, 16]);
+        call(&mut body, &[2, op, 1002, 29]);
+        if !immediate {
+            call(&mut body, &[0, 2, 2]);
+        }
+        body.extend(b"\x33after.akb\0");
+        call(&mut body, &[0, 12, 29]);
+        call(&mut body, &[1, 2, 0, 0, 6, 720, 1280, 0, 0, 3, 19]);
+        call(&mut body, &[2, 12, 29]);
+        call(&mut body, &[16, 3, 12, 29]);
+        let (mut room, script, library) = flash_script(body)?;
+        assert_eq!(room.wait, Wait::Message);
+        let before = room.page.as_ref().unwrap().text.clone();
+        room.reply(&script, &library, None)?;
+        if hide {
+            assert_eq!(room.wait, Wait::Frame);
+            room.reply(&script, &library, None)?;
+        }
+        assert!(matches!(room.wait, Wait::PlayEffect { .. }));
+        assert_eq!(room.effect_page().is_some(), !hide);
+        room.reply(&script, &library, None)?;
+        assert!(room.page.is_none() && room.message_key().is_none());
+        assert_eq!(room.effect_page().is_some(), !hide);
+        room.advance_flash(&mut crate::motion::EffectClock::default(), 0, 0, true)?;
+        room.reply(&script, &library, None)?;
+        if immediate {
+            assert_eq!(room.presentation_fade(), Some(("silky/layer/AFTER.AKB", 0)));
+            assert_eq!(room.scene.background, "silky/layer/OLD.AKB");
+            assert_eq!(room.effect_page().map(|page| &page.text), (!hide).then_some(&before));
+            assert!(room.page.is_none() && room.message_key().is_none());
+            let Wait::PresentationFade { step, steps } = &mut room.wait else { panic!() };
+            assert_eq!(*steps, 16);
+            *step = 8;
+            assert_eq!(room.presentation_fade(), Some(("silky/layer/AFTER.AKB", 127)));
+            if let Wait::PresentationFade { step, steps } = &mut room.wait {
+                *step = *steps;
+            }
+        } else {
+            assert_eq!(room.wait, Wait::Frame);
+        }
+        room.reply(&script, &library, None)?;
+        assert_eq!(room.wait, Wait::Message);
+        assert!(room.effect_page().is_none());
+        assert_eq!(room.scene.background, "silky/layer/AFTER.AKB");
+    }
+    Ok(())
 }
 
 #[test]

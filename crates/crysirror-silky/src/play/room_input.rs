@@ -12,6 +12,14 @@ pub(super) fn polled_button_down(key: u16, down: u64) -> Result<bool> {
     Ok(down & mask != 0)
 }
 
+fn staff_cancel(input: InputFrame) -> Result<bool> {
+    // CStaff dispatches Esc, Delete and right-click to 0x4909e0. Its
+    // middle-click slot is a no-op. The fourth scan code 0x52 maps to
+    // VK_NUMPAD0 (0x4c5c73), not Insert. The host aliases both zero keys,
+    // so do not let the main-row zero interrupt the credits.
+    polled_button_down(0x101, input.buttons_pressed)
+}
+
 impl Play {
     pub(crate) fn room_line_read(&self) -> bool {
         self.room.as_ref().is_some_and(|room| {
@@ -179,8 +187,7 @@ impl Play {
             return Ok(());
         }
         if room.wait == Wait::Staff {
-            let cancel = input.buttons_pressed & (buttons::ESCAPE | buttons::INSERT | buttons::DELETE
-                | buttons::MOUSE_RIGHT | buttons::MOUSE_MIDDLE) != 0;
+            let cancel = staff_cancel(input)?;
             let room = self.room.as_mut().unwrap();
             let (changed, result) = room.advance_staff(now.saturating_sub(self.entered), cancel)?;
             self.dirty |= changed;
@@ -741,6 +748,21 @@ impl Play {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staff_only_cancels_on_supported_cancel_edges() -> Result<()> {
+        for key in [buttons::ESCAPE, buttons::DELETE, buttons::MOUSE_RIGHT] {
+            assert!(staff_cancel(InputFrame { buttons_pressed: key, ..Default::default() })?);
+            assert!(!staff_cancel(InputFrame { buttons_down: key, ..Default::default() })?);
+        }
+        for key in [
+            buttons::INSERT, buttons::MOUSE_MIDDLE, buttons::KEY_0,
+            buttons::ENTER, buttons::MOUSE_LEFT, buttons::CTRL, buttons::SPACE, buttons::SHIFT,
+        ] {
+            assert!(!staff_cancel(InputFrame { buttons_pressed: key, ..Default::default() })?);
+        }
+        Ok(())
+    }
 
     #[test]
     fn sound_wait_cancel_checks_escape_delete_and_secondary_mouse() -> Result<()> {

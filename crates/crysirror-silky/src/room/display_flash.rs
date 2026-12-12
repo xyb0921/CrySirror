@@ -70,7 +70,76 @@ fn adjusted_duration(steps: u32, speed: u8) -> u32 {
     .max(1)
 }
 
+// 0x4ccf9c and 0x4cd7d2. The native per-pixel renderer visits only a
+// rolling band of rule values. Once below its lower edge a byte retains
+// its last opacity until the sprite completes. In the 4/6-step pair only
+// three updates differ from the linear red-channel threshold. Pack their
+// inverse coverage into the spare channels once, on the resource worker.
+// No new textures, animation-frame uploads or pixel processing in draw.
+pub(super) fn pair_mask_table() -> [[u8; 4]; 256] {
+    fn retained(byte: u32, duration: u32, tick: u32) -> u8 {
+        let stride = 512 / (duration - 1);
+        let mut lower = 0;
+        let mut opacity = 0;
+        for step in 1..=tick {
+            let upper = 512 * step / (duration - 1);
+            while lower + 256 + stride < upper {
+                lower += stride;
+            }
+            if (lower..upper).contains(&byte) {
+                opacity = (upper - byte).min(255);
+            }
+        }
+        255 - opacity as u8
+    }
+    std::array::from_fn(|byte| {
+        let b = byte as u32;
+        [
+            byte as u8,
+            retained(b, 4, 3),
+            retained(b, 6, 4),
+            retained(b, 6, 5),
+        ]
+    })
+}
+
 impl DisplayFlash {
+    fn delayed(self, delay: u32) -> u32 {
+        // Nonzero delays consume the first queued update on activation.
+        let delay = self.delay(delay);
+        let local = self.step.saturating_sub(delay);
+        local + u32::from(delay > 0 && local > 0)
+    }
+
+    pub(crate) fn rule_channel(self, slot: usize, threshold: u32) -> (&'static str, u32) {
+        use FlashKind::*;
+        let (duration, local) = match self.kind {
+            PairedRules | PairedAfterPulse => (self.duration([4, 6][slot]), self.step),
+            SplitPulse if slot == 0 => (self.duration(4), self.step),
+            SplitPulse => (self.duration(6), self.step.saturating_sub(self.duration(4))),
+            OffsetPulse | LeadPulse => (self.duration(6), self.step),
+            DelayedRise => (self.duration(12), self.delayed(160)),
+            Expanding => return ("red", threshold),
+        };
+        match (duration, local) {
+            (4, 3) => ("green", 255),
+            (6, 4) => ("blue", 255),
+            (6, 5) => ("alpha", 255),
+            _ => ("red", threshold),
+        }
+    }
+
+    /// Surface 2 has been committed in VM state, but that update presents
+    /// the fully revealed pair on the previous canvas. The first fade tick
+    /// uses the replacement. No extra tick is inserted at the boundary.
+    pub(crate) fn full_pair(self) -> Option<[&'static str; 2]> {
+        (matches!(
+            self.kind,
+            FlashKind::PairedRules | FlashKind::PairedAfterPulse
+        ) && self.step == self.duration(6))
+        .then(|| self.pair().map(|(_, asset)| asset))
+    }
+
     fn duration(self, steps: u32) -> u32 {
         adjusted_duration(steps, self.speed)
     }
@@ -96,6 +165,10 @@ impl DisplayFlash {
 
     pub(crate) fn finished(self) -> bool {
         self.kind != FlashKind::LeadPulse && self.step == self.total()
+    }
+
+    pub(super) fn stages_replacement(self) -> bool {
+        matches!(self.kind, FlashKind::Expanding | FlashKind::SplitPulse)
     }
 
     pub(super) fn arguments(self) -> usize {
@@ -176,19 +249,11 @@ impl DisplayFlash {
                 opacity: 255 - alpha(self.step - self.duration(6), self.duration(64)),
             },
             DelayedRise if self.finished() => Sample::Clear,
-            DelayedRise => {
-                // Nonzero delays consume the first queued update on activation.
-                let delayed = |delay| {
-                    let delay = self.delay(delay);
-                    let local = self.step.saturating_sub(delay);
-                    local + u32::from(delay > 0 && local > 0)
-                };
-                Sample::Rise {
-                    first: alpha(self.step, self.duration(128)),
-                    threshold: threshold(delayed(160), 12),
-                    surface: alpha(delayed(184), self.duration(128)),
-                }
-            }
+            DelayedRise => Sample::Rise {
+                first: alpha(self.step, self.duration(128)),
+                threshold: threshold(self.delayed(160), 12),
+                surface: alpha(self.delayed(184), self.duration(128)),
+            },
         }
     }
 }
@@ -208,6 +273,14 @@ impl Room {
             0
         };
         adjusted_duration(steps, speed)
+    }
+
+    pub(crate) fn effect_page(&self) -> Option<&crate::story::Page> {
+        if self.effect_caption {
+            self.last_page.as_ref()
+        } else {
+            None
+        }
     }
 
     pub(super) fn begin_flash(&mut self, kind: FlashKind) -> Result<()> {
@@ -270,12 +343,15 @@ impl Room {
             _ => false,
         };
         if commit {
-            self.scene.background = self
+            let replacement = self
                 .pending_background
                 .take()
                 .context("missing surface 2 for flash")?;
-            self.staged_background = None;
+            let old = std::mem::replace(&mut self.scene.background, replacement);
+            self.staged_background = flash.full_pair().is_some().then_some(old);
             self.revealed_strips.clear();
+        } else if previous.full_pair().is_some() && previous.step != flash.step {
+            self.staged_background = None;
         }
         self.wait = Wait::DisplayFlash(flash);
         Ok(previous != flash)

@@ -119,8 +119,11 @@ mod tests {
         };
         input.buttons_pressed = buttons::ENTER;
         assert!(skip_requested(input, (true, false))?);
-        input.buttons_pressed = buttons::INSERT | buttons::SPACE;
+        input.buttons_pressed = buttons::INSERT | buttons::SPACE | buttons::MOUSE_MIDDLE
+            | buttons::SHIFT | buttons::KEY_0;
         assert!(!skip_requested(input, (true, false))?);
+        input.buttons_down = 0;
+        assert!(!skip_requested(input, (true, true))?);
         Ok(())
     }
 
