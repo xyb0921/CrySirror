@@ -550,6 +550,31 @@ mod tests {
         assert_eq!(cat.overview_caption(1, BACK, &seen), Some("back"));
     }
     #[test]
+    fn collection_shortcuts_belong_only_to_the_index() {
+        let cat = catalogue();
+        let mut g = Gallery::default();
+        let areas = [
+            Area { id: 0, rect: [276, 164, 234, 134] },
+            Area { id: 2561, rect: [8, 300, 210, 164] },
+            Area { id: 2562, rect: [38, 479, 210, 164] },
+        ];
+        g.point([393, 231], false, &cat, &areas);
+        g.navigate(buttons::LEFT, &cat, &areas);
+        assert_eq!(g.hover, Some(2561));
+        g.navigate(buttons::DOWN, &cat, &areas);
+        g.point([393, 231], false, &cat, &areas);
+        assert_eq!(g.hover, Some(2562));
+        g.select(0, &cat);
+        assert_eq!(g.stage, Stage::Index);
+        g.seen.mark(0);
+        g.select(0, &cat);
+        assert!(matches!(g.stage, Stage::Variants { .. }));
+        assert_eq!(g.hit(&cat, &areas, 113, 382), None);
+        assert!(!g.back(&cat));
+        assert_eq!(g.hit(&cat, &areas, 113, 382), Some(2561));
+    }
+
+    #[test]
     fn difference_keyboard_focus_survives_idle_and_yields_to_the_pointer() {
         let cat = catalogue();
         let mut g = Gallery {

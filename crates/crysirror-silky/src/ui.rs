@@ -670,9 +670,16 @@ pub fn draw(p: &Play, title: &Title) -> anyhow::Result<BTreeMap<u32, Value>> {
         Screen::Music => v.music(p),
         Screen::RecallMenu => {
             v.pic(20, FULL, "silky/layer/SCENEMODE_BG.AKB");
+            v.atlas(21, "SCENEMODE_P", [1280,920], [8,300,210,164], [210,328]);
             if let Some(menu) = &p.recall_menu {
                 for area in &menu.controls {
                     let i = area.id as usize;
+                    if matches!(area.id, 0xa00 | 0xa02) {
+                        let column = area.id - 0xa00;
+                        v.atlas(22 + column, "SCENEMODE_P", [1280,920], area.rect,
+                            [210 * column, 164 * u32::from(menu.hover == Some(area.id))]);
+                        continue;
+                    }
                     if area.id == 768 {
                         v.atlas(55, "SCENEMODE_P", [1280,920], area.rect,
                             [630, 600 + 57 * u32::from(menu.hover == Some(area.id))]);

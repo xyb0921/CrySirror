@@ -207,6 +207,7 @@ pub(crate) fn save_grants(
 
 pub(crate) struct Menu {
     pub controls: Vec<crate::profile::Area>,
+    pub pointer: Option<[i32; 2]>,
     pub modules: Vec<String>,
     pub unlocked: Vec<bool>,
     pub hover: Option<u32>,
@@ -250,6 +251,7 @@ impl Menu {
             modules,
             unlocked,
             hover: None,
+            pointer: None,
         })
     }
 }

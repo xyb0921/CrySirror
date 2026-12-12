@@ -9,6 +9,8 @@ pub(crate) struct Music {
     pub(crate) playing: Option<u8>,
     pub(crate) hover: Option<u32>,
     pub(crate) confirmation: Option<Option<bool>>,
+    #[serde(skip)]
+    pointer: Option<[i32; 2]>,
     drag: Option<u32>,
     volume_changed: bool,
 }
@@ -18,6 +20,86 @@ enum Command {
     Track(Option<u8>),
     Leave(u32),
     Release,
+}
+
+// OMAKE.V19 orders CG, Scene and Music just like TITLE2. Each AREA omits
+// its own tab. Only an actual switch may enqueue a new collection load.
+pub(super) fn shortcut(screen: Screen, id: u32) -> Option<u32> {
+    let current = match screen {
+        Screen::Gallery => 0xa00,
+        Screen::RecallMenu => 0xa01,
+        Screen::Music => 0xa02,
+        _ => return None,
+    };
+    (matches!(id, 0xa00..=0xa02) && id != current).then(|| 256 + (id - 0xa00))
+}
+
+// Scene and Music share two shortcuts to the left of the selectable rows.
+// Keep keyboard focus while the host repeats the same pointer coordinates.
+pub(super) fn focus(
+    controls: &[Area],
+    pointer: &mut Option<[i32; 2]>,
+    previous: Option<u32>,
+    input: InputFrame,
+    columns: u32,
+) -> Option<u32> {
+    let pos = [input.pointer_x, input.pointer_y];
+    let pressed = input.buttons_pressed;
+    let click = pressed & buttons::MOUSE_LEFT != 0;
+    let hit = if click || *pointer != Some(pos) {
+        *pointer = Some(pos);
+        controls
+            .iter()
+            .find(|a| a.hit(pos[0], pos[1]))
+            .map(|a| a.id)
+    } else {
+        previous
+    };
+    if click || pressed & (buttons::UP | buttons::DOWN | buttons::LEFT | buttons::RIGHT) == 0 {
+        return hit;
+    }
+    let tab = |id| (0xa00..=0xa02).contains(&id);
+    let first = controls.iter().map(|a| a.id).filter(|&id| tab(id)).min();
+    let last = controls.iter().map(|a| a.id).filter(|&id| tab(id)).max();
+    let next = match hit {
+        Some(id) if tab(id) => {
+            if pressed & buttons::RIGHT != 0 {
+                Some(0)
+            } else if pressed & buttons::UP != 0 {
+                first
+            } else if pressed & buttons::DOWN != 0 {
+                last
+            } else {
+                hit
+            }
+        }
+        Some(row @ 0..=7) => {
+            if pressed & buttons::LEFT != 0 {
+                if row % columns == 0 {
+                    first
+                } else {
+                    Some(row - 1)
+                }
+            } else if pressed & buttons::RIGHT != 0 && row % columns + 1 < columns && row < 7 {
+                Some(row + 1)
+            } else if pressed & buttons::UP != 0 {
+                Some(row.saturating_sub(columns))
+            } else if pressed & buttons::DOWN != 0 {
+                Some(if row + columns <= 7 {
+                    row + columns
+                } else {
+                    0x300
+                })
+            } else {
+                hit
+            }
+        }
+        Some(0x300) if pressed & buttons::UP != 0 => Some(7),
+        _ if pressed & buttons::LEFT != 0 => first,
+        _ => Some(0),
+    };
+    next.filter(|&id| controls.iter().any(|a| a.id == id))
+        .or(hit)
 }
 
 impl Music {
@@ -48,7 +130,7 @@ impl Music {
         if back {
             return Some(Command::Leave(0x300));
         }
-        let hit = controls.iter().find(|area| area.hit(x, y)).map(|a| a.id);
+        let hit = focus(controls, &mut self.pointer, self.hover, input, 1);
         if input.buttons_down & buttons::MOUSE_LEFT == 0 {
             self.drag = None;
         }
@@ -77,7 +159,7 @@ impl Music {
             self.first = self.first.saturating_sub(1);
         } else if pressed & buttons::WHEEL_DOWN != 0 || click && hit == Some(0x101) {
             self.first = (self.first + 1).min(16);
-        } else if click {
+        } else if click || pressed & (buttons::ENTER | buttons::SPACE) != 0 {
             match hit? {
                 row @ 0..=7 => {
                     let track = self.first + row as u8 + 1;
@@ -88,7 +170,7 @@ impl Music {
                     }
                 }
                 id @ (0x300 | 0xa00 | 0xa01) => return Some(Command::Leave(id)),
-                0x400 => self.confirmation = Some(None),
+                0x400 if click => self.confirmation = Some(None),
                 _ => {}
             }
         }
@@ -104,6 +186,7 @@ impl Play {
         client: ClientId,
         pool: &TaskPool,
         destination: u32,
+        now: u64,
     ) -> Result<()> {
         if destination == 256 {
             let storage = host.storage(client)?;
@@ -139,6 +222,10 @@ impl Play {
                     &flags,
                 )?))
             })?);
+        } else if destination == 258 {
+            self.sound.bgm(host, client, None)?;
+            self.music = Default::default();
+            self.goto(Screen::Music, now);
         } else {
             anyhow::bail!("unexpected collection shortcut");
         }
@@ -157,13 +244,11 @@ impl Play {
         self.music = Default::default();
         self.sound.bgm(host, client, None)?;
         self.goto(Screen::Bonus, now);
-        match destination {
-            0x300 => Ok(()),
-            0xa00 | 0xa01 => {
-                self.open_collection(title, host, client, pool, 256 + (destination & 1))
-            }
-            _ => anyhow::bail!("unexpected music menu exit"),
+        if destination == 0x300 {
+            return Ok(());
         }
+        let tab = shortcut(Screen::Music, destination).context("unexpected music menu exit")?;
+        self.open_collection(title, host, client, pool, tab, now)
     }
 
     pub(super) fn music_input(
@@ -224,6 +309,111 @@ mod tests {
             buttons_pressed: buttons::MOUSE_LEFT,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn collection_destinations_are_page_specific() {
+        for (page, current) in [
+            (Screen::Gallery, 0xa00),
+            (Screen::RecallMenu, 0xa01),
+            (Screen::Music, 0xa02),
+        ] {
+            for id in 0xa00..=0xa02 {
+                assert_eq!(
+                    shortcut(page, id),
+                    (id != current).then_some(256 + id - 0xa00)
+                );
+            }
+            for id in [0, 7, 256, 768, 1024, 0xa03, u32::MAX] {
+                assert_eq!(shortcut(page, id), None);
+            }
+        }
+        assert_eq!(shortcut(Screen::Recall, 0xa00), None);
+    }
+
+    #[test]
+    fn collection_scene_focus_tracks_the_native_gap_and_yields_to_clicks() {
+        let areas = [
+            Area {
+                id: 0,
+                rect: [324, 160, 262, 150],
+            },
+            Area {
+                id: 0xa00,
+                rect: [38, 121, 210, 164],
+            },
+            Area {
+                id: 0xa02,
+                rect: [38, 479, 210, 164],
+            },
+        ];
+        let mut pointer = None;
+        let mut hover = None;
+        let mut step = |x, y, button| {
+            hover = focus(
+                &areas,
+                &mut pointer,
+                hover,
+                InputFrame {
+                    pointer_x: x,
+                    pointer_y: y,
+                    buttons_pressed: button,
+                    ..Default::default()
+                },
+                3,
+            );
+            hover
+        };
+        assert_eq!(step(330, 210, buttons::LEFT), Some(0xa00));
+        assert_eq!(step(330, 210, buttons::DOWN), Some(0xa02));
+        assert_eq!(step(330, 210, 0), Some(0xa02));
+        assert_eq!(step(330, 210, buttons::MOUSE_LEFT), Some(0));
+        assert_eq!(step(100, 330, 0), None);
+        assert_eq!(step(38, 479, 0), Some(0xa02));
+        assert_eq!(step(248, 479, 0), None);
+    }
+
+    #[test]
+    fn collection_music_key_activation_uses_the_selected_tab_without_unlocking_tracks() {
+        let areas = [
+            Area {
+                id: 0,
+                rect: [291, 114, 768, 64],
+            },
+            Area {
+                id: 0xa00,
+                rect: [38, 121, 210, 164],
+            },
+            Area {
+                id: 0xa01,
+                rect: [8, 300, 210, 164],
+            },
+        ];
+        let mut music = Music::default();
+        let mut settings = Settings::default();
+        let progress = Progress::default();
+        let mut key = |button| {
+            music.input(
+                &areas,
+                &mut settings,
+                &progress,
+                InputFrame {
+                    pointer_x: 300,
+                    pointer_y: 130,
+                    buttons_pressed: button,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(key(buttons::ENTER), None);
+        assert_eq!(key(buttons::LEFT), None);
+        assert_eq!(key(0), None);
+        assert_eq!(key(buttons::ENTER), Some(Command::Leave(0xa00)));
+        assert_eq!(key(buttons::DOWN), None);
+        assert_eq!(key(buttons::SPACE), Some(Command::Leave(0xa01)));
+        assert_eq!(key(buttons::RIGHT), None);
+        assert_eq!(key(buttons::ENTER), None);
+        assert!(!progress.music_unlocked(1));
     }
 
     #[test]

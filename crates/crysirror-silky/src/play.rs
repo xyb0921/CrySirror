@@ -502,6 +502,12 @@ impl Play {
         !self.quick.is_empty() || self.slots.iter().any(|s| matches!(s, Slot::At(_) | Slot::Room(_)))
     }
     fn goto(&mut self, s: Screen, now: u64) {
+        if self.screen == Screen::RecallMenu && !matches!(s, Screen::Recall | Screen::RecallMenu) {
+            self.recall_menu = None;
+        }
+        if self.screen == Screen::Gallery && s != Screen::Gallery {
+            self.gallery = Default::default();
+        }
         self.effect_clock = Default::default();
         self.action_skip = None;
         if self.title_notebook.is_some()
@@ -1073,6 +1079,11 @@ impl Play {
                 }
                 self.sound.bgm(host,client,room.scene.music)?;
             }
+            // OMAKE.MES restarts LIB13(21) on both image menus and on return
+            // to MAIN. Sound::bgm keeps the current track across sibling tabs.
+            Screen::Bonus | Screen::Gallery | Screen::RecallMenu if last_screen != self.screen => {
+                self.sound.bgm(host, client, Some(21))?;
+            }
             Screen::Title if last_screen != self.screen => {
                 self.sound.silence_speech(host, client)?;
                 self.sound.bgm(host, client, Some(21))?;
@@ -1401,12 +1412,8 @@ impl Play {
                 if back {
                     self.goto(Screen::Title, now)
                 } else if click && let Some(a) = title.bonus_controls.iter().find(|a| a.hit(x, y)) {
-                    if matches!(a.id, 256 | 257) {
-                        self.open_collection(title, host, client, pool, a.id)?;
-                    } else if a.id == 258 {
-                        self.sound.bgm(host, client, None)?;
-                        self.music = Default::default();
-                        self.goto(Screen::Music, now);
+                    if matches!(a.id, 256..=258) {
+                        self.open_collection(title, host, client, pool, a.id, now)?;
                     } else if a.id == 259 {
                         self.viewer = Default::default();
                         for (id, page) in title.opening.pages.iter().enumerate() {
@@ -1430,12 +1437,14 @@ impl Play {
             }
             Screen::RecallMenu => {
                 let menu = self.recall_menu.as_mut().context("recall menu unavailable")?;
-                let hit = menu.controls.iter().find(|a| a.hit(x, y)).map(|a| a.id);
+                let hit = music::focus(&menu.controls, &mut menu.pointer, menu.hover, input, 3);
                 if menu.hover != hit { menu.hover = hit; self.dirty = true; }
-                if back || click && hit == Some(768) {
-                    self.recall_menu = None;
+                let activate = (enter || click).then_some(hit).flatten();
+                if back || activate == Some(768) {
                     self.goto(Screen::Bonus, now);
-                } else if click && let Some(i) = hit.map(|v| v as usize)
+                } else if let Some(tab) = activate.and_then(|id| music::shortcut(self.screen, id)) {
+                    self.open_collection(title, host, client, pool, tab, now)?;
+                } else if let Some(i) = activate.map(|v| v as usize)
                     && menu.unlocked.get(i) == Some(&true)
                 {
                     let path = menu.modules[i].clone();
@@ -1528,6 +1537,10 @@ impl Play {
                     self.dirty = true;
                 } else if matches!(g.stage, Stage::Image { .. }) {
                     self.dirty |= g.browse_image(input.buttons_pressed, &title.gallery);
+                } else if g.stage == Stage::Index
+                    && let Some(tab) = activate.and_then(|id| music::shortcut(self.screen, id))
+                {
+                    self.open_collection(title, host, client, pool, tab, now)?;
                 } else if activate == Some(UNLOCK) {
                     self.system_action = Some(SystemAction::ReleaseGallery);
                     self.dirty = true;
