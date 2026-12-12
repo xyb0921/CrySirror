@@ -8,7 +8,7 @@ Unsupported revisions fail visibly. No installed game is included.
 
 ## Implemented profile
 
-Opening, MES execution, first investigation, notebook, room saves and transfer to the café.
+Six ending routes, investigations, persistent progress, staff playback, scene recall, CG and music.
 
 ## Native contract
 
@@ -33,3 +33,15 @@ regressions. The ignored integration cases need local, revision-matched inputs.
 See [scope and limitations](SATD.md).
 
 The [MES contract](ROOM_MES.md) documents operands, waits and the initial investigation.
+
+Later modules use the same service and save boundary. The optional movie ARC
+is mounted when present. Playback needs the corresponding movie assets.
+The adapter selects source-frame loop markers, native volume increments,
+the presentation schedule and profile-specific particle parameters. The
+shared services do not infer those choices from the game name.
+
+The CG, Scene and Music menus resolve IDs 0xa00 through 0xa02 against
+the two other destinations. A transition from Music ends preview playback
+and restores the menu track. Exit returns to Bonus. Collection navigation
+does not grant progress. Six ending markers survive a return to MAIN and
+a subsequent restart. Synthetic cases exercise input, locking and lifecycle.

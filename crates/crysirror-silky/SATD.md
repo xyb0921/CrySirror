@@ -6,4 +6,4 @@ devices remain unverified. Unsupported program layouts and unknown services
 must remain explicit. Private reference drivers, captures, progress data and
 local checkpoint injection are outside the package.
 
-The investigation slice does not assert later chapter support. A checkpoint is valid only for its matching scenario state.
+Windows playthrough evidence covers one installed revision. Six terminal flows and menu interactions were checked independently. Voice completion, transition cadence and unmeasured animation phases still require case-specific evidence. Console shader packages and hardware behavior need separate validation.
