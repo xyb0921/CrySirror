@@ -59,6 +59,12 @@ fn input_uses_authored_hit_rects_and_numbered_pixels_without_advancing_blank_cel
         masks,
         actions,
         hotspot_controls,
+        evidence_controls: vec![
+            Area { id: 0, rect: [200, 10, 80, 80] },
+            Area { id: 1, rect: [300, 10, 80, 80] },
+            Area { id: 2, rect: [400, 10, 80, 80] },
+            Area { id: 0xf07, rect: [500, 10, 80, 80] },
+        ],
         navigation_controls: vec![
             Area { id: 0, rect: [100, 100, 80, 120] },
             Area { id: 5, rect: [500, 100, 80, 120] },
@@ -77,6 +83,12 @@ fn input_uses_authored_hit_rects_and_numbered_pixels_without_advancing_blank_cel
     let compact = Wait::Action([false, true, false, false]);
     assert_eq!(maps.at(&compact, 10, 11), Some(2));
     assert_eq!(maps.at(&compact, 40, 41), None);
+    let items = Wait::Evidence([false, true, false, false, true]);
+    assert_eq!(maps.at(&items, 200, 10), Some(2));
+    assert_eq!(maps.at(&items, 379, 89), Some(5));
+    for (x, y) in [(280, 10), (379, 90), (400, 10), (500, 10), (10, 11)] {
+        assert_eq!(maps.at(&items, x, y), None);
+    }
     let wait = Wait::Action([true, false, false, false]);
     assert_eq!(maps.at(&wait, 10, 11), Some(1));
     for (x, y) in [(30, 11), (40, 41), (0, -1)] {

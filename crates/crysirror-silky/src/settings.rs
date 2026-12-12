@@ -176,15 +176,16 @@ impl Settings {
             1 => 3,
             _ => 2,
         };
-        let speaker = 4 + actor.min(5);
-        if !self.audible[0] || !self.audible[bus] || channel == 1 && !self.audible[speaker] {
+        // A mixed recording uses the voice bus, with no seventh actor slider.
+        let speaker = (channel == 1 && actor < 6).then(|| 4 + actor);
+        if !self.audible[0] || !self.audible[bus] || speaker.is_some_and(|i| !self.audible[i]) {
             return 0.;
         }
         // Silky multiplies the enabled controls before converting to DirectSound
         // hundredths of a decibel. An enabled slider at zero still has a -50 dB floor.
         let fraction = |index: usize| f32::from(self.volume[index]) / 100.;
         let mut level = 5000. * fraction(0) * fraction(bus);
-        if channel == 1 {
+        if let Some(speaker) = speaker {
             level *= fraction(speaker);
         }
         let hundredths_db = level.trunc() - 5000.;

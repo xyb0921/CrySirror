@@ -1,7 +1,7 @@
 use super::*;
 use crate::room::Wait;
 
-fn polled_button_down(key: u16, down: u64) -> Result<bool> {
+pub(super) fn polled_button_down(key: u16, down: u64) -> Result<bool> {
     let mask = match key {
         0x100 => buttons::ENTER | buttons::MOUSE_LEFT,
         0x101 => buttons::ESCAPE | buttons::DELETE | buttons::MOUSE_RIGHT,
@@ -22,6 +22,7 @@ impl Play {
 
     pub(crate) fn room_panel(&self, id: u32) -> Option<Screen> {
         match id {
+            0xf02 | 0xf03 if self.title_notebook.is_some() => None,
             0xf00 | 0xf01 => Some(Screen::Settings),
             0xf02 if self.log_len() != 0 => Some(Screen::Backlog),
             0xf03 => Some(Screen::Save),
@@ -44,6 +45,8 @@ impl Play {
         };
         if self.screen == Screen::Investigation {
             self.parent = self.screen;
+        } else if self.title_notebook.is_some() {
+            self.parent = Screen::Notebook;
         }
         match screen {
             Screen::Backlog => self.log_end = self.log_len(),
@@ -61,6 +64,9 @@ impl Play {
     pub(super) fn notebook_input(
         &mut self,
         title: &Title,
+        host: &mut dyn HostServices,
+        client: ClientId,
+        pool: &TaskPool,
         input: InputFrame,
         now: u64,
     ) -> Result<()> {
@@ -74,8 +80,13 @@ impl Play {
         self.notebook.hover = hit;
         let pressed = input.buttons_pressed;
         let click = pressed & buttons::MOUSE_LEFT != 0;
+        self.notebook_audio(host, client, hit, pressed)?;
         if pressed & (buttons::ESCAPE | buttons::MOUSE_RIGHT) != 0 || click && hit == Some(0x200) {
-            self.back(now);
+            if self.title_notebook.is_some() {
+                self.goto(Screen::Bonus, now);
+            } else {
+                self.back(now);
+            }
             return Ok(());
         }
         if click && let Some(id @ 0xf00..=0xf04) = hit {
@@ -85,10 +96,18 @@ impl Play {
         let wheel = pressed & (buttons::WHEEL_DOWN | buttons::WHEEL_UP);
         let down = wheel == buttons::WHEEL_DOWN;
         if click && let Some(row @ 0..14) = hit {
-            self.notebook.select(
-                self.room.as_mut().context("missing notebook state")?,
-                row as usize,
-            )?;
+            if let Some(vars) = &mut self.title_notebook {
+                let index = self.notebook.first + row as usize;
+                self.notebook.select_title(vars, row as usize)?;
+                if let Some(read) = self.progress.read(vars, index) {
+                    self.persist_progress(host, client, pool, vec![read])?;
+                }
+            } else {
+                self.notebook.select(
+                    self.room.as_mut().context("missing notebook state")?,
+                    row as usize,
+                )?;
+            }
         } else if click && matches!(hit, Some(0x300 | 0x301)) || wheel != 0 && input.pointer_x < 336
         {
             self.notebook
@@ -119,9 +138,28 @@ impl Play {
         input: InputFrame,
         now: u64,
     ) -> Result<()> {
+        if self.action_skip_input(title, host, client, pool, input, now)? {
+            return Ok(());
+        }
+        // Opening the player starts playback immediately. A cover can be
+        // moving before the script reaches 23/3, which alone polls skip.
+        if self.movie_surface.is_some()
+            && self.room.as_ref().is_some_and(|r| matches!(r.wait, Wait::Cover { .. }))
+        {
+            self.movie_phase(host, client)?;
+        }
+        if let Some(room) = &mut self.room {
+            room.wheel_motion(
+                input.buttons_pressed & buttons::WHEEL_UP != 0,
+                input.buttons_pressed & buttons::WHEEL_DOWN != 0,
+            );
+        }
         let Some(room) = self.room.as_ref() else {
             return Ok(());
         };
+        if let Wait::ReturnTitle(article) = room.wait {
+            return self.commit_ending(host, client, pool, article);
+        }
         if room.wait == Wait::TextEffect {
             let read = self.room_line_read();
             let fast_forward = self.forward == Forward::All
@@ -136,6 +174,18 @@ impl Play {
             }
             if room.text_effect.finished() {
                 room.reply(&title.opening.script, &title.library, None)?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            return Ok(());
+        }
+        if room.wait == Wait::Staff {
+            let cancel = input.buttons_pressed & (buttons::ESCAPE | buttons::INSERT | buttons::DELETE
+                | buttons::MOUSE_RIGHT | buttons::MOUSE_MIDDLE) != 0;
+            let room = self.room.as_mut().unwrap();
+            let (changed, result) = room.advance_staff(now.saturating_sub(self.entered), cancel)?;
+            self.dirty |= changed;
+            if let Some(result) = result {
+                room.reply(&title.opening.script, &title.library, Some(result))?;
                 self.room_presentation(host, client, pool, now)?;
             }
             return Ok(());
@@ -156,7 +206,9 @@ impl Play {
             }
             return Ok(());
         }
-        if room.wait == Wait::MovieClose {
+        // The script may join 23/2 even if the movie setting bypassed
+        // 23/0. The native close tolerates an empty slot (0x4b69ab).
+        if room.wait == Wait::MovieClose && self.movie_surface.is_some() {
             host.media_request(client, crysirror_core::service::MediaRequest::Remove { id: super::room_movie::ID })?;
             self.movie_surface = None;
             self.movie_visible = false;
@@ -171,10 +223,13 @@ impl Play {
             );
             self.io = Some(pool.spawn(move |cancel| {
                 cancel.check()?;
-                Ok(Completion::RoomModule(
+                let module = if path == crate::profile::TITLE_SCRIPT {
+                    crate::profile::read(storage.as_ref(), &path, 1 << 20)
+                        .and_then(crate::profile::title_module)
+                } else {
                     crate::profile::scenarios::load(storage.as_ref(), &path)
-                        .with_context(|| location)?,
-                ))
+                };
+                Ok(Completion::RoomModule(module.with_context(|| location)?))
             })?);
             return Ok(());
         }
@@ -235,6 +290,21 @@ impl Play {
             })?);
             return Ok(());
         }
+        if matches!(room.wait, Wait::Evidence(_)) && room.evidence_fade.active() {
+            let room = self.room.as_mut().unwrap();
+            let before = room.evidence_fade.opacity();
+            let answer = room.evidence_fade.advance(
+                &mut self.effect_clock,
+                host.presentation_time_ms(),
+                skip,
+            );
+            self.dirty |= before != room.evidence_fade.opacity();
+            if let Some(id) = answer {
+                room.reply(&title.opening.script, &title.library, Some(id))?;
+                self.room_presentation(host, client, pool, now)?;
+            }
+            return Ok(());
+        }
         if let Wait::EvidenceCards(mut cards) = room.wait {
             let room = self.room.as_mut().unwrap();
             if !cards.finished() {
@@ -285,24 +355,47 @@ impl Play {
                 return Ok(());
             }
         }
-        if let Some((rule, incoming)) = room.requested_rule() {
-            if self.room_rule.as_ref().is_some_and(|(loaded, _)| *loaded != rule) {
+        for (slot, loaded) in self.room_rules.iter().enumerate() {
+            let Some((rule, incoming)) = room.requested_rule(slot) else { continue; };
+            if loaded.as_ref().is_some_and(|(mask, _)| *mask != rule) {
                 self.dirty = true;
                 return Ok(());
             }
-            if self.room_rule.is_none() {
+            if loaded.is_none() {
                 let storage = host.storage(client)?;
                 let incoming = incoming.to_owned();
-                let allow_alpha = matches!(room.wait, Wait::RuleFlash { .. });
+                let allow_alpha = matches!(room.wait, Wait::RuleFlash { .. } | Wait::DisplayFlash(_));
                 self.io = Some(pool.spawn(move |cancel| {
                     cancel.check()?;
                     Ok(Completion::RoomRule(
+                        slot,
                         rule,
                         crate::room::read_rule(storage.as_ref(), client, rule, &incoming, allow_alpha)?,
                     ))
                 })?);
                 return Ok(());
             }
+        }
+        if let Wait::PresentationFade { step, steps } = room.wait {
+            let room = self.room.as_mut().unwrap();
+            if step < steps {
+                let next = self.effect_clock.advance(host.presentation_time_ms(), step, steps, skip);
+                room.wait = Wait::PresentationFade { step: next, steps };
+                self.dirty |= next != step;
+                return Ok(());
+            }
+            room.reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
+        }
+        if let Wait::DisplayFlash(flash) = room.wait {
+            let room = self.room.as_mut().unwrap();
+            if !flash.finished() {
+                let cancel = skip || input.buttons_down & buttons::SHIFT != 0;
+                self.dirty |= room.advance_flash(&mut self.effect_clock, host.presentation_time_ms(), self.settings.effects, cancel)?;
+                return Ok(());
+            }
+            room.reply(&title.opening.script, &title.library, None)?;
+            return self.room_presentation(host, client, pool, now);
         }
         if let Wait::RuleFlash { step } = room.wait {
             if step < 11 {
@@ -313,6 +406,21 @@ impl Play {
                 self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
                 self.room_presentation(host, client, pool, now)?;
             }
+            return Ok(());
+        }
+        if let Wait::LightExit { step } = room.wait {
+            if step == 48 {
+                self.room.as_mut().unwrap().reply(&title.opening.script, &title.library, None)?;
+                return self.room_presentation(host, client, pool, now);
+            }
+            if step == 0 {
+                self.sound.room_effect(host, client, 0, "silky/effect/SEG_025A.WAV")?;
+            }
+            let cancel = skip || input.buttons_down & buttons::SHIFT != 0;
+            let stride = match self.settings.effects { 1 => 2, 2 => 48, _ => 1 };
+            let next = self.effect_clock.advance(host.presentation_time_ms(), u32::from(step) / stride, 48 / stride, cancel);
+            self.room.as_mut().unwrap().wait = Wait::LightExit { step: (next * stride) as u8 };
+            self.dirty |= next * stride != u32::from(step);
             return Ok(());
         }
         if let Wait::ZoomFlash { step } = room.wait {
@@ -362,7 +470,9 @@ impl Play {
             Wait::PlayVoice(path) => {
                 self.sound.voice(host, client, Some(path), &self.settings)?;
             }
-            Wait::StopVoice => self.sound.voice(host, client, None, &self.settings)?,
+            Wait::StopVoice { lane, fade_steps } => {
+                self.sound.stop_room_voice(host, client, *lane, fade_steps.unwrap_or(0))?;
+            }
             Wait::PlayEffect { lane, path } => self.sound.room_effect(host, client, *lane, path)?,
             Wait::StopEffect { lane, fade_steps } => {
                 self.sound
@@ -383,13 +493,19 @@ impl Play {
             Wait::Delay(ms) if !skip && now.saturating_sub(self.entered) < u64::from(ms) => {
                 return Ok(());
             }
+            // Native 0x43173d holds each position for 28 ms, including (0,0).
+            Wait::ScreenShift { .. } if !skip && now.saturating_sub(self.entered) < 28 => {
+                return Ok(());
+            }
             Wait::Cover { .. }
             | Wait::Delay(_)
+            | Wait::ScreenShift { .. }
             | Wait::PlayEffect { .. }
-            | Wait::PlayVoice(_) | Wait::StopVoice | Wait::VoicePlaying | Wait::EffectPlaying(_) | Wait::PollInput(_)
+            | Wait::PlayVoice(_) | Wait::StopVoice { .. } | Wait::VoicePlaying | Wait::EffectPlaying(_) | Wait::PollInput(_)
             | Wait::StopEffect { .. }
             | Wait::DismissNotices
             | Wait::MovieClose | Wait::MovieSetting
+            | Wait::SkipActive
             | Wait::NoticesActive
             | Wait::ShowNotices
             | Wait::NotebookHint
@@ -402,6 +518,7 @@ impl Play {
                     Wait::PollInput(key) => {
                         Some(i32::from(polled_button_down(key, input.buttons_down)?))
                     }
+                    Wait::SkipActive => Some(i32::from(matches!(self.forward, Forward::Read | Forward::All))),
                     Wait::AutoRead => Some(i32::from(self.settings.auto)),
                     Wait::CgAnimation => Some(i32::from(self.settings.cg_animation)),
                     Wait::MovieSetting => Some(i32::from(self.settings.movies)),
@@ -418,7 +535,7 @@ impl Play {
         }
         let click = input.buttons_pressed & buttons::MOUSE_LEFT != 0;
         let (x, y) = (input.pointer_x, input.pointer_y);
-        let action_menu = matches!(room.wait, Wait::Action(_) | Wait::Hotspot { .. } | Wait::Navigation { .. } | Wait::Choice { topics: true, .. });
+        let action_menu = matches!(room.wait, Wait::Action(_) | Wait::Evidence(_) | Wait::Hotspot { .. } | Wait::Navigation { .. } | Wait::Choice { topics: true, .. });
         let command = if click && action_menu {
             title
                 .room_maps
@@ -439,8 +556,21 @@ impl Play {
             self.menu(Screen::Load, now);
             return Ok(());
         }
-        if let Some(id @ 0xf00..=0xf05) = command {
-            self.switch_room_panel(id, now);
+        if let Some(id @ 0xf00..=0xf07) = command {
+            if self.room_footer_enabled(id) {
+                match id {
+                    0xf05 => {
+                        self.sound.quick_effect(host, client, false)?;
+                        self.save_quick(host, client, pool)?;
+                    }
+                    0xf06 => {
+                        self.sound.quick_effect(host, client, true)?;
+                        self.load_quick(0, now, host, client, pool)?;
+                    }
+                    0xf07 => self.open_notebook(now),
+                    _ => self.switch_room_panel(id, now),
+                }
+            }
             return Ok(());
         }
         if input.buttons_pressed & buttons::F2 != 0 {
@@ -477,11 +607,17 @@ impl Play {
                     && input.buttons_pressed & (buttons::ESCAPE | buttons::MOUSE_RIGHT) != 0
                 {
                     Some(100)
-                } else if matches!(self.room.as_ref().unwrap().wait, Wait::Navigation { .. }) {
+                } else if matches!(self.room.as_ref().unwrap().wait, Wait::Navigation { .. } | Wait::Evidence(_)) {
                     let room = self.room.as_mut().unwrap();
                     let was_pressed = room.pressed_door;
                     let answer = room.navigation_click(hit, click, input.buttons_down & buttons::MOUSE_LEFT != 0);
                     self.dirty |= room.pressed_door != was_pressed;
+                    if matches!(room.wait, Wait::Evidence(_)) && let Some(id) = answer {
+                        room.evidence_fade.dismiss(id);
+                        room.hover = None;
+                        self.dirty = true;
+                        return Ok(());
+                    }
                     if answer.is_none() { return Ok(()); }
                     answer
                 } else if click && hit.is_some() {

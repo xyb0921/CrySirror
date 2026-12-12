@@ -132,6 +132,18 @@ pub struct Expressions {
     transition: Option<(u32, u64, u8)>,
 }
 impl Expressions {
+    pub fn retire(&mut self, layers: &mut Vec<Value>) {
+        // The initial face is baked into the title background. Layer 8 is
+        // created only after the first crossfade, layer 9 only during one.
+        if self.held_since != 0 {
+            layers.push(json!({"op":"remove","id":8}));
+        }
+        if self.transition.is_some() {
+            layers.push(json!({"op":"remove","id":9}));
+        }
+        *self = Self::default();
+    }
+
     pub fn sample(&mut self, elapsed: u64, atlas: [u32; 2], layers: &mut Vec<Value>) {
         if let Some((pose, start, last)) = self.transition {
             let alpha = ((elapsed.saturating_sub(start) / FRAME_MS).min(16) * 16).min(255) as u8;
@@ -162,6 +174,25 @@ impl Expressions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn title_return_removes_only_live_expression_layers() {
+        for (times, expected) in [
+            (vec![], vec![]),
+            (vec![5000], vec![9]),
+            (vec![5000, 5256], vec![8]),
+            (vec![5000, 5256, 10256], vec![8, 9]),
+        ] {
+            let mut idle = Expressions::default();
+            for time in times {
+                idle.sample(time, [1480, 920], &mut Vec::new());
+            }
+            let mut ops = Vec::new();
+            idle.retire(&mut ops);
+            idle.retire(&mut ops);
+            assert_eq!(ops, expected.into_iter().map(|id| json!({"op":"remove","id":id})).collect::<Vec<_>>());
+        }
+    }
+
     #[test]
     fn six_entries_settle_and_idle_changes_only_after_hold() {
         assert_eq!(button_y(0, 0), 720);

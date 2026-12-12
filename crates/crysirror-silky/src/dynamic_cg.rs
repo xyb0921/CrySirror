@@ -287,6 +287,7 @@ pub fn initial_placement(puppet: &ElunaPuppet) -> Result<[f32; 2]> {
 
 pub(crate) struct Segment {
     pub pages: Vec<crate::story::Page>,
+    pub stills: crate::room::recall::Stills,
     pub choices: std::collections::BTreeMap<usize, String>,
     pub boundary: Option<usize>,
     /// Selector 3 completes before the following dialogue (or the module end).
@@ -365,8 +366,18 @@ impl OpacityRamp {
 
 impl Segment {
     pub(crate) fn load(storage: &dyn crysirror_core::service::ClientStorage, path: &str) -> Result<Self> {
-        let module = crate::profile::read(storage, path, 1 << 20)?;
-        let mut segment = opening_cg_pages(&module, alternate_data(storage)?)?;
+        let bytes = crate::profile::read(storage, path, 1 << 20)?;
+        let mut segment = if call_sites(&bytes)?.is_empty() {
+            use crate::mes::{Module, machine::Library};
+            let name = path.strip_prefix("silky/script/").context("unscoped recall script")?;
+            let script = Module::parse(name, bytes)?;
+            let data = crate::profile::read(storage, "silky/script/LIBLARY.LIB", 1 << 20)?;
+            crate::profile::verify_bytes(&data, crate::profile::LIBRARY, "recall library")?;
+            let library = Library::load(Module::parse("LIBLARY.LIB", data)?)?;
+            crate::room::recall::project(&script, &library)?
+        } else {
+            opening_cg_pages(&bytes, alternate_data(storage)?)?
+        };
         crate::story::load_mouth_curves(storage, &mut segment.pages)?;
         Ok(segment)
     }
@@ -515,7 +526,7 @@ pub(crate) fn opening_cg_pages(module: &[u8], alternate: bool) -> Result<Segment
     } else if boundary.is_none() {
         boundary = Some(code.len());
     }
-    Ok(Segment { pages, choices, boundary, dismissals })
+    Ok(Segment { pages, choices, boundary, dismissals, stills: Default::default() })
 }
 
 #[cfg(test)]
@@ -601,6 +612,29 @@ mod tests {
                 .context("scoped recall module")?;
             let bytes = fs::read(root.join(module))?;
             let sites = call_sites(&bytes)?;
+            if sites.is_empty() {
+                use crate::mes::{Module, machine::Library};
+                assert_eq!(module, "KI_SCENE_06.MES");
+                let script = Module::parse(module, bytes)?;
+                let library = Library::load(Module::parse("LIBLARY.LIB", fs::read(root.join("LIBLARY.LIB"))?)?)?;
+                let segment = crate::room::recall::project(&script, &library)?;
+                assert_eq!(segment.pages.len(), 132);
+                assert!(segment.boundary.is_none() && segment.choices.is_empty());
+                assert!(segment.pages.iter().all(|page| page.scene.music == Some(17)
+                    && page.scene.portrait.is_none() && page.scene.cg_load_pc.is_none()));
+                assert_eq!(segment.pages.iter().filter(|page|page.voice.is_some()).count(), 50);
+                for (index, stem) in [(0,"HG011300_00"), (5,"HG011300_10"), (8,"HG011300_20"),
+                    (15,"HG011300_21"), (19,"HG011300_22"), (24,"HG011300_10"), (34,"HG011300_30"),
+                    (45,"HG011300_31"), (58,"HG011300_33"), (79,"HG011300_43"), (85,"HG011300_41"),
+                    (90,"HG011300_43"), (125,"BG009_02")] {
+                    assert_eq!(segment.pages[index].scene.background, format!("silky/layer/{stem}.AKB"));
+                }
+                assert_eq!(segment.pages[0].pc, 0x2a5);
+                assert_eq!(segment.pages[131].pc, 0x8233);
+                assert_eq!(segment.pages[131].voice.as_deref(), Some("silky/voice/KT_A2965.OGG"));
+                segment.stills.check_installed();
+                continue;
+            }
             match opening_cg_pages(&bytes, false) {
                 Ok(segment) => {
                     let pages = segment.pages;
@@ -622,7 +656,6 @@ mod tests {
                         assert!(pages[0].voice.is_some());
                     }
                 }
-                Err(error) if module == "KI_SCENE_06.MES" && sites.is_empty() => eprintln!("{module}: {error:#}"),
                 Err(error) => return Err(error),
             }
         }

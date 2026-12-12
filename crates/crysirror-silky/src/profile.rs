@@ -11,10 +11,16 @@ pub(crate) mod scenarios;
 const EXE: &str = "5cd4c8839bf90546fa229c05e04d8b7c987c2691bcbdf454374ed7719e7bfa0f";
 const START: &str = "2614377a87df6a99153fe839ff735d4ff2148b9f95e3e868a0807e85bcd3a86b";
 const MAIN: &str = "ff066f66b0e35ec8bb21fac019fe30a12b2fd01fd68d0ecd695344c8ed4ef2a2";
-const LIBRARY: &str = "4e540005dc5f6b7c4f76ab61d211bc721af15a6c1a88d813535ba280ae289d61";
+pub(crate) const TITLE_SCRIPT: &str = "silky/script/MAIN.MES";
+pub(crate) const LIBRARY: &str = "4e540005dc5f6b7c4f76ab61d211bc721af15a6c1a88d813535ba280ae289d61";
 pub const CANVAS: [u32; 2] = [1280, 720];
 pub const BUTTONS: usize = 6;
 pub const FACE_ATLAS: &str = "silky/layer/TITLEA_P.AKB";
+
+pub(crate) fn title_module(bytes: Vec<u8>) -> Result<crate::mes::Module> {
+    verify_bytes(&bytes, MAIN, "title MES")?;
+    crate::mes::Module::parse("MAIN.MES", bytes)
+}
 
 pub(crate) fn verify_bytes(bytes: &[u8], digest: &str, name: &str) -> Result<()> {
     ensure!(
@@ -254,6 +260,7 @@ pub struct Title {
     pub sound_controls: Vec<Area>,
     pub viewer_controls: Vec<Area>,
     pub bonus_controls: Vec<Area>,
+    pub music_controls: Vec<Area>,
     pub opening: super::story::Opening,
     pub background: String,
     pub atlas: String,
@@ -331,6 +338,11 @@ impl Title {
                 storage,
                 "TITLE2",
                 "dc8de83351dff41a019f56602cabc25e3d0ad5e208c8eb9111be37b3965e3e32",
+            )?,
+            music_controls: areas(
+                storage,
+                "SOUNDMODE",
+                "d9d8c7ec7a57c06136529e3cc181604b25d0cd11017f4218a78271ac41f0324b",
             )?,
             opening: super::story::Opening::load(storage, main)?,
             background,

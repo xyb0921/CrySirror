@@ -1,4 +1,5 @@
-//! MES library 13 and audio syscalls 15 / 16 / 18 use separate native channels.
+//! MES library 13 and audio syscalls 15 / 16 / 18 / 29-961 use separate native channels.
+mod background_voice;
 mod stream_voice;
 
 use anyhow::{Result, bail};
@@ -44,25 +45,37 @@ fn music_envelope(start: i32, end: i32, divisions: u32) -> AudioGainEnvelopeSpec
     }
 }
 
+// Music, primary voice, five effect lanes and the quick-save/load cue.
+const FIRST_BACKGROUND: usize = 8;
+const CHANNELS: usize = FIRST_BACKGROUND + 2;
+
 #[derive(Default)]
 pub struct Sound {
-    pending: [Option<(u64, String)>; 7],
+    pending: [Option<(u64, String)>; CHANNELS],
     pub music: Option<u8>,
     pub(crate) music_loops: std::collections::BTreeMap<String, crysirror_resource::WaveLoop>,
-    gain: [Option<f32>; 7],
+    gain: [Option<f32>; CHANNELS],
     actor: usize,
+    primary_key: Option<u8>,
+    background: [background_voice::Background; 2],
     stream: Option<stream_voice::StreamVoice>,
     pub prepared: [u64; 3],
 }
 
-fn voice_actor(path: &str) -> usize {
-    match path.rsplit('/').next().and_then(|n| n.as_bytes().get(3)) {
-        Some(b'A') => 0,
-        Some(b'B') => 1,
-        Some(b'C') => 2,
-        Some(b'D') => 3,
-        Some(b'E') => 4,
-        _ => 5,
+fn voice_key(path: &str) -> Option<u8> {
+    path.rsplit('/').next()?.as_bytes().get(3).map(u8::to_ascii_uppercase)
+}
+
+fn voice_actor(key: u8) -> usize {
+    // 0x49e570 and 0x49e470 share this order, including E before D.
+    match key {
+        b'A' => 0,
+        b'B' => 1,
+        b'C' => 2,
+        b'E' => 3,
+        b'D' => 4,
+        b'F' | b'G' => 5,
+        _ => 6,
     }
 }
 pub(crate) fn music_loops(storage: &dyn crysirror_core::service::ClientStorage)
@@ -104,7 +117,12 @@ impl Sound {
         client: ClientId,
         channel: usize,
     ) -> Result<()> {
-        if channel == 1 { self.cancel_stream(host, client)?; }
+        if channel == 1 {
+            self.cancel_stream(host, client)?;
+            self.primary_key = None;
+        } else if channel >= FIRST_BACKGROUND {
+            self.background[channel - FIRST_BACKGROUND] = Default::default();
+        }
         self.retire(host, client, channel)?;
         host.submit_audio(
             client,
@@ -203,6 +221,16 @@ impl Sound {
         }
         Ok(())
     }
+    pub(super) fn music_busy(&self, host: &mut dyn HostServices, client: ClientId) -> Result<bool> {
+        self.channel_busy(host, client, 0)
+    }
+    pub(super) fn quick_effect(
+        &mut self, host: &mut dyn HostServices, client: ClientId, loading: bool,
+    ) -> Result<()> {
+        // Keep the system cue separate from the five scripted effect lanes.
+        let path = if loading { "silky/effect/SES_004.WAV" } else { "silky/effect/SES_003.WAV" };
+        self.start(host, client, 7, path, false, None)
+    }
     pub(super) fn room_effect(
         &mut self,
         host: &mut dyn HostServices,
@@ -274,7 +302,8 @@ impl Sound {
     ) -> Result<()> {
         self.stop(host, client, 1)?;
         if let Some(path) = path {
-            self.actor = voice_actor(path);
+            self.primary_key = voice_key(path);
+            self.actor = self.primary_key.map_or(6, voice_actor);
             self.gain[1] = Some(settings.gain(1, self.actor));
             self.start(host, client, 1, path, false, None)?;
         }
@@ -296,7 +325,12 @@ impl Sound {
         settings: &super::settings::Settings,
     ) -> Result<()> {
         for channel in 0..self.gain.len() {
-            let gain = settings.gain(channel, self.actor);
+            let gain = if channel >= FIRST_BACKGROUND {
+                let Some(actor) = self.background[channel - FIRST_BACKGROUND].actor else { continue };
+                settings.gain(1, actor)
+            } else {
+                settings.gain(channel, self.actor)
+            };
             if self.gain[channel] != Some(gain) && self.pending[channel].is_none() {
                 host.submit_audio(
                     client,
@@ -325,7 +359,8 @@ impl Sound {
                     bail!("Silky audio {path}: {}", receipt.error.unwrap_or_default())
                 }
                 AudioPreparePhase::Ready => {
-                    self.prepared[channel.min(2)] += 1;
+                    let bus = if channel >= FIRST_BACKGROUND { 1 } else { channel.min(2) };
+                    self.prepared[bus] += 1;
                     self.retire(host, client, channel)?;
                 }
             }
@@ -345,6 +380,8 @@ mod tests {
         starts: Vec<f32>,
         music: Vec<AudioParameters>,
         effects: Vec<String>,
+        background: Vec<(u32, String, AudioParameters)>,
+        stops: Vec<(u32, f32)>,
         released: Vec<u64>,
     }
 
@@ -379,7 +416,12 @@ mod tests {
     impl HostServices for AudioHost {
         fn now_ms(&self) -> u64 { 0 }
         fn submit(&mut self, _: ClientId, _: &[Command]) -> HostResult<()> { unreachable!() }
-        fn submit_audio(&mut self, _: ClientId, _: AudioRequest) -> HostResult<()> { Ok(()) }
+        fn submit_audio(&mut self, _: ClientId, request: AudioRequest) -> HostResult<()> {
+            if let AudioRequest::Stop { channel, fade_ms } = request {
+                self.stops.push((channel, fade_ms));
+            }
+            Ok(())
+        }
         fn begin_audio(&mut self, _: ClientId, request: AudioRequest) -> HostResult<u64> {
             let AudioRequest::PlayAsset { channel, source, parameters, .. } = request else {
                 panic!("expected asset playback");
@@ -391,6 +433,10 @@ mod tests {
             if channel == 2 {
                 self.effects.push(source.path.relative().to_owned());
                 return Ok(self.effects.len() as u64);
+            }
+            if matches!(channel, 8 | 9) {
+                self.background.push((channel, source.path.relative().to_owned(), parameters));
+                return Ok(100 + self.background.len() as u64);
             }
             assert_eq!(channel, 1);
             self.starts.push(parameters.gain);
@@ -466,6 +512,76 @@ mod tests {
         assert_eq!(host.starts.len(), 1);
         sound.speech(&mut host, client, &page, SpeechStart::Normal, &settings)?;
         assert_eq!(host.starts.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn library_voice_and_effect_fades_never_alias_the_quick_save_cue() -> Result<()> {
+        let mut sound = Sound::default();
+        let mut host = AudioHost::default();
+        let client = ClientId(1);
+        let settings = Settings::default();
+        sound.voice(&mut host, client, Some("silky/voice/KT_A0001.OGG"), &settings)?;
+        assert!(sound.primary_voice_attached());
+        for steps in [300, 32, 0] {
+            host.stops.clear();
+            for lane in 0..5 { sound.stop_room_effect(&mut host, client, lane, steps)?; }
+            for lane in 0..3 { sound.stop_room_voice(&mut host, client, lane, steps)?; }
+            assert_eq!(host.stops, [2,3,4,5,6,1,8,9].map(|channel| (channel, steps as f32 * 15.)));
+            assert!(!sound.primary_voice_attached());
+        }
+        assert_eq!(host.released, [1]);
+        assert!(sound.stop_room_voice(&mut host, client, 3, 32).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn background_recording_has_independent_gain_and_survives_primary_replay() -> Result<()> {
+        let mut host = AudioHost::default();
+        let mut sound = Sound::default();
+        let client = ClientId(1);
+        let mut settings = Settings::default();
+        settings.volume[3] = 65;
+        settings.audible[2] = false; // not on the effects bus
+        settings.audible[9] = false; // not the last speaker's volume
+        let primary = Some("silky/voice/KT_B0002.OGG");
+        let recording = "silky/voice/KT_X0001_BC.OGG";
+        sound.voice(&mut host, client, primary, &settings)?;
+        sound.background_voices(&mut host, client, [(0, Some(recording.into()))], &settings)?;
+        let (channel, path, parameters) = &host.background[0];
+        assert_eq!((*channel, path.as_str()), (8, recording));
+        assert!(!parameters.looping && !parameters.retain_on_finish);
+        let fade = parameters.gain_envelope.unwrap();
+        assert_eq!((fade.start_db100, fade.end_db100, fade.increment_db100), (-5000, -1750, Some(46)));
+        assert_eq!((fade.interval_ms, fade.steps), (15, 71));
+        sound.voice(&mut host, client, primary, &settings)?;
+        sound.background_voices(&mut host, client, [], &settings)?;
+        assert_eq!(host.background.len(), 1);
+        assert_eq!(host.released, [1]);
+        sound.background_voices(&mut host, client, [(0, None)], &settings)?;
+        assert_eq!(host.released, [1, 101]);
+        assert!(sound.voice_busy(&mut host, client)?);
+        Ok(())
+    }
+
+    #[test]
+    fn same_speaker_waits_for_main_voice_and_can_be_cancelled_before_start() -> Result<()> {
+        let mut host = AudioHost::default();
+        let mut sound = Sound::default();
+        let client = ClientId(1);
+        let settings = Settings::default();
+        let member = "silky/voice/KT_B0123.OGG";
+        sound.voice(&mut host, client, Some(member), &settings)?;
+        sound.background_voices(&mut host, client, [(0, Some(member.into())), (1, Some(member.into()))], &settings)?;
+        sound.background_voices(&mut host, client, [(0, None)], &settings)?;
+        assert!(host.background.is_empty());
+        sound.voice(&mut host, client, None, &settings)?;
+        sound.background_voices(&mut host, client, [], &settings)?;
+        assert_eq!(host.background.len(), 1);
+        assert_eq!(host.background[0].0, 9);
+        assert!(!sound.voice_busy(&mut host, client)?);
+        sound.silence_speech(&mut host, client)?;
+        assert_eq!(host.released, [1, 101]);
         Ok(())
     }
 

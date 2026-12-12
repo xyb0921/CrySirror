@@ -158,6 +158,14 @@ impl Variables {
         self.bytes.get(&index).copied().unwrap_or_default()
     }
 
+    pub(crate) fn global_int(&self, index: usize) -> Result<i32> {
+        self.values[0].get(&index).unwrap_or(&Value::Int(0)).number()
+    }
+
+    pub(crate) fn set_global_int(&mut self, index: usize, value: i32) {
+        self.values[0].insert(index, Value::Int(value));
+    }
+
     pub(crate) fn set_byte(&mut self, index: usize, value: u8) {
         self.bytes.insert(index, value);
     }

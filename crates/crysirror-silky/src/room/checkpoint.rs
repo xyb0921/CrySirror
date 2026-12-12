@@ -9,12 +9,16 @@ const MAGIC: &[u8; 4] = b"SK02";
 const HEADER: usize = 40;
 
 impl Room {
+    pub(crate) fn scenario_name(&self) -> &str {
+        &self.scenario
+    }
+
     pub(crate) fn checkpoint(&self) -> Result<Vec<u8>> {
         ensure!(
             matches!(
                 self.wait,
-                Wait::Action(_) | Wait::Hotspot { .. } | Wait::Navigation { .. } | Wait::Choice { .. } | Wait::Message
-            ),
+                Wait::Action(_) | Wait::Evidence(_) | Wait::Hotspot { .. } | Wait::Navigation { .. } | Wait::Choice { .. } | Wait::Message
+            ) && !self.evidence_fade.exiting() && self.shift_surface.is_none(),
             "cannot save between room presentations"
         );
         let label = u32::try_from(self.vm.label.context("missing room label")?)?;
@@ -42,11 +46,12 @@ impl Room {
 
     pub(crate) fn decode_checkpoint(data: &[u8]) -> Result<Self> {
         let label = Self::checkpoint_label(data)?;
-        let room: Self = serde_json::from_slice(&data[HEADER..])?;
+        let mut room: Self = serde_json::from_slice(&data[HEADER..])?;
         ensure!(
             room.vm.label == Some(i32::try_from(label)?),
             "room checkpoint label mismatch"
         );
+        room.initialize_main_flags(false)?;
         Ok(room)
     }
 
@@ -89,6 +94,15 @@ impl Room {
     pub(crate) fn validate(&self, scenario: &Module, library: &Library) -> Result<()> {
         use Value::{Bytes, Int};
         if let Some(soot) = &self.soot { soot.validate()?; }
+        if let Some(spin) = &self.spin {
+            check_asset(&spin.source, "layer", ".AKB")?;
+        }
+        let surface_effects = [
+            self.spin.is_some(), self.burst.is_some(), self.lights.is_some(),
+            self.soot.is_some(), self.canvas_effect.is_some(),
+        ];
+        ensure!(surface_effects.into_iter().filter(|active| *active).count() <= 1,
+            "conflicting saved surface effects");
         self.vm.validate_callers(scenario, library, &self.scenario)?;
         let scenario = self.loaded_module.as_deref().unwrap_or(scenario);
         ensure!(
@@ -101,6 +115,7 @@ impl Room {
             "oversized saved notebook notifications");
         let args = self.vm.arguments();
         let matches_wait = match (&self.wait, id, args) {
+            (Wait::Evidence(_), 29, [Int(46)]) => self.wait == self.evidence_wait()?,
             (Wait::Choice { topics, options }, 1 | 29, [Int(selector)]) =>
                 ((*topics && id == 29 && *selector == 45) || (!*topics && id == 1 && *selector == 2))
                     && *options == self.vm.choice_options(scenario)? && options.len() <= 5,
@@ -123,6 +138,11 @@ impl Room {
         );
         self.cg.validate_stable()?;
         check_asset(&self.scene.background, "layer", ".AKB")?;
+        if let Some(shake) = &self.shake {
+            let captured = shake.background.as_deref().context("missing shake background")?;
+            check_asset(captured, "layer", ".AKB")?;
+            ensure!(shake.active, "inactive saved shake");
+        }
         ensure!(self.scene.standing_plane < 4, "invalid saved plane number");
         if let Some(change) = &self.standing_change {
             ensure!(

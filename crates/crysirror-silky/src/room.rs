@@ -9,14 +9,23 @@ use crysirror_core::service::ClientStorage;
 use crate::sound::MusicCommand;
 use std::collections::BTreeMap;
 mod checkpoint;
+pub(crate) mod recall;
+mod ending;
+pub(crate) mod progress;
 mod evidence;
 mod message_face;
 pub(crate) use message_face::MessageFace;
 mod highlight;
 pub(crate) mod notebook;
 mod surface;
+pub(crate) mod display_flash;
+pub(crate) mod staff;
+pub(crate) mod spin;
+use display_flash::{DisplayFlash, FlashKind};
 pub(crate) mod soot;
 pub(crate) mod canvas_effect;
+pub(crate) mod floating_lights;
+pub(crate) mod impact;
 pub(crate) mod text_effect;
 pub(crate) use surface::{read_rule, RuleMask};
 mod voice;
@@ -35,6 +44,7 @@ fn hotspot_count(member: &str, mode: i32) -> Result<u8> {
         ("BG006_A.CAREA", 1) => Ok(7),
         ("HG020300_A.CAREA", 8) => Ok(2),
         ("BG007_A.CAREA", 2) => Ok(2),
+        ("BG008_A.CAREA", 3) => Ok(3),
         ("HG020200_A.CAREA", 7) => Ok(2),
         ("BG009_03_A.CAREA" | "BG009_A.CAREA", 1..=254) => Ok(mode as u8),
         _ => bail!("unreviewed hotspot mode {mode} for {member}"),
@@ -43,6 +53,7 @@ fn hotspot_count(member: &str, mode: i32) -> Result<u8> {
 
 pub(crate) struct Maps {
     pub(crate) actions: Vec<Area>,
+    pub(crate) evidence_controls: Vec<Area>,
     pub(crate) navigation_controls: Vec<Area>,
     pub(crate) hotspot_controls: Vec<Area>,
     pub(crate) notebook_controls: Vec<Area>,
@@ -65,6 +76,7 @@ impl Maps {
             ("BG006_A.CAREA", "f9b48ea39e3cf9b4be5158cb24d3ec98468ead966fb03efb52f4d1a7e74c55bf"),
             ("HG020300_A.CAREA", "06ad2c3f4f364ea4a231415864a9d5418eba30afab29c281c993960b3ec9ad6e"),
             ("BG007_A.CAREA", "1912d24db6c268cb2f2e77fe8b6b89fd8d3918332c64b4f4c95459cb97a45514"),
+            ("BG008_A.CAREA", "b38b1c8bb991895a5d3b8df3b689d9c31e7e61abd88419b78b28e4aba3ca2932"),
             ("HG020200_A.CAREA", "214f44f932d9d1de7c1809004296cdb82bd4f453492c2f1e1274b2edc24feda5"),
             (
                 "BG009_03_A.CAREA",
@@ -105,6 +117,8 @@ impl Maps {
         }
         Ok(Self {
             actions,
+            evidence_controls: areas(storage, "ITEMSELECT",
+                "7bd62c1bfc61fc7d217d29eb3d8fe2189b7cb52d76a978c9ddf50f524cc0f6b5")?,
             navigation_controls,
             hotspot_controls,
             notebook_controls: areas(storage, "NOTEBOOK", "9d72a66aa13e7de918ff395f6c7d29a12730df3bfc206e9ab815a69de02aef7b")?,
@@ -115,6 +129,7 @@ impl Maps {
 
     pub(crate) fn controls(&self, wait: &Wait) -> &[Area] {
         match wait {
+            Wait::Evidence(_) => &self.evidence_controls,
             Wait::Navigation { .. } => &self.navigation_controls,
             Wait::Hotspot { .. } => &self.hotspot_controls,
             _ => &self.actions,
@@ -134,6 +149,8 @@ impl Maps {
                 enabled.iter().enumerate().filter(|(_, on)| **on).nth(area? as usize)
                     .map(|(id, _)| id as i32 + 1)
             }
+            Wait::Evidence(_) => wait.evidence_items().nth(area? as usize)
+                .map(|(index, _)| index as i32 + 1),
             Wait::Choice { topics, options } => {
                 if *topics && self.hotspot_controls.iter().any(|a| a.id == 256 && a.hit(x, y)) { return Some(100); }
                 options.iter().enumerate().find_map(|(i, (id, _))| {
@@ -164,26 +181,32 @@ impl Maps {
 pub(crate) enum Wait {
     Dispatch,
     Action([bool; 4]),
+    Evidence([bool; 5]),
     Choice { topics: bool, options: Vec<(i32, String)> },
     InputFrame,
     Navigation { enabled: [bool; 6], marked: [bool; 6], cancel: bool },
     Hotspot { member: String, count: u8 },
     LoadVoice(String),
     LoadModule(String),
-    Cover { rgb: u32, reveal: bool, steps: u32, step: u32 },
+    ReturnTitle(usize),
+    Cover { rgb: u32, reveal: bool, steps: u32, step: u32, #[serde(default)] rule: Option<u16> },
     Delay(u32),
+    ScreenShift { x: i32, y: i32 },
     ConfirmDelay { held: bool },
     PlayEffect { lane: u8, path: String },
     EffectPlaying(u8),
     StopEffect { lane: u8, fade_steps: Option<u32> },
     PlayVoice(String),
-    StopVoice,
+    StopVoice { lane: u8, fade_steps: Option<u32> },
     VoicePlaying,
     PollInput(u16),
+    SkipActive,
     MovieSetting,
     MovieOpen(String),
     MovieWait,
     MovieClose,
+    Staff,
+    PresentationFade { step: u32, steps: u32 },
     AutoRead,
     CgAnimation,
     ClearStandingCache,
@@ -196,7 +219,9 @@ pub(crate) enum Wait {
     EvidenceCards(evidence::EvidenceCards),
     TextEffect,
     RuleFlash { step: u8 },
+    DisplayFlash(DisplayFlash),
     ZoomFlash { step: u8 },
+    LightExit { step: u8 },
     LoadCutInSurface(String),
     PrepareCutInLayer(String),
     CutIn { entering: bool, step: u8 },
@@ -228,17 +253,29 @@ impl StandingChange {
 pub(crate) struct Room {
     scenario: String,
     #[serde(skip)]
+    detached_recall: bool,
+    #[serde(skip)]
     loaded_module: Option<std::sync::Arc<Module>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     previous_reads: BTreeMap<String, std::collections::BTreeSet<i32>>,
     #[serde(default)]
     read_labels: std::collections::BTreeSet<i32>,
     vm: Machine,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    main_flags_initialized: bool,
+    #[serde(skip)]
+    pub(crate) staff: Option<staff::Staff>,
+    #[serde(skip)]
+    movie_interrupted: bool,
     pub(crate) wait: Wait,
     #[serde(skip)]
     pub(crate) hover: Option<i32>,
     #[serde(skip)]
     pub(crate) pressed_door: Option<i32>,
+    #[serde(skip)]
+    pub(crate) evidence_fade: evidence::EvidenceFade,
+    #[serde(skip)]
+    wheel_count: i32,
     pub(crate) scene: crate::story::Scene,
     #[serde(default)]
     pub(crate) cg: crate::dynamic_cg::CgController,
@@ -247,6 +284,8 @@ pub(crate) struct Room {
     cg_calls: Vec<(String, Option<i32>, usize, crate::dynamic_cg::CgCommand)>,
     #[serde(skip)]
     pub(crate) alternate_cg_data: bool,
+    #[serde(skip)]
+    pub(crate) display_speed: u8,
     text: String,
     speaker: Option<String>,
     voice: Option<String>,
@@ -278,15 +317,33 @@ pub(crate) struct Room {
     pub(crate) soot: Option<soot::Soot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) canvas_effect: Option<canvas_effect::CanvasEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lights: Option<floating_lights::FloatingLights>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) burst: Option<impact::Burst>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shake: Option<impact::Shake>,
+    #[serde(skip)]
+    pub(crate) shift_surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spin: Option<spin::Spin>,
     #[serde(skip)]
     pub(crate) text_effect: text_effect::TextEffect,
     #[serde(skip)]
     pub(crate) gallery_requests: Vec<String>,
     #[serde(skip)]
     pub(crate) music_commands: Vec<MusicCommand>,
+    // 29/961 controls two independent one-shots. Its starts are gated by
+    // /Config/SceneSkip and must not replay when a checkpoint is loaded.
+    #[serde(skip)]
+    pub(crate) background_voices: Vec<(u8, Option<String>)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     staged_music: Option<u8>,
     pending_background: Option<String>,
+    // 12/10 prepares a transient image for 12/2 or 12/11. It is not a
+    // replacement for surface 2, which can still be needed by 1002/6.
+    #[serde(skip)]
+    preloaded_background: Option<String>,
     staged_background: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) revealed_strips: Vec<(String, [u32; 4])>,
@@ -304,7 +361,16 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    pub(crate) fn requested_rule(&self) -> Option<(RuleMask, &str)> {
+    pub(crate) fn requested_rule(&self, slot: usize) -> Option<(RuleMask, &str)> {
+        if let Wait::DisplayFlash(flash) = self.wait {
+            return flash.rule(slot);
+        }
+        if slot != 0 {
+            return None;
+        }
+        if let Wait::Cover { rule: Some(index), .. } = self.wait {
+            return Some((RuleMask::full(index), "silky/layer/BLACK.AKB"));
+        }
         if matches!(self.wait, Wait::RuleFlash { .. }) {
             return Some((RuleMask::full(20), "silky/layer/EFF00.AKB"));
         }
@@ -331,8 +397,16 @@ impl Room {
         Ok(())
     }
 
+    pub(crate) fn cover_rule_offset(&self) -> Option<u32> {
+        let Wait::Cover { rule: Some(_), step, steps, .. } = self.wait else { return None; };
+        // The native rule blitter truncates the accumulated f32 phase (0x4ccf40).
+        if step >= steps { return Some(512); }
+        let increment = 512.0_f32 / steps.saturating_sub(1).max(1) as f32;
+        Some((0..step).fold(0.0_f32, |phase, _| phase + increment) as u32)
+    }
+
     pub(crate) fn cover_color(&self) -> Option<[u8; 4]> {
-        let (rgb, alpha) = if let Wait::Cover { rgb, reveal, step, steps } = self.wait {
+        let (rgb, alpha) = if let Wait::Cover { rgb, reveal, step, steps, .. } = self.wait {
             let progress = (255 * u64::from(step) / u64::from(steps)) as u8;
             (rgb, if reveal { 255 - progress } else { progress })
         } else {
@@ -377,6 +451,7 @@ impl Room {
             Wait::Dispatch => "dispatch",
             Wait::Frame => "frame",
             Wait::Action(_) => "action",
+            Wait::Evidence(_) => "evidence",
             Wait::Choice { .. } => "choice",
             Wait::InputFrame => "input_frame",
             Wait::Navigation { .. } => "navigation",
@@ -384,22 +459,27 @@ impl Room {
             Wait::Message => "message",
             Wait::LoadVoice(_) => "load_voice_events",
             Wait::LoadModule(_) => "load_scenario",
+            Wait::ReturnTitle(_) => "return_title",
             Wait::Cover { .. } => "screen_fade",
             Wait::Delay(_) => "timer",
+            Wait::ScreenShift { .. } => "screen_shift",
             Wait::ConfirmDelay { .. } => "confirm_delay",
             Wait::Surface if self.surface_tween().is_some_and(|(_, t)| t.rule.is_none()) => "opacity_fade",
             Wait::Surface => "rule_wipe",
             Wait::RevealStrip { .. } => "reveal_strip",
             Wait::PlayEffect { .. } | Wait::StopEffect { .. } => "sound_effect",
             Wait::PlayVoice(_) => "voice_start",
-            Wait::StopVoice => "voice_stop",
+            Wait::StopVoice { .. } => "voice_stop",
             Wait::VoicePlaying => "voice_playing",
             Wait::EffectPlaying(_) => "effect_playing",
             Wait::PollInput(_) => "poll_input",
+            Wait::SkipActive => "skip_active",
             Wait::MovieSetting => "movie_setting",
             Wait::MovieOpen(_) => "movie_open",
             Wait::MovieWait => "movie",
             Wait::MovieClose => "movie_close",
+            Wait::Staff => "staff_roll",
+            Wait::PresentationFade { .. } => "presentation_fade",
             Wait::AutoRead => "auto_read_setting",
             Wait::ClearStandingCache => "clear_standing_preloads",
             Wait::CgAnimation => "cg_animation_setting",
@@ -413,7 +493,9 @@ impl Room {
             Wait::EvidenceCards(_) => "evidence_cards",
             Wait::TextEffect => "text_effect",
             Wait::RuleFlash { .. } => "rule_flash",
+            Wait::DisplayFlash(_) => "display_flash",
             Wait::ZoomFlash { .. } => "zoom_flash",
+            Wait::LightExit { .. } => "light_exit",
             Wait::CutIn { .. } => "cut_in_slide",
             Wait::MessageFaceLoad => "message_portrait_load",
             Wait::MessageFaceFade { .. } => "message_portrait_fade",
@@ -425,6 +507,7 @@ impl Room {
             "notebook_acquired":self.notebook_acquired(), "first_six_entries":(0..6).map(|row|self.entry_status(row)).collect::<Vec<_>>(),
             "navigation":if matches!(self.wait, Wait::Navigation { .. }) {Some(&self.wait)} else {None},
             "actions":if let Wait::Action(enabled)=&self.wait {Some(enabled)}else{None},
+            "evidence":if let Wait::Evidence(enabled)=&self.wait {Some(enabled)}else{None},
             "map":if let Wait::Hotspot{member,..}=&self.wait {Some(member)}else{None},
             "background":self.scene.background,"portrait":self.scene.portrait,"music":self.scene.music,
             "cut_in": self.cut_in_layer, "standing_offset": self.scene.standing_offset,
@@ -450,32 +533,73 @@ impl Room {
         if let Some(effect) = &self.canvas_effect {
             state["canvas_effect"] = effect.state();
         }
+        if let Some(lights) = &self.lights {
+            state["light_positions"] = serde_json::json!(lights.positions());
+        }
+        if let Some(spin) = &self.spin {
+            state["spin"] = serde_json::json!({"source":spin.source, "degrees":spin.angle()});
+        }
         if self.wait == Wait::TextEffect {
             state["text_effect"] = self.text_effect.state();
         }
         state
     }
+    // MAIN sets bits 3, 2, 7 and 11 at 0x189, 0xc15, 0xc44 and 0xc68.
+    // The opening runs outside Machine. Import these input flags once. Old
+    // SK02 slots already have the script-controlled bit 7, including waits
+    // where it is clear. Later scripts can also deliberately clear bit 11.
+    fn initialize_main_flags(&mut self, entering: bool) -> Result<()> {
+        if !self.main_flags_initialized && crate::profile::scenarios::admitted(&self.scenario) {
+            let retained = self.vm.vars.global_int(55)?;
+            let flags = 0x0004 | 0x0008 | 0x0800 | if entering { 0x0080 } else { 0 };
+            self.vm.vars.set_global_int(55, retained | flags);
+            self.main_flags_initialized = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn movie_controls(&self) -> Result<(bool, bool)> {
+        // 23/3 (0x4b6ca0) gates all three inputs on bit 11. Only the
+        // modifier query (0x4a0951) additionally checks bit 14.
+        let flags = self.vm.vars.global_int(55)?;
+        Ok((flags & 0x800 != 0, flags & 0x4000 == 0))
+    }
+
     pub(crate) fn enter(
         script: &Module,
         library: &Library,
         scene: &crate::story::Scene,
     ) -> Result<Self> {
+        let mut room = Self::new_at(script, scene, script.label(crate::story::MESSAGES)?);
+        room.initialize_main_flags(true)?;
+        room.drive(script, library)?;
+        Ok(room)
+    }
+
+    fn new_at(script: &Module, scene: &crate::story::Scene, entry: usize) -> Self {
         let mut scene = scene.clone();
         scene.portrait = None;
-        let mut room = Self {
+        Self {
             scenario: script.name().to_owned(),
+            detached_recall: false,
             loaded_module: None,
             previous_reads: Default::default(),
             read_labels: Default::default(),
-            vm: Machine::new(script.label(crate::story::MESSAGES)?),
+            vm: Machine::new(entry),
+            main_flags_initialized: false,
+            staff: None,
+            movie_interrupted: false,
             wait: Wait::Frame,
             hover: None,
             pressed_door: None,
+            evidence_fade: Default::default(),
+            wheel_count: 0,
             scene,
             cg: Default::default(),
             #[cfg(test)]
             cg_calls: Vec::new(),
             alternate_cg_data: false,
+            display_speed: 0,
             text: String::new(),
             speaker: None,
             voice: None,
@@ -494,10 +618,17 @@ impl Room {
             cut_in_layer: None,
             soot: None,
             canvas_effect: None,
+            lights: None,
+            burst: None,
+            shake: None,
+            shift_surface: None,
+            spin: None,
             text_effect: Default::default(),
             pending_background: None,
+            preloaded_background: None,
             gallery_requests: Vec::new(),
             music_commands: Vec::new(),
+            background_voices: Vec::new(),
             staged_music: None,
             staged_background: None,
             revealed_strips: Vec::new(),
@@ -508,9 +639,7 @@ impl Room {
             surface_behind_standing: false,
             last_page: None,
             notices: Vec::new(),
-        };
-        room.drive(script, library)?;
-        Ok(room)
+        }
     }
 
     /// Dragging outside a door cancels its activation. Saving never persists a held button.
@@ -518,6 +647,10 @@ impl Room {
         if pressed { self.pressed_door = hit; }
         if held { return None; }
         self.pressed_door.take().filter(|target| Some(*target) == hit)
+    }
+
+    pub(crate) fn wheel_motion(&mut self, up: bool, down: bool) {
+        self.wheel_count = self.wheel_count.wrapping_add(i32::from(up) - i32::from(down));
     }
 
     pub(crate) fn reply(
@@ -528,6 +661,8 @@ impl Room {
     ) -> Result<()> {
         let count = match (&self.wait, answer) {
             (Wait::Action(enabled), Some(n)) if n >= 1 && n <= 4 && enabled[n as usize - 1] => 2,
+            (Wait::Action(_), Some(100)) if self.can_skip_action() => 2,
+            (Wait::Evidence(enabled), Some(n @ 1..=5)) if enabled[n as usize - 1] => 1,
             (Wait::Navigation { enabled, cancel, .. }, Some(n))
                 if (n == 100 && *cancel) || ((1..=6).contains(&n) && enabled[n as usize - 1]) => 2,
             (Wait::Hotspot { count, .. }, Some(n))
@@ -537,10 +672,13 @@ impl Room {
             }
             (Wait::Frame, None) => 2,
             (Wait::InputFrame, None) => 1,
+            (Wait::ScreenShift { .. }, None) => 3,
             (Wait::Choice { topics, options }, Some(n)) if (*topics && n == 100) || options.iter().any(|(id,_)| *id == n) => 1,
             (Wait::EvidenceCards(cards), None) if cards.finished() => self.vm.arguments().len(),
             (Wait::RuleFlash { step: 11 }, None) => 3,
+            (Wait::DisplayFlash(flash), None) if flash.finished() => flash.arguments(),
             (Wait::ZoomFlash { step: 8 }, None) => 2,
+            (Wait::LightExit { step: 48 }, None) => 3,
             (Wait::TextEffect, None) if self.text_effect.finished() => {
                 self.text_effect = Default::default();
                 2
@@ -550,7 +688,7 @@ impl Room {
                 3
             }
             (Wait::PrepareCutInLayer(path), None) => {
-                self.pending_background = Some(path.clone());
+                self.preloaded_background = Some(path.clone());
                 3
             }
             (Wait::CutIn { entering, step: 8 }, None) => {
@@ -564,9 +702,9 @@ impl Room {
                 2
             }
             (Wait::ShowNotices | Wait::DismissNotices | Wait::NotebookHint, None) => 2,
-            (Wait::Cover { rgb, reveal, steps, step }, None) if steps == step => {
+            (Wait::Cover { rgb, reveal, steps, step, rule }, None) if steps == step => {
                 self.cover = (!reveal).then_some(*rgb);
-                if *reveal { 2 } else { 3 }
+                if rule.is_some() { 4 } else if *reveal { 2 } else { 3 }
             }
             (Wait::RevealStrip { mask, step, frames, .. }, None) if step == frames => {
                 let source = self.pending_background.clone().context("missing strip source")?;
@@ -574,20 +712,48 @@ impl Room {
                 self.revealed_strips.push((source, mask.rect));
                 8
             }
-            (Wait::Delay(_) | Wait::ConfirmDelay { .. } | Wait::StopVoice, None) => 2,
+            (Wait::Delay(_) | Wait::ConfirmDelay { .. } | Wait::StopVoice { fade_steps: None, .. }, None) => 2,
+            (Wait::StopVoice { fade_steps: Some(_), .. }, None) => 3,
             (Wait::VoicePlaying | Wait::EffectPlaying(_) | Wait::PollInput(_), Some(0 | 1)) => 2,
+            (Wait::SkipActive, Some(0 | 1)) => 1,
             (Wait::Surface, None) if self.surface_tween().is_some_and(|(_, t)| t.done()) => 3,
             (Wait::PlayVoice(_) | Wait::PlayEffect { .. } | Wait::StopEffect { fade_steps: Some(_), .. }, None) => 3,
             (Wait::StopEffect { fade_steps: None, .. }, None) => 2,
             (Wait::AutoRead | Wait::CgAnimation | Wait::MovieSetting, Some(0 | 1)) => 3,
-            (Wait::MovieOpen(_), None) => 2,
-            (Wait::MovieWait, Some(0 | 1)) | (Wait::MovieClose, None) => 1,
+            (Wait::MovieOpen(_) | Wait::MovieClose, None) => {
+                // 0x42de35 sets the active bit at actual playback start.
+                // The matching release (0x42e063) clears it. Both reset 54.
+                let flags = self.vm.vars.global_int(55)?;
+                let opening = matches!(self.wait, Wait::MovieOpen(_));
+                self.vm.vars.set_global_int(54, 0);
+                self.vm.vars.set_global_int(55, if opening { flags | 0x2000 } else { flags & !0x2000 });
+                if opening { 2 } else { 1 }
+            }
+            (Wait::MovieWait, Some(result @ (0 | 1))) => {
+                self.movie_interrupted = result == 1;
+                1
+            }
+            (Wait::Staff, Some(result)) if self.staff.and_then(staff::Staff::result) == Some(result) => 2,
+            (Wait::PresentationFade { step, steps }, None) if step == steps => {
+                self.scene.background = self.staged_background.take().context("missing presentation fade source")?;
+                self.pending_background = None;
+                self.revealed_strips.clear();
+                self.staff = None;
+                3
+            }
             (Wait::NoticesActive, Some(0 | 1)) => 2,
             (Wait::ClearStandingCache, None) => 2,
             (Wait::CgLoad, None) => 3,
             (Wait::CgTransition, None) => self.cg.finish_transition()?,
             (Wait::Message, None) => 1,
             _ => bail!("invalid input for MES wait {:?}", self.wait),
+        };
+        let answer = if matches!(self.wait, Wait::PollInput(0x102 | 0x103) | Wait::SkipActive)
+            && self.vm.vars.global_int(55)? & 0x4000 != 0
+        {
+            Some(0)
+        } else {
+            answer
         };
         self.acknowledged = matches!(self.wait, Wait::Message);
         if self.acknowledged {
@@ -600,10 +766,17 @@ impl Room {
             self.read_labels.insert(label);
         }
         self.vm.complete(count, answer.map(Value::Int))?;
+        if matches!(self.wait, Wait::Evidence(_)) {
+            self.evidence_fade = Default::default();
+        }
         self.page = None;
         self.hover = None;
         self.pressed_door = None;
-        self.drive(script, library)
+        self.drive(script, library)?;
+        if self.wait != Wait::MovieClose {
+            self.movie_interrupted = false;
+        }
+        Ok(())
     }
 
     fn drive(&mut self, script: &Module, library: &Library) -> Result<()> {
@@ -617,6 +790,11 @@ impl Room {
             let script = loaded.as_deref().unwrap_or(opening);
             ensure!(self.scenario == script.name(), "missing active MES module {}", self.scenario);
             match self.vm.run(script, library, &mut budget)? {
+                Event::End if self.detached_recall => {
+                    ensure!(self.vm.module_name(script, library) == script.name()
+                        && self.vm.pc + 1 == script.code().len(), "unexpected early end of static recall");
+                    return Ok(());
+                }
                 Event::End => {
                     let parent = self.vm.return_scenario()?;
                     self.activate(parent, opening);
@@ -663,6 +841,23 @@ impl Room {
                             self.wait = Wait::InputFrame;
                             return Ok(());
                         }
+                        // SYS 3 (0x431390) captures the same canvas into surfaces
+                        // 100 and 101. The installed call uses a bare still.
+                        (3, [Int(0)]) => {
+                            ensure!(
+                                self.scene.portrait.is_none() && self.scene.cg_load_pc.is_none()
+                                    && self.cover.is_none() && self.message_face.is_none()
+                                    && self.pending_background.is_none() && !self.scene.background.is_empty(),
+                                "screen shift requires a static canvas"
+                            );
+                            self.shift_surface = Some(self.scene.background.clone());
+                        }
+                        (3, [Int(y), Int(x), Int(1)]) => {
+                            ensure!(self.shift_surface.is_some(), "screen shift before capture");
+                            self.wait = Wait::ScreenShift { x: *x, y: *y };
+                            return Ok(());
+                        }
+                        (3, [Int(2)]) => self.shift_surface = None,
                         (29, [Int(1), Int(1007)]) => self.voice_track = None,
                         // Mode zero omits the auxiliary 0x100 control. Both modes
                         // use the same four script-owned investigation choices.
@@ -691,6 +886,10 @@ impl Room {
                         }
                         (23, [Int(3)]) => { self.wait = Wait::MovieWait; return Ok(()); }
                         (23, [Int(2)]) => { self.wait = Wait::MovieClose; return Ok(()); }
+                        (29, [Int(mode @ (0 | 1)), Int(990)]) => {
+                            self.start_staff(*mode == 1);
+                            return Ok(());
+                        }
                         (25, [Int(_), Bytes(key), Int(0)]) if key == b"/Config/SceneSkip" => {
                             // Native save reconstruction may suppress presentation. SK02
                             // restores detached state and resumes directly in live mode.
@@ -743,11 +942,11 @@ impl Room {
                             self.wait = Wait::PlayEffect { lane: *lane as u8, path: resource(file, "effect", ".WAV")? };
                             return Ok(());
                         }
-                        (16, [Int(lane @ 0..=2), Int(2)]) => {
+                        (16, [Int(lane @ 0..=4), Int(2)]) => {
                             self.wait = Wait::StopEffect { lane: *lane as u8, fade_steps: None };
                             return Ok(());
                         }
-                        (16, [Int(lane @ 0..=2), Int(steps), Int(3)]) if *steps >= 0 => {
+                        (16, [Int(lane @ 0..=4), Int(steps), Int(3)]) if *steps >= 0 => {
                             self.wait = Wait::StopEffect { lane: *lane as u8, fade_steps: Some(*steps as u32) };
                             return Ok(());
                         }
@@ -840,21 +1039,37 @@ impl Room {
                             self.acknowledged = false;
                         }
                         (20, [Int(4)]) => result = Some(Int(i32::from(self.cover.is_some()))),
+                        // LIB 22 in 06_1 and 06_TRUE covers the composed scene in black.
+                        (20, [Int(128), Int(61), Int(0), Int(2)]) => {
+                            if self.cover.is_none() {
+                                self.wait = Wait::Cover {
+                                    rgb: 0, reveal: false, rule: Some(61),
+                                    steps: self.effective_display_steps(128), step: 0,
+                                };
+                                return Ok(());
+                            }
+                        }
                         (20, [Int(duration), Int(rgb), Int(0)])
                             if *duration >= 0 && (0..=0xffffff).contains(rgb) =>
                         {
                             if *duration > 0 {
-                                self.wait = Wait::Cover { rgb: *rgb as u32, reveal: false, steps: *duration as u32, step: 0 };
+                                self.wait = Wait::Cover { rgb: *rgb as u32, reveal: false, steps: *duration as u32, step: 0, rule: None };
                                 return Ok(());
                             }
                             self.cover = Some(*rgb as u32);
                         }
                         (20, [Int(duration), Int(1)]) if *duration >= 0 => {
                             if let Some(rgb) = self.cover && *duration > 0 {
-                                self.wait = Wait::Cover { rgb, reveal: true, steps: *duration as u32, step: 0 };
+                                self.wait = Wait::Cover { rgb, reveal: true, steps: *duration as u32, step: 0, rule: None };
                                 return Ok(());
                             }
                             self.cover = None;
+                        }
+                        (12, [Int(value), Int(5)]) => self.wheel_count = *value,
+                        (12, [Int(4)]) => result = Some(Int(self.wheel_count)),
+                        (29, [Int(1009)]) => {
+                            self.wait = Wait::SkipActive;
+                            return Ok(());
                         }
                         (26, [Int(key @ 0x100..=0x103), Int(1)]) => {
                             self.wait = Wait::PollInput(*key as u16);
@@ -871,6 +1086,10 @@ impl Room {
                         // LIB's room reset dismisses all three object controllers, even
                         // when none has created an object. Active CGs require their own
                         // fade and release. Group 13 and 1006 creators remain unsupported.
+                        (29, [Int(46)]) => {
+                            self.wait = self.evidence_wait()?;
+                            return Ok(());
+                        }
                         (29, [Int(first @ 0..=5), Int(0), Int(47)]) => {
                             self.wait = Wait::EvidenceCards(evidence::EvidenceCards::new(*first as u8, None));
                             return Ok(());
@@ -890,6 +1109,10 @@ impl Room {
                                 crate::dynamic_cg::CgPhase::Transition => { self.wait = Wait::CgTransition; return Ok(()); }
                             }
                         }
+                        // 0x458910 searches by object ID before scheduling a fade.
+                        // No group 13 creator can enter this state (see above), so
+                        // every lookup misses and the native call returns immediately.
+                        (29, [Int(duration), Int(_id), Int(3), Int(13)]) if *duration >= 0 => {}
                         (29, [Int(duration), Int(4), Int(13)]) if *duration >= 0 => {}
                         (29, [Int(2), Int(13)] | [Int(11), Int(1006)]) => {}
                         (
@@ -936,6 +1159,12 @@ impl Room {
                                 return Ok(());
                             }
                         }
+                        (29, [Int(3), Int(999)]) => {
+                            // 0x498944 destroys the cut-in immediately, without
+                            // running 999/1's slide or clearing source surface 2.
+                            self.cut_in_layer = None;
+                            self.cut_in_layer_bounds = None;
+                        }
                         (29, [Bytes(file), Int(10), Int(12)]) => {
                             self.wait = Wait::PrepareCutInLayer(resource(file, "layer", ".AKB")?);
                             return Ok(());
@@ -973,12 +1202,38 @@ impl Room {
                             self.wait = Wait::RuleFlash { step: 0 };
                             return Ok(());
                         }
+                        (29, [Int(mode @ (2 | 3)), Int(2), Int(1002)]) => {
+                            self.begin_flash(if *mode == 2 { FlashKind::Expanding } else { FlashKind::OffsetPulse })?;
+                            return Ok(());
+                        }
+                        (29, [Int(mode @ (0 | 2)), Int(4), Int(1002)]) => {
+                            self.begin_flash(if *mode == 0 { FlashKind::PairedRules } else { FlashKind::SplitPulse })?;
+                            return Ok(());
+                        }
+                        (29, [Int(op @ (5 | 6)), Int(1002)]) => {
+                            self.begin_flash(if *op == 5 { FlashKind::LeadPulse } else { FlashKind::DelayedRise })?;
+                            return Ok(());
+                        }
                         (29, [Int(3), Int(1002)]) => {
                             ensure!(self.cut_in_layer.is_none(), "unsupported composite source for surface-two zoom");
                             self.wait = Wait::ZoomFlash { step: 0 };
                             return Ok(());
                         }
+                        (29, [Int(0), Int(993)]) => self.shake = Some(Default::default()),
+                        (29, [Int(0), Int(2), Int(993)]) => {
+                            let shake = self.shake.as_mut().context("capture without shake surface")?;
+                            shake.background = Some(self.scene.background.clone());
+                        }
+                        (29, [Int(3), Int(993)]) => {
+                            let shake = self.shake.as_mut().context("start without shake surface")?;
+                            ensure!(shake.background.is_some(), "shake without captured background");
+                            shake.active = true;
+                        }
+                        (29, [Int(1), Int(993)]) => self.shake = None,
                         (29, [Int(kind @ (0 | 1 | 4)), Int(0), Int(1001)]) => {
+                            self.burst = None;
+                            self.spin = None;
+                            self.lights = None;
                             let style = match kind {
                                 0 => soot::SootStyle::StillAir,
                                 1 => soot::SootStyle::Draft,
@@ -988,14 +1243,51 @@ impl Room {
                             self.canvas_effect = None;
                         }
                         (29, [Int(2), Int(0), Int(1001)]) => {
+                            self.burst = None;
+                            self.spin = None;
+                            self.lights = None;
                             self.canvas_effect = Some(Default::default());
                             self.soot = None;
                         }
                         (29, [Int(3), Int(0), Int(1001)]) => {
+                            self.burst = None;
+                            self.spin = None;
+                            self.lights = None;
                             self.canvas_effect.get_or_insert_with(Default::default).waves = true;
                             self.soot = None;
                         }
+                        (29, [Int(5), Int(0), Int(1001)]) => {
+                            self.burst = None;
+                            self.spin = None;
+                            self.soot = None;
+                            self.canvas_effect = None;
+                            self.lights = Some(Default::default());
+                        }
+                        (29, [Int(6), Int(0), Int(1001)]) => {
+                            let lights = self.lights.as_mut().context("light exit without active lights")?;
+                            lights.departing = true;
+                            self.wait = Wait::LightExit { step: 0 };
+                            return Ok(());
+                        }
+                        (29, [Int(7), Int(0), Int(1001)]) => {
+                            let source = self.pending_background.as_deref().unwrap_or(&self.scene.background);
+                            self.spin = Some(spin::Spin::start(source));
+                            self.burst = None;
+                            self.lights = None;
+                            self.soot = None;
+                            self.canvas_effect = None;
+                        }
+                        (29, [Int(8), Int(0), Int(1001)]) => {
+                            self.spin = None;
+                            self.soot = None;
+                            self.canvas_effect = None;
+                            self.lights = None;
+                            self.burst = Some(Default::default());
+                        }
                         (29, [Int(1 | 2), Int(1001)]) => {
+                            self.burst = None;
+                            self.spin = None;
+                            self.lights = None;
                             self.soot = None;
                             self.canvas_effect = None;
                         }
@@ -1010,16 +1302,24 @@ impl Room {
                         }
                         (29, [Bytes(file), Int(0), Int(12)]) => {
                             let image = resource(file, "layer", ".AKB")?;
+                            if self.staff.and_then(staff::Staff::result) == Some(0) {
+                                self.staff = None;
+                            }
                             self.gallery_requests.push(image.clone());
                             self.pending_background = Some(image);
+                            self.preloaded_background = None;
                         }
-                        // Finish the background preparation. In this path its full
-                        // surface has already been copied by 19/3 under the cover.
+                        (29, [Int(11), Int(12)]) if self.preloaded_background.is_some() => {
+                            self.preloaded_background = None;
+                        }
                         (29, [Int(11), Int(12)]) if self.pending_background.as_ref()
                             .is_none_or(|path| path == &self.scene.background || Some(path) == self.cut_in_layer.as_ref()) => {
                             self.pending_background = None;
                         }
                         (29, [Int(2), Int(12)]) => {
+                            if let Some(image) = self.preloaded_background.take() {
+                                self.pending_background = Some(image);
+                            }
                             // A copy to the auxiliary surface leaves the displayed
                             // surface intact until the task is joined and copied back.
                             if self.staged_background.is_none()
@@ -1028,8 +1328,12 @@ impl Room {
                                 self.revealed_strips.clear();
                             }
                         }
-                        (29, [Int(_duration), Int(3), Int(12)]) => {
+                        (29, [Int(duration), Int(3), Int(12)]) => {
+                            if self.interrupted_fade(*duration) {
+                                return Ok(());
+                            }
                             if let Some(name) = self.pending_background.take() {
+                                self.staff = None;
                                 self.scene.background = name;
                                 self.revealed_strips.clear();
                             }
@@ -1138,6 +1442,13 @@ impl Room {
                             self.lip_curve = self.retained_lip_curve.as_ref()
                                 .filter(|_| self.retained_curve_applies()).cloned();
                         }
+                        (29, [Int(lane @ 0..=1), Bytes(file), Int(0), Int(961)]) => {
+                            let path = resource(file, "voice", ".OGG")?;
+                            self.background_voices.push((*lane as u8, Some(path)));
+                        }
+                        (29, [Int(lane @ 0..=1), Int(1), Int(961)]) => {
+                            self.background_voices.push((*lane as u8, None));
+                        }
                         (18, [Int(0), Bytes(member), Int(1)]) => {
                             self.wait = Wait::PlayVoice(resource(member, "voice", ".OGG")?);
                             return Ok(());
@@ -1146,9 +1457,14 @@ impl Room {
                             self.wait = Wait::VoicePlaying;
                             return Ok(());
                         }
-                        (18, [Int(0), Int(2)]) => {
-                            self.voice = None;
-                            self.wait = Wait::StopVoice;
+                        (18, [Int(lane @ 0..=2), Int(2)]) => {
+                            if *lane == 0 { self.voice = None; }
+                            self.wait = Wait::StopVoice { lane: *lane as u8, fade_steps: None };
+                            return Ok(());
+                        }
+                        (18, [Int(lane @ 0..=2), Int(steps), Int(3)]) if *steps >= 0 => {
+                            if *lane == 0 { self.voice = None; }
+                            self.wait = Wait::StopVoice { lane: *lane as u8, fade_steps: Some(*steps as u32) };
                             return Ok(());
                         }
                         (18, [Int(0), Bytes(member), Int(5)]) => {
@@ -1215,6 +1531,14 @@ impl Room {
             path.strip_prefix("silky/script/") == Some(module.name()),
             "loaded a different scenario"
         );
+        if path == crate::profile::TITLE_SCRIPT {
+            let article = self.completed_ending()?;
+            self.vm.transfer(&module)?;
+            self.activate(Some(std::sync::Arc::new(module)), opening);
+            // MAIN is the existing title controller. Do not drive its menu as a room.
+            self.wait = Wait::ReturnTitle(article);
+            return Ok(());
+        }
         if self.vm.arguments().last() == Some(&Value::Int(1)) {
             self.vm.call_scenario(opening, self.loaded_module.clone(), &module, library)?;
         } else {

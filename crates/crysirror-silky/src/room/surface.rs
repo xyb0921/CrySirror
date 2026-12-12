@@ -79,6 +79,11 @@ impl SurfaceTask {
                 Transition(Some(u16::try_from(*n)?))
             }
             (Visible, [Int(255), Int(0), Int(6), Int(21)]) => Transition(None),
+            // LIB's instant opacity transition still allocates, joins and releases
+            // its task. The native timer (0x4ce8f0) has a one-step minimum.
+            (Transition(None), [Int(0 | 1), Int(6), Int(17)]) => {
+                Timed(SurfaceTween::new(None, 1))
+            }
             (Transition(n), [Int(steps), Int(6), Int(17)]) if *steps >= 2 => {
                 Timed(SurfaceTween::new(n, *steps as u32))
             }
@@ -203,6 +208,23 @@ mod tests {
         ] {
             assert_eq!(RuleMask { index: 300, rect }.valid(), expected);
         }
+    }
+
+    #[test]
+    fn instant_opacity_still_runs_one_step_before_join() -> Result<()> {
+        use Value::Int;
+        for duration in [0, 1] {
+            let mut task = SurfaceTask::Transition(None);
+            task.command(&[Int(duration), Int(6), Int(17)])?;
+            let SurfaceTask::Timed(mut tween) = task else { panic!() };
+            assert_eq!(tween.opacity(), 0);
+            assert!(!tween.done());
+            tween.advance(false);
+            assert_eq!(tween.opacity(), 255);
+            assert!(tween.done());
+        }
+        assert!(SurfaceTask::Transition(None).command(&[Int(-1), Int(6), Int(17)]).is_err());
+        Ok(())
     }
 
     #[test]
