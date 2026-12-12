@@ -58,6 +58,7 @@ impl Value {
             0x3d => a | b,
             0x3e => i32::from(a < b),
             0x3f => i32::from(a > b),
+            0x40 => i32::from(a <= b),
             0x41 => i32::from(a >= b),
             _ => bail!("unknown arithmetic opcode {op:#04x}"),
         }))
@@ -644,7 +645,7 @@ impl Machine {
             }
             0x32 => self.push(Value::Int(ins.integer))?,
             0x33 => self.push(Value::Bytes(ins.string.to_vec()))?,
-            0x34..=0x38 | 0x3a..=0x3f | 0x41..=0x43 => {
+            0x34..=0x38 | 0x3a..=0x43 => {
                 let right = self.pop()?;
                 let left = self.pop()?;
                 self.push(Value::binary(left, right, ins.op)?)?;

@@ -8,6 +8,8 @@ The reference executable for these observations has SHA-256 `5cd4c8839bf90546fa2
 
 The multiplication handler at `0x4a7e90` pops two values and calls the integer multiply at `0x4a7982`. The following byte is a separate opcode. In the message flag expressions, `0x36 0x3d` multiplies and then ORs the integer result with the masked previous value. The OR helper is at `0x4a7a97`. The local store at `0x4aa6e0` likewise uses stack operands. The newline handler at `0x4aafc0` does fetch a byte from the stream. Two third-party catalogues describe different instruction widths. The implemented widths above follow the installed executable. [Silky catalogue](https://github.com/TesterTesterov/mesScriptAsseAndDisassembler/blob/e7301f1b9ff1be15084594b6b4fdbf7c0f72ba41/silky_mes.py) · [AI6WIN catalogue](https://github.com/TesterTesterov/AI6WINScriptTool/blob/ab32ab1937666d401e58a6c2da423dac80fa2b3d/ai6win_mes.py)
 
+The signed comparison at opcode `0x40` pops the right operand and then the left, pushing 1 for left less than or equal to right and 0 otherwise. The dispatch at `0x4bd8e4` reaches `0x4a8770`, with `cmp` at `0x4a87bb` and `setle` at `0x4a87c5`. The six sites include both chapter transfer predicates at `05_04.MES:0x5360` and `06_1.MES:0xfe10`. Equality takes the same branch as a smaller score.
+
 ## Script and original-player observations
 
 The library registration pass derives every function's arity, entry and end from the LIB file. Execution maintains a return stack and frame-local operands. A system call can suspend with its instruction PC and arguments intact until the host supplies its result. The interpreter bounds variable indices, strings, stack size, calls and instruction count.

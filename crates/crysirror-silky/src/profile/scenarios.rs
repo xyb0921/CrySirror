@@ -58,6 +58,25 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "04_05.MES", sha256: "500851c70b7dd1414e3250c3bb17bacdcc0dea9d172c1412510ba8b752b97b85" },
     Scenario { name: "05_BAD1.MES", sha256: "0471fe678f0d97ea8ad9ce421d9bcd2460de4130730573386e83d14cdd2614bd" },
     Scenario { name: "05.MES", sha256: "48cc0c861cab51db52d2da6b21c6a150572c16d01b2a7e5d57dc5af23c88bbe7" },
+    Scenario { name: "05_01_103.MES", sha256: "0f100fe332a705a2f29b0d4b7ef1a6958e9d98ffc89c205d9e86e4307740b480" },
+    Scenario { name: "05_01_103_A.MES", sha256: "352edb3b79e380bdf3bfbf08ae8a2bc5f9abed2a6388000e7b1673fd69a3cf44" },
+    Scenario { name: "05_01_201.MES", sha256: "d69ea6991ba95912c7cc4af8d15dd652fcdac5113777a777b1de12d21606b78a" },
+    Scenario { name: "05_01_201_A.MES", sha256: "44c3a5da6d3f7162fba1b76792f1021fbdd81c5fd9d2ba02c8900f1b076b0b85" },
+    Scenario { name: "05_01_202.MES", sha256: "d496173ac6cecdbe70c05dcb565a75a8aa02f73f12559a9572f089d35b8bd1a3" },
+    Scenario { name: "05_01_202_A.MES", sha256: "e9e0d93cecce0a5ff1ac2ca6087a3bcfa8f67881e0ddacca8cc23a2b4da01d52" },
+    Scenario { name: "05_01_A.MES", sha256: "55380a367e847d48b468d304d35e0886ad47257eb87b4507a61f4337846cc8bf" },
+    Scenario { name: "05_02.MES", sha256: "539f647a9d97959c6c68636b2bd85361b813326453f0581c6e4adabd189109fd" },
+    Scenario { name: "05_03_1.MES", sha256: "320e05d1671844f39876d1beed84f7014c112e91892b110a8e6750f2c692a525" },
+    Scenario { name: "05_03_2.MES", sha256: "d24871a62d4fd258f233f0b034085584b6cde7765e3209b5fb48414ac2773466" },
+    Scenario { name: "05_03_3.MES", sha256: "a5765816d541308cd1597507294b680b39ee52a5212dea54d09ebdfa1eace139" },
+    Scenario { name: "05_03_4.MES", sha256: "ff44fc2577082cb505b88c5936f2375ae736bd3b4c855844064dc97b6faa41ee" },
+    Scenario { name: "05_03_5.MES", sha256: "d93254d4b79ecbcc78570d0cb319795aa7f5f988b8bfdd535884fdca8172d64a" },
+    Scenario { name: "05_04.MES", sha256: "66238c89c1daa11ebcae47c3cdf7952aad7ddadd2c504084b0993b1a55309d94" },
+    Scenario { name: "05_BAD2.MES", sha256: "99e559659604395a6f935e6e5378cbb333444eec93b601dcdaf90d6182eb24a4" },
+    Scenario { name: "06_1.MES", sha256: "b756e92dfc68601891f58b72afa8cd388cd5b794189a56994db0aa39f11827e9" },
+    Scenario { name: "06_2.MES", sha256: "dd7703c0d7d805d42c140af41bddef15d63a1c8d8cdf303cb3200051c86bc5a2" },
+    Scenario { name: "06_BAD3.MES", sha256: "16a53a8ad584a42cef7cc32044e3783256d1b432c4666dca4b62c1ee19ce86fa" },
+    Scenario { name: "06_TRUE.MES", sha256: "9050f50e6599be28bf5f0b33095c1adbe3882620205f944ebeaeeafeb6a54121" },
 ];
 
 pub(crate) fn admitted(name: &str) -> bool {
@@ -94,6 +113,21 @@ pub(crate) fn installed(name: &str, directory: &std::path::Path) -> Result<Modul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the installed Kimaten scenario catalogue"]
+    fn installed_story_catalogue_decodes_all_numbered_modules() -> Result<()> {
+        let directory = std::env::var_os("KIMATEN_SCENE_SCRIPTS")
+            .context("missing KIMATEN_SCENE_SCRIPTS")?;
+        let mut seen = std::collections::BTreeSet::new();
+        for scenario in SCENARIOS {
+            assert!(seen.insert(scenario.name));
+            let module = installed(scenario.name, std::path::Path::new(&directory))?;
+            assert_eq!(module.name(), scenario.name);
+        }
+        assert_eq!(seen.len(), 52);
+        Ok(())
+    }
 
     #[test]
     fn scenario_admission_requires_the_reviewed_mount_name_and_bytes() {
