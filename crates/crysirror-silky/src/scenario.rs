@@ -120,6 +120,7 @@ impl Transition {
 enum Job {
     Open(Arc<dyn AssetReader>),
     Stored(Box<Data>),
+    Archived(Box<Data>),
     Loaded(Box<Flow>, Option<Arc<dyn AssetReader>>),
 }
 pub(super) struct Controller {
@@ -158,6 +159,7 @@ struct Session {
     pointed: Option<usize>,
     focus: Option<usize>,
     new_game: bool,
+    archive_page: Option<usize>,
     last: BTreeMap<u32, Value>,
     notice: String,
     notice_time: u64,
@@ -257,6 +259,7 @@ impl Session {
             pointed: None,
             focus: None,
             new_game: false,
+            archive_page: None,
             snow: None,
             last: BTreeMap::new(),
             notice: String::new(),
@@ -285,16 +288,40 @@ impl Session {
             candidate.slots[i] = Some(Receipt::capture(&self.flow)?);
             candidate.last = Some(i);
         }
+        self.write(h, pool, candidate, false)
+    }
+    fn archive(&mut self, h: &mut dyn HostServices, pool: &TaskPool) -> Result<()> {
+        let mut candidate = self.data.clone();
+        candidate.rotate(&self.flow)?;
+        self.write(h, pool, candidate, true)
+    }
+    fn write(
+        &mut self,
+        h: &mut dyn HostServices,
+        pool: &TaskPool,
+        candidate: Data,
+        rolling: bool,
+    ) -> Result<()> {
         let storage = h.storage(self.client)?;
         self.job = Some(pool.spawn(move |cancel| {
             cancel.check()?;
             candidate.store(storage.as_ref())?;
-            Ok(Job::Stored(Box::new(candidate)))
+            let data = Box::new(candidate);
+            Ok(if rolling {
+                Job::Archived(data)
+            } else {
+                Job::Stored(data)
+            })
         })?);
         Ok(())
     }
     fn load(&mut self, h: &mut dyn HostServices, pool: &TaskPool, slot: usize) -> Result<()> {
-        let Some(rec) = self.data.slots.get(slot).cloned().flatten() else {
+        let rec = if slot >= 101 {
+            self.data.automatic.get(slot - 101).cloned()
+        } else {
+            self.data.slots.get(slot).cloned().flatten()
+        };
+        let Some(rec) = rec else {
             self.notice = "Empty slot".into();
             return Ok(());
         };
@@ -371,7 +398,11 @@ impl Session {
         let done = match task.try_take() {
             Ok(Some(done)) => done,
             Ok(None) => return Ok(()),
-            Err(e) if self.screen != Screen::Running => {
+            Err(e) if self.screen != Screen::Running || self.flow.archiving => {
+                if self.flow.archiving {
+                    self.flow.reply(None)?;
+                }
+                self.notice_time = h.now_ms();
                 self.notice = format!("Save/load failed: {e}");
                 self.job = None;
                 return Ok(());
@@ -379,6 +410,14 @@ impl Session {
             Err(e) => return Err(e),
         };
         self.job = None;
+        if let Job::Archived(data) = done {
+            self.data = *data;
+            if self.flow.archiving {
+                self.flow.reply(None)?;
+            }
+            return Ok(());
+        }
+        self.archive_page = None;
         self.menu = None;
         if !matches!(done, Job::Open(_)) {
             self.auto = false;
@@ -402,6 +441,7 @@ impl Session {
                 self.surface = Some(surface.relative().to_string());
                 self.flow.reply(None)?;
             }
+            Job::Archived(_) => unreachable!(),
             Job::Stored(data) => {
                 self.data = *data;
                 self.notice = "Saved".into();
@@ -426,7 +466,14 @@ impl Session {
                 }
                 self.flow = *flow;
                 self.snow = None;
-                self.message(h, true)?;
+                if self.flow.archiving {
+                    self.flow.reply(None)?;
+                    self.screen = Screen::Running;
+                    self.pressed = None;
+                    self.hover = None;
+                } else {
+                    self.message(h, true)?;
+                }
                 self.notice = "Loaded".into();
             }
         }
@@ -482,7 +529,11 @@ impl Session {
                         self.notice.clear();
                     }
                     Some(1) => {
-                        if let Some(slot) = self.data.last {
+                        if let Some(slot) = self
+                            .data
+                            .last
+                            .or_else(|| (!self.data.automatic.is_empty()).then_some(101))
+                        {
                             self.load(h, pool, slot)?;
                         } else {
                             self.notice = "No previous save".into();
@@ -624,10 +675,15 @@ impl Session {
                     self.store(h, pool, None)?;
                     return Ok(false);
                 }
+                Archive => {
+                    self.archive(h, pool)?;
+                    return Ok(false);
+                }
                 Choice => {
                     self.skip = false;
                     self.auto = false;
                     self.message(h, false)?;
+                    self.archive(h, pool)?;
                     return Ok(false);
                 }
                 Join(steps) => self.wait = Some(Wait::Stage(room::SurfaceTween::new(None, steps))),
@@ -705,6 +761,7 @@ impl Session {
 
     fn restart(&mut self, h: &mut dyn HostServices) -> Result<()> {
         self.wait = None;
+        self.archive_page = None;
         self.pointed = None;
         self.focus = None;
         self.silence(h)?;
@@ -761,7 +818,7 @@ impl VmAdapter for Controller {
             data["scenario"] = json!({"module":f.module,"pc":f.vm.pc,"label":f.vm.label,"pages":f.pages,
                 "background":f.bg.path,"portrait":f.portrait,"music":f.music,"voice":f.voice,"movies":f.results,"frames":s.movie_frames,
                 "hover":s.hover,"menu":s.menu.map(|m|format!("{m:?}")),"shown":s.shown,"auto":s.auto,"skip":s.skip,
-                "options":f.choices.len(),"history":f.history,"var18":f.vm.vars.global_int(18).ok(),
+                "archives":s.data.automatic.len(),"options":f.choices.len(),"history":f.history,"var18":f.vm.vars.global_int(18).ok(),
                 "stage":f.planes,"track":f.track,"loop":f.looping,"overlay":f.bg.overlay,"snow":f.snow,"prepared":s.sound.prepared,
                 "last":s.data.last,"restored":s.restored,"notice":s.notice});
         }

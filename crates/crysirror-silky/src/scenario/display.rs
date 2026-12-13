@@ -168,6 +168,7 @@ impl Session {
         }
         self.hover = (0..7).find(|&i| inside(input, row(i)));
         if cancel || (click && inside(input, [1070, 585, 194, 130])) {
+            self.archive_page = None;
             if menu == Menu::Settings {
                 self.store(h, pool, None)?;
             }
@@ -177,11 +178,29 @@ impl Session {
         if !click {
             return Ok(false);
         }
+        if menu == Menu::Load {
+            if inside(input, [1000, 120, 255, 64]) {
+                self.archive_page = if self.archive_page.is_some() {
+                    None
+                } else {
+                    Some(0)
+                };
+                return Ok(false);
+            }
+            if let Some(top) = self.archive_page {
+                if inside(input, [1000, 206, 255, 64]) {
+                    self.archive_page = Some(top.saturating_sub(7));
+                }
+                if inside(input, [1000, 292, 255, 64]) && top + 7 < self.data.automatic.len() {
+                    self.archive_page = Some(top + 7);
+                }
+            }
+        }
         match menu {
             Menu::Load | Menu::Save => {
                 if let Some(i) = self.hover {
                     if menu == Menu::Load {
-                        self.load(h, pool, i)?
+                        self.load(h, pool, self.archive_page.map_or(i, |top| 101 + top + i))?
                     } else {
                         self.store(h, pool, Some(i))?
                     }
@@ -389,6 +408,22 @@ impl Session {
                         },
                     );
                 }
+                if m == Menu::Load {
+                    let toggle = if self.archive_page.is_some() {
+                        "Manual"
+                    } else {
+                        "Auto saves"
+                    };
+                    for (id, y, label) in
+                        [(160, 120, toggle), (162, 206, "Newer"), (164, 292, "Older")]
+                    {
+                        if id != 160 && self.archive_page.is_none() {
+                            continue;
+                        }
+                        v.panel(id, [1000, y, 255, 64], [33, 96, 165, 255]);
+                        v.text(id + 1, [1030, y + 16, 220, 38], 24, WHITE, label);
+                    }
+                }
                 for i in 0..7 {
                     let id = 110 + i as u32 * 4;
                     let rect = row(i);
@@ -429,10 +464,16 @@ impl Session {
                             format!("{key}   {}", if enabled { "ON" } else { "OFF" })
                         }
                     } else {
+                        let (number, slot) = if let (Menu::Load, Some(top)) = (m, self.archive_page)
+                        {
+                            (101 + top + i, self.data.automatic.get(top + i))
+                        } else {
+                            (i + 1, self.data.slots[i].as_ref())
+                        };
                         format!(
                             "{:02}    {}",
-                            i + 1,
-                            self.data.slots[i].as_ref().map_or_else(
+                            number,
+                            slot.map_or_else(
                                 || "---".into(),
                                 |s| s.route.as_ref().map_or_else(
                                     || format!("FK001.MES    {:03}", s.page),

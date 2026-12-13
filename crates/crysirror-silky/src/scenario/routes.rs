@@ -29,6 +29,7 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
             let mut f = Flow::new(781, movie.is_some());
             let mut order = Vec::<String>::new();
             let mut voiced = 0;
+            let mut rolling = Data::default();
             let mut op = false;
             let mut run = false;
             let mut waits = 0;
@@ -58,6 +59,11 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                         assert_eq!(f.pages, 2597);
                         ended = true;
                         break;
+                    }
+                    Archive => {
+                        verify(&f, &s)?;
+                        rolling.rotate(&f)?;
+                        None
                     }
                     Message => {
                         if f.pages == 135 {
@@ -108,6 +114,7 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                         assert_eq!(f.choices.iter().map(|t| t.0).collect::<Vec<_>>(), [1, 2]);
                         assert!(f.select(0).is_err());
                         verify(&f, &s)?;
+                        rolling.rotate(&f)?;
                         f.select(branch)?;
                         waits += 1;
                         continue;
@@ -158,6 +165,33 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                 f.reply(reply)?;
             }
             assert!(ended);
+            assert_eq!(rolling.automatic.len(), if branch == 1 { 4 } else { 5 });
+            let states = rolling
+                .automatic
+                .iter()
+                .rev()
+                .map(|r| r.route.as_ref().unwrap().label)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                states,
+                if branch == 1 {
+                    &[0, 0, 0, 803][..]
+                } else {
+                    &[0, 0, 0, 803, 0][..]
+                }
+            );
+            let latest = &rolling.automatic[0];
+            let mut loaded = latest.restore(&s)?;
+            if branch == 2 {
+                assert_eq!(loaded.module, "FK004C.MES");
+                assert!(loaded.archiving);
+                loaded.reply(None)?;
+                assert_eq!(loaded.drive(&s)?, Command::Message);
+                assert_eq!(loaded.pages, 2500);
+            } else {
+                assert_eq!(loaded.choices.len(), 2);
+            }
+
             assert_eq!((voiced, waits), (9, 1));
             assert_eq!(f.history, [branch]);
             assert_eq!(op, movie.is_some());

@@ -97,6 +97,7 @@ pub(super) enum Command {
     MusicBusy,
     Loop(String),
     Choice,
+    Archive,
     Join(u32),
     Surface(Option<u16>, u32),
     Spin(u32, bool),
@@ -156,6 +157,8 @@ pub(super) struct Flow {
     pub white: bool,
     #[serde(skip)]
     pub legacy: bool,
+    #[serde(skip)]
+    pub archiving: bool,
 }
 
 impl Flow {
@@ -196,9 +199,11 @@ impl Flow {
             shift: None,
             white: false,
             legacy: false,
+            archiving: false,
         }
     }
     pub fn reply(&mut self, result: Option<i32>) -> Result<()> {
+        self.archiving = false;
         self.vm
             .complete(self.vm.arguments().len(), result.map(Value::Int))
     }
@@ -572,7 +577,18 @@ impl Flow {
                     self.text.clear();
                     self.speaker.clear();
                 }
-                (22, [Int(2)]) | (29, [Int(4), Int(10)] | [Int(14)]) => self.clear(),
+                (22, [Int(2)]) | (29, [Int(4), Int(10)]) => self.clear(),
+                // 49d73a captures a thumbnail and calls the rolling slot writer
+                // (490630, 48fb50). The native slot is at label zero, before
+                // the next message. Preserve that wait even on a fast read.
+                (29, [Int(14)]) => {
+                    ensure!(
+                        self.vm.label == Some(0) && self.text.is_empty(),
+                        "unexpected chapter checkpoint"
+                    );
+                    self.archiving = true;
+                    return Ok(Archive);
+                }
                 (22, [Int(3)]) if !self.text.is_empty() => {
                     ensure!(self.vm.label.is_some(), "unlabelled story wait");
                     ensure!(

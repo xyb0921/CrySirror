@@ -19,6 +19,8 @@ pub(super) struct Route {
     pub module: String,
     pub label: i32,
     pub selecting: bool,
+    #[serde(default)]
+    pub chapter: bool,
     inputs: Vec<i32>,
     elapsed: u64,
     snow: Option<u32>,
@@ -77,6 +79,7 @@ impl Receipt {
                         && r.inputs.iter().all(|i| matches!(i, 1 | 2))
                         && spec::MODULES.iter().any(|(name, _)| *name == r.module)
                         && r.label >= 0
+                        && (!r.chapter || (!r.selecting && r.label == 0))
                         && r.elapsed <= 86_400_000
                         && r.snow.is_none_or(|t| t < super::snow::PERIOD)
                         && r.voice_frame.is_none_or(|n| n <= 192_000 * 600)
@@ -85,7 +88,9 @@ impl Receipt {
     }
     pub fn capture(flow: &Flow) -> Result<Self> {
         ensure!(
-            !flow.text.is_empty() && flow.vm.label.is_some() && flow.pending.is_none(),
+            (!flow.text.is_empty() || flow.archiving)
+                && flow.vm.label.is_some()
+                && flow.pending.is_none(),
             "not a stable checkpoint"
         );
         let result = Self {
@@ -98,6 +103,7 @@ impl Receipt {
                 module: flow.module.clone(),
                 label: flow.vm.label.unwrap(),
                 selecting: !flow.choices.is_empty(),
+                chapter: flow.archiving,
                 inputs: flow.history.clone(),
                 snow: flow.snow,
                 voice_frame: flow.track.as_ref().and_then(|c| c.voice_frame),
@@ -126,12 +132,16 @@ impl Receipt {
         let mut flow = Flow::new(self.seed, self.movies);
         flow.legacy = legacy;
         let mut started = false;
-        let selecting = self.route.as_ref().is_some_and(|r| r.selecting);
+        let target = match &self.route {
+            Some(r) if r.chapter => Command::Archive,
+            Some(r) if r.selecting => Command::Choice,
+            _ => Command::Message,
+        };
         for _ in 0..65000 {
             let cmd = flow.drive(scripts)?;
             let reply = match cmd {
-                Command::Message | Command::Choice
-                    if self.page == flow.pages && selecting == (cmd == Command::Choice) =>
+                Command::Message | Command::Choice | Command::Archive
+                    if self.page == flow.pages && cmd == target =>
                 {
                     if let Some(r) = &self.route {
                         ensure!(
@@ -200,7 +210,8 @@ impl Receipt {
                     flow.finish_surface()?;
                     None
                 }
-                Command::Open(_)
+                Command::Archive
+                | Command::Open(_)
                 | Command::Close
                 | Command::Loop(_)
                 | Command::Frame
@@ -227,6 +238,8 @@ pub(super) struct Data {
     script: String,
     pub settings: Settings,
     pub slots: [Option<Receipt>; 8],
+    #[serde(default)]
+    pub automatic: Vec<Receipt>,
     pub last: Option<usize>,
     read: u32,
     #[serde(default)]
@@ -240,6 +253,7 @@ impl Default for Data {
             script: spec::PATCH.into(),
             settings: Settings::default(),
             slots: Default::default(),
+            automatic: vec![],
             last: None,
             read: 0,
             branch_read: [0; 2],
@@ -247,6 +261,15 @@ impl Default for Data {
     }
 }
 impl Data {
+    pub fn rotate(&mut self, flow: &Flow) -> Result<()> {
+        ensure!(
+            flow.archiving || !flow.choices.is_empty(),
+            "unrequested automatic slot"
+        );
+        self.automatic.insert(0, Receipt::capture(flow)?);
+        self.automatic.truncate(100);
+        Ok(())
+    }
     fn frontier(&self, flow: &Flow) -> u32 {
         match flow.history.as_slice() {
             [] => self.read,
@@ -274,6 +297,17 @@ impl Data {
                 && matches!(data.version, 1 | 2)
                 && data.script == spec::PATCH
                 && data.settings.valid()
+                && data.automatic.len() <= 100
+                && data.automatic.iter().all(|r| data.version == 2
+                    && r.valid()
+                    && r.route
+                        .as_ref()
+                        .is_some_and(|route| route.chapter || route.selecting))
+                && data
+                    .slots
+                    .iter()
+                    .flatten()
+                    .all(|r| !r.route.as_ref().is_some_and(|v| v.chapter))
                 && data
                     .branch_read
                     .iter()
@@ -302,10 +336,11 @@ impl Data {
             return Ok(Self::default());
         }
         let source = storage.open_read(&VfsPath::new(Mount::Save, file)?)?;
-        Self::decode(&crysirror_resource::read_all(source.as_ref(), 64 << 10)?)
+        Self::decode(&crysirror_resource::read_all(source.as_ref(), 128 << 10)?)
     }
     pub fn store(&self, storage: &dyn ClientStorage) -> Result<()> {
         let bytes = serde_json::to_vec(self)?;
+        ensure!(bytes.len() <= 128 << 10, "save exceeds storage budget");
         Self::decode(&bytes)?;
         storage.write_atomic(&VfsPath::new(Mount::Save, FILE)?, &bytes)?;
         Ok(())
@@ -315,6 +350,28 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rolling_saves_rotate_without_overwriting_manual_progress() -> Result<()> {
+        let mut d = Data::default();
+        let mut f = Flow::new(1, false);
+        assert!(d.rotate(&f).is_err());
+        f.vm.random_seed = Some(1);
+        f.archiving = true;
+        f.module = "FK002.MES".into();
+        f.vm.label = Some(0);
+        for n in 1..=101 {
+            f.pages = n;
+            d.rotate(&f)?;
+        }
+        let d = Data::decode(&serde_json::to_vec(&d)?)?;
+        assert_eq!(
+            (d.automatic.len(), d.automatic[0].page, d.automatic[99].page),
+            (100, 101, 2)
+        );
+        assert!(d.last.is_none() && d.slots.iter().all(Option::is_none));
+        Ok(())
+    }
+
     #[test]
     fn equal_page_numbers_do_not_unlock_read_skip_on_another_route() -> Result<()> {
         let mut data = Data::default();
