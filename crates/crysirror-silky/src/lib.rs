@@ -16,6 +16,7 @@ mod viewer;
 use play::{Play, Screen};
 mod profile;
 mod scenario;
+mod voice_events;
 pub use profile::{fuyukuru, verify_executable};
 
 use anyhow::{Result, ensure};

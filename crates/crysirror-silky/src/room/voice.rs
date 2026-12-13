@@ -38,12 +38,16 @@ struct VoiceFaceFade {
 
 impl VoiceTrack {
     pub(super) fn has_message_crossfade(&self) -> bool {
-        self.message_fade.as_ref().is_some_and(|fade| fade.steps == 8 && (1..8).contains(&fade.step))
+        self.message_fade
+            .as_ref()
+            .is_some_and(|fade| fade.steps == 8 && (1..8).contains(&fade.step))
     }
 
     pub(crate) fn message_alpha(&self) -> Option<u8> {
         let fade = self.message_fade.as_ref()?;
-        (255 * u16::from(fade.step)).checked_div(u16::from(fade.steps)).map(|alpha| alpha as u8)
+        (255 * u16::from(fade.step))
+            .checked_div(u16::from(fade.steps))
+            .map(|alpha| alpha as u8)
     }
     pub(super) fn member(&self) -> &str {
         &self.member
@@ -84,21 +88,6 @@ impl VoiceTrack {
         self.bind_source(Self::load(storage, self.member.clone())?)
     }
 
-    fn enabled(events: &[Event], applied: &[bool]) -> Vec<bool> {
-        let mut enabled: Vec<_> = events.iter().map(|e| e.enabled).collect();
-        let mut work: Vec<_> = (0..events.len()).filter(|&i| enabled[i]).collect();
-        while let Some(i) = work.pop() {
-            if applied[i]
-                && let Some(link) = events[i].next
-                && !enabled[link]
-            {
-                enabled[link] = true;
-                work.push(link);
-            }
-        }
-        enabled
-    }
-
     pub(super) fn bind_source(&mut self, source: Self) -> Result<()> {
         ensure!(
             self.member == source.member
@@ -106,7 +95,7 @@ impl VoiceTrack {
                 && self.applied.len() == source.events.len(),
             "VO checkpoint source mismatch"
         );
-        let enabled = Self::enabled(&source.events, &self.applied);
+        let enabled = crate::voice_events::enabled(&source.events, &self.applied);
         for (i, &done) in self.applied.iter().enumerate() {
             ensure!(
                 !done || enabled[i] && u64::from(source.events[i].time) <= self.elapsed_ms,
@@ -131,11 +120,20 @@ impl VoiceTrack {
         }
         if let Some(fade) = &self.message_fade {
             let i = fade.event;
-            let event = source.events.get(i).context("saved VO portrait fade index out of range")?;
-            ensure!(matches!(&event.effect, Effect::Portrait(cue) if cue.message_window)
-                && enabled[i] && !self.applied[i] && u64::from(event.time) <= self.elapsed_ms
-                && matches!(fade.steps, 8 | 16) && fade.step > 0 && fade.step < fade.steps,
-                "invalid saved VO portrait fade");
+            let event = source
+                .events
+                .get(i)
+                .context("saved VO portrait fade index out of range")?;
+            ensure!(
+                matches!(&event.effect, Effect::Portrait(cue) if cue.message_window)
+                    && enabled[i]
+                    && !self.applied[i]
+                    && u64::from(event.time) <= self.elapsed_ms
+                    && matches!(fade.steps, 8 | 16)
+                    && fade.step > 0
+                    && fade.step < fade.steps,
+                "invalid saved VO portrait fade"
+            );
         }
         self.events = source.events;
         Ok(())
@@ -143,7 +141,7 @@ impl VoiceTrack {
 
     pub(crate) fn background_layer(&self) -> Option<(&str, u8)> {
         // Surface 6 can already bind its incoming image while still invisible.
-        let enabled = Self::enabled(&self.events, &self.applied);
+        let enabled = crate::voice_events::enabled(&self.events, &self.applied);
         self.events
             .iter()
             .enumerate()
@@ -156,8 +154,8 @@ impl VoiceTrack {
             })
     }
 
-    fn apply(&mut self, room: &mut Room, i: usize, finish: bool) -> Result<()> {
-        match &self.events[i].effect {
+    fn apply(&mut self, room: &mut Room, i: usize, finish: bool, events: &[Event]) -> Result<()> {
+        match &events[i].effect {
             Effect::Background { asset, .. } => {
                 let alpha = self.fades.entry(i).or_default();
                 *alpha = if finish {
@@ -176,13 +174,17 @@ impl VoiceTrack {
             Effect::Portrait(cue) => {
                 if cue.message_window && room.bind_message_face(cue.model_banks()?)? {
                     self.message_fade = Some(VoiceFaceFade {
-                        event: i, step: 0, steps: if room.outgoing_face.is_some() { 8 } else { 16 },
+                        event: i,
+                        step: 0,
+                        steps: if room.outgoing_face.is_some() { 8 } else { 16 },
                     });
                 }
                 cue.show(room)?;
                 if let Some(fade) = self.message_fade.as_mut().filter(|fade| fade.event == i) {
                     fade.step += 1;
-                    if !finish && fade.step < fade.steps { return Ok(()); }
+                    if !finish && fade.step < fade.steps {
+                        return Ok(());
+                    }
                     room.outgoing_face = None;
                     self.message_fade = None;
                 }
@@ -192,8 +194,8 @@ impl VoiceTrack {
         Ok(())
     }
 
-    fn record(&self, room: &mut Room, i: usize) -> Result<()> {
-        match &self.events[i].effect {
+    fn record(&self, room: &mut Room, i: usize, events: &[Event]) -> Result<()> {
+        match &events[i].effect {
             Effect::Background { member, .. } => {
                 room.vm.vars.clear_record_group(3);
                 room.vm.vars.clear_record_group(4);
@@ -206,51 +208,25 @@ impl VoiceTrack {
     }
 
     fn advance(&mut self, room: &mut Room, finish: bool) -> Result<bool> {
-        let mut enabled = Self::enabled(&self.events, &self.applied);
-        let mut changed = false;
-        if finish {
-            // Original exit follows each enabled chain immediately, even if the
-            // linked record precedes its source or its deadline is still ahead.
-            let mut visited = vec![false; self.events.len()];
-            for root in 0..self.events.len() {
-                if !enabled[root] {
-                    continue;
+        let events = std::mem::take(&mut self.events);
+        let changed = crate::voice_events::schedule(
+            &events,
+            &self.applied.clone(),
+            self.elapsed_ms,
+            finish,
+            |i, done, exit| {
+                if !done {
+                    self.apply(room, i, exit, &events)?;
                 }
-                let mut next = Some(root);
-                while let Some(i) = next {
-                    if visited[i] {
-                        break;
-                    }
-                    visited[i] = true;
-                    let was_applied = self.applied[i];
-                    if !was_applied {
-                        self.apply(room, i, true)?;
-                        changed = true;
-                    }
-                    if !was_applied || self.events[i].next.is_none() {
-                        self.record(room, i)?;
-                    }
-                    next = self.events[i].next;
+                let linked = events[i].next.is_some();
+                if (exit && (!done || !linked)) || (!exit && self.applied[i] && linked) {
+                    self.record(room, i, &events)?;
                 }
-            }
-        } else {
-            for i in 0..self.events.len() {
-                if !enabled[i]
-                    || self.applied[i]
-                    || self.elapsed_ms < u64::from(self.events[i].time)
-                {
-                    continue;
-                }
-                self.apply(room, i, false)?;
-                changed = true;
-                if self.applied[i]
-                    && let Some(link) = self.events[i].next
-                {
-                    self.record(room, i)?;
-                    enabled[link] = true;
-                }
-            }
-        }
+                Ok(self.applied[i])
+            },
+        );
+        self.events = events;
+        let changed = changed?;
         if changed && let Some(page) = &mut room.page {
             page.scene = room.scene.clone();
         }
