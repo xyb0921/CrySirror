@@ -2,6 +2,11 @@
 mod checkpoint;
 mod display;
 mod flow;
+mod presentation;
+#[cfg(test)]
+mod routes;
+mod snow;
+mod stage;
 use super::{
     buttons, fuyukuru as spec, profile, room, settings::MessageClock, sound::Sound, ui::View,
 };
@@ -24,22 +29,32 @@ use std::{collections::BTreeMap, sync::Arc};
 struct Assets {
     scripts: Arc<Scripts>,
     buttons: Vec<profile::Button>,
-    rule: Arc<crysirror_core::image_processing::RgbaImage>,
+    rules: BTreeMap<u16, Arc<crysirror_core::image_processing::RgbaImage>>,
     loops: BTreeMap<String, crysirror_resource::WaveLoop>,
     data: Data,
 }
 impl Assets {
     fn load(s: &dyn ClientStorage, client: ClientId, exe: &str) -> Result<Self> {
         let buttons = spec::title(s, exe)?;
-        let scripts =
+        ensure!(
+            profile::dimensions(s, "silky/layer/NAMEPLATE.AKB")? == [376, 1850],
+            "name atlas"
+        );
+        let mut scripts =
             Scripts::load(|name| profile::read(s, &format!("silky/script/{name}"), 2 << 20))?;
-        let rule = room::read_rule(
-            s,
-            client,
-            room::RuleMask::full(18),
-            "silky/layer/BLACK.AKB",
-            false,
-        )?;
+        scripts
+            .bind_tracks(|path| profile::read(s, path, crate::voice_events::BYTE_LIMIT as u64))?;
+        let mut rules = BTreeMap::new();
+        for id in [0, 1, 12, 17, 18, 19, 43, 44] {
+            let rule = room::read_rule(
+                s,
+                client,
+                room::RuleMask::full(id),
+                "silky/layer/BLACK.AKB",
+                false,
+            )?;
+            rules.insert(id, rule);
+        }
         ensure!(
             profile::dimensions(s, "silky/layer/MESSAGE_P.AKB")? == [1480, 920],
             "message atlas"
@@ -47,7 +62,7 @@ impl Assets {
         Ok(Self {
             scripts: Arc::new(scripts),
             buttons,
-            rule,
+            rules,
             loops: crate::sound::member_loops(s, "")?,
             data: Data::load(s)?,
         })
@@ -58,6 +73,7 @@ enum Screen {
     Running,
     Title,
     Message,
+    Choice,
     Movie,
     Boundary,
 }
@@ -77,11 +93,34 @@ enum Wait {
         tween: room::SurfaceTween,
     },
     Blend(room::SurfaceTween),
+    Surface(room::SurfaceTween),
+    Stage(room::SurfaceTween),
+    Transition(Transition),
+}
+struct Transition {
+    effect: EffectKind,
+    step: u32,
+    steps: u32,
+}
+enum EffectKind {
+    Spin(bool),
+    Impact,
+    Flash(u16),
+    Slash(String),
+}
+impl Transition {
+    fn wait(effect: EffectKind, steps: u32) -> Option<Wait> {
+        Some(Wait::Transition(Self {
+            effect,
+            step: 0,
+            steps,
+        }))
+    }
 }
 enum Job {
     Open(Arc<dyn AssetReader>),
     Stored(Box<Data>),
-    Loaded(Box<Flow>),
+    Loaded(Box<Flow>, Option<Arc<dyn AssetReader>>),
 }
 pub(super) struct Controller {
     client: ClientId,
@@ -95,7 +134,7 @@ struct Session {
     client: ClientId,
     scripts: Arc<Scripts>,
     buttons: Vec<profile::Button>,
-    rule: String,
+    rules: BTreeMap<u16, String>,
     data: Data,
     sound: Sound,
     flow: Flow,
@@ -114,8 +153,14 @@ struct Session {
     hidden: bool,
     surface: Option<String>,
     movie_frames: u64,
+    track_clock: Option<u64>,
+    snow: Option<snow::Snow>,
+    pointed: Option<usize>,
+    focus: Option<usize>,
+    new_game: bool,
     last: BTreeMap<u32, Value>,
     notice: String,
+    notice_time: u64,
     restored: bool,
 }
 impl Controller {
@@ -173,18 +218,23 @@ impl Controller {
 
 impl Session {
     fn new(h: &mut dyn HostServices, client: ClientId, a: Assets) -> Result<Self> {
-        let rule = h
-            .publish_image_resource(client, 0x534b0001, a.rule)?
-            .path
-            .relative()
-            .to_owned();
+        let mut rules = BTreeMap::new();
+        for (id, image) in a.rules {
+            rules.insert(
+                id,
+                h.publish_image_resource(client, 0x534b0001 + u32::from(id), image)?
+                    .path
+                    .relative()
+                    .to_owned(),
+            );
+        }
         let mut sound = Sound::default();
         sound.music_loops = a.loops;
         Ok(Self {
             client,
             scripts: a.scripts,
             buttons: a.buttons,
-            rule,
+            rules,
             flow: Flow::new(0, a.data.settings.movies),
             data: a.data,
             sound,
@@ -203,8 +253,14 @@ impl Session {
             hidden: false,
             surface: None,
             movie_frames: 0,
+            track_clock: None,
+            pointed: None,
+            focus: None,
+            new_game: false,
+            snow: None,
             last: BTreeMap::new(),
             notice: String::new(),
+            notice_time: 0,
             restored: false,
         })
     }
@@ -217,9 +273,15 @@ impl Session {
         let mut candidate = self.data.clone();
         if let Some(i) = slot {
             ensure!(
-                self.screen == Screen::Message && i < candidate.slots.len(),
+                matches!(self.screen, Screen::Message | Screen::Choice)
+                    && i < candidate.slots.len(),
                 "invalid save request"
             );
+            if let Some(cur) = &mut self.flow.track
+                && let Some(info) = h.audio_info(self.client, 1)?
+            {
+                cur.voice_frame = info.source_playing.then_some(info.position_frames);
+            }
             candidate.slots[i] = Some(Receipt::capture(&self.flow)?);
             candidate.last = Some(i);
         }
@@ -231,39 +293,75 @@ impl Session {
         })?);
         Ok(())
     }
-    fn load(&mut self, pool: &TaskPool, slot: usize) -> Result<()> {
+    fn load(&mut self, h: &mut dyn HostServices, pool: &TaskPool, slot: usize) -> Result<()> {
         let Some(rec) = self.data.slots.get(slot).cloned().flatten() else {
             self.notice = "Empty slot".into();
             return Ok(());
         };
         let scripts = self.scripts.clone();
+        let storage = h.storage(self.client)?;
         self.job = Some(pool.spawn(move |cancel| {
             cancel.check()?;
-            Ok(Job::Loaded(Box::new(rec.restore(&scripts)?)))
+            let flow = rec.restore(&scripts)?;
+            flow.check_assets(storage.as_ref())?;
+            let reader = flow
+                .looping
+                .as_deref()
+                .map(|p| crate::play::room_movie::open(storage.as_ref(), p))
+                .transpose()?;
+            Ok(Job::Loaded(Box::new(flow), reader))
         })?);
         Ok(())
     }
+    fn release_surface(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        if self.surface.is_some() {
+            h.media_request(self.client, MediaRequest::Remove { id: 0 })?;
+            self.surface = None;
+        }
+        Ok(())
+    }
     fn silence(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        self.release_surface(h)?;
         for lane in 0..7 {
             self.sound.fade_channel(h, self.client, lane, 0)?;
         }
         Ok(())
     }
     fn message(&mut self, h: &mut dyn HostServices, restored: bool) -> Result<()> {
-        self.screen = Screen::Message;
+        self.screen = if self.flow.choices.is_empty() {
+            Screen::Message
+        } else {
+            Screen::Choice
+        };
+        self.pointed = None;
+        self.focus = None;
+        self.pressed = None;
+        self.hover = None;
+        self.track_clock = Some(h.now_ms());
         self.start = h.now_ms();
         self.clock = MessageClock::default();
-        self.shown = if restored {
+        self.shown = if restored || self.screen == Screen::Choice {
             self.flow.text.chars().count()
         } else {
             0
         };
         self.restored = restored;
-        self.sound.voice(
+        let frame = self
+            .flow
+            .track
+            .as_ref()
+            .filter(|_| restored)
+            .map(|c| c.voice_frame);
+        self.sound.voice_at(
             h,
             self.client,
-            self.flow.voice.as_deref(),
+            if frame == Some(None) {
+                None
+            } else {
+                self.flow.voice.as_deref()
+            },
             &self.data.settings,
+            frame.flatten(),
         )
     }
     fn poll_task(&mut self, h: &mut dyn HostServices) -> Result<()> {
@@ -282,9 +380,12 @@ impl Session {
         };
         self.job = None;
         self.menu = None;
-        self.auto = false;
-        self.skip = false;
-        self.hidden = false;
+        if !matches!(done, Job::Open(_)) {
+            self.auto = false;
+            self.skip = false;
+            self.hidden = false;
+        }
+        self.notice_time = h.now_ms();
         match done {
             Job::Open(reader) => {
                 let surface = h.media_reader(
@@ -292,11 +393,12 @@ impl Session {
                     0,
                     reader,
                     MediaSourceOptions {
-                        looping: false,
-                        audio: true,
+                        looping: self.flow.looping.is_some(),
+                        audio: self.flow.looping.is_none(),
                         gain: self.data.settings.gain(0, 0),
                     },
                 )?;
+                self.movie_frames = 0;
                 self.surface = Some(surface.relative().to_string());
                 self.flow.reply(None)?;
             }
@@ -304,12 +406,26 @@ impl Session {
                 self.data = *data;
                 self.notice = "Saved".into();
             }
-            Job::Loaded(flow) => {
+            Job::Loaded(flow, reader) => {
                 self.silence(h)?;
+                if let Some(reader) = reader {
+                    let path = h.media_reader(
+                        self.client,
+                        0,
+                        reader,
+                        MediaSourceOptions {
+                            looping: true,
+                            audio: false,
+                            gain: 1.,
+                        },
+                    )?;
+                    self.surface = Some(path.relative().to_owned());
+                }
                 if let Some(track) = &flow.music {
                     self.sound.play_music_member(h, self.client, track)?;
                 }
                 self.flow = *flow;
+                self.snow = None;
                 self.message(h, true)?;
                 self.notice = "Loaded".into();
             }
@@ -333,12 +449,16 @@ impl Session {
         let pressed = input.buttons_pressed;
         let advance = pressed & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::WHEEL_DOWN) != 0;
         let cancel = pressed & (buttons::MOUSE_RIGHT | buttons::ESCAPE) != 0;
-        if self.read_only && self.flow.pages > self.data.read {
+        if self.read_only && !self.data.has_read(&self.flow) {
             self.skip = false;
         }
         let fast = self.skip || input.buttons_down & buttons::CTRL != 0;
         if self.menu.is_some() {
+            self.track_clock = None;
             return self.menu_input(h, pool, input, cancel);
+        }
+        if let Some(t) = &mut self.flow.snow {
+            *t = (*t + 1) % snow::PERIOD;
         }
         match self.screen {
             Screen::Title => {
@@ -351,6 +471,11 @@ impl Session {
                     .or_else(|| (pressed & buttons::ENTER != 0).then_some(0));
                 match choice {
                     Some(0) => {
+                        if self.flow.pages > 0 {
+                            self.restart(h)?;
+                            self.new_game = true;
+                            return Ok(false);
+                        }
                         self.flow.movies = self.data.settings.movies;
                         self.flow.reply(Some(1))?;
                         self.screen = Screen::Running;
@@ -358,7 +483,7 @@ impl Session {
                     }
                     Some(1) => {
                         if let Some(slot) = self.data.last {
-                            self.load(pool, slot)?;
+                            self.load(h, pool, slot)?;
                         } else {
                             self.notice = "No previous save".into();
                         }
@@ -371,7 +496,7 @@ impl Session {
                     }
                     Some(5) => self.menu = Some(Menu::Exit),
                     _ if cancel => self.menu = Some(Menu::Exit),
-                    _ if pressed & buttons::F9 != 0 => self.load(pool, 7)?,
+                    _ if pressed & buttons::F9 != 0 => self.load(h, pool, 7)?,
                     _ => {}
                 }
                 return Ok(false);
@@ -398,7 +523,20 @@ impl Session {
                 self.flow.movie_result(answer)?;
                 self.screen = Screen::Running;
             }
+            Screen::Choice => {
+                if self.choice_input(h, pool, input, cancel)? {
+                    return Ok(false);
+                }
+            }
             Screen::Message => {
+                let dt = now.saturating_sub(self.track_clock.replace(now).unwrap_or(now));
+                if let Some(track) = &self.flow.track {
+                    self.flow.tick_track(
+                        &self.scripts.tracks,
+                        track.elapsed.saturating_add(dt).min(86_400_000),
+                        false,
+                    )?;
+                }
                 if self.message_input(h, pool, input, advance, cancel, fast)? {
                     return Ok(false);
                 }
@@ -419,6 +557,29 @@ impl Session {
                     }
                     self.flow.covered = !*reveal;
                 }
+                Wait::Surface(tween) => {
+                    tween.advance(skip);
+                    if !tween.done() {
+                        return Ok(false);
+                    }
+                    self.flow.finish_surface()?;
+                }
+                Wait::Stage(tween) => {
+                    tween.advance(skip);
+                    if !tween.done() {
+                        return Ok(false);
+                    }
+                    self.flow.finish_join()?;
+                }
+                Wait::Transition(t) => {
+                    t.step += 1;
+                    if !skip && t.step < t.steps {
+                        return Ok(false);
+                    }
+                    if let EffectKind::Spin(reveal) = t.effect {
+                        self.flow.white = !reveal;
+                    }
+                }
                 Wait::Blend(tween) => {
                     tween.advance(skip);
                     if !tween.done() {
@@ -433,12 +594,25 @@ impl Session {
         for _ in 0..256 {
             use Command::*;
             let mut answer = None;
-            match self.flow.drive(&self.scripts)? {
+            let cmd = self.flow.drive(&self.scripts)?;
+            match cmd {
                 Frame => {
                     self.flow.reply(None)?;
                     return Ok(false);
                 }
                 Title => {
+                    if self.flow.pages != 0 {
+                        // MAIN returned through the script, including all teardown.
+                        // Start the next playthrough with a fresh title history.
+                        self.skip = false;
+                        self.auto = false;
+                        self.store(h, pool, None)?;
+                    }
+                    if self.new_game {
+                        self.new_game = false;
+                        self.flow.reply(Some(1))?;
+                        continue;
+                    }
                     self.screen = Screen::Title;
                     self.start = now;
                     return Ok(false);
@@ -450,6 +624,20 @@ impl Session {
                     self.store(h, pool, None)?;
                     return Ok(false);
                 }
+                Choice => {
+                    self.skip = false;
+                    self.auto = false;
+                    self.message(h, false)?;
+                    return Ok(false);
+                }
+                Join(steps) => self.wait = Some(Wait::Stage(room::SurfaceTween::new(None, steps))),
+                Surface(rule, n) => {
+                    self.wait = Some(Wait::Surface(room::SurfaceTween::new(rule, n)))
+                }
+                Spin(n, reveal) => self.wait = Transition::wait(EffectKind::Spin(reveal), n),
+                Flash(n, id) => self.wait = Transition::wait(EffectKind::Flash(id as u16), n),
+                Impact => self.wait = Transition::wait(EffectKind::Impact, 8),
+                Slash(asset) => self.wait = Transition::wait(EffectKind::Slash(asset), 10),
                 Message => {
                     self.message(h, false)?;
                     return Ok(false);
@@ -468,6 +656,7 @@ impl Session {
                 }
                 Music(path) => self.sound.play_music_member(h, c, &path)?,
                 Fade(channel, steps) => self.sound.fade_channel(h, c, channel, steps)?,
+                StopAux(lane, steps) => self.sound.stop_room_voice(h, c, lane, steps)?,
                 Effect(lane, path) => self.sound.room_effect(h, c, lane, &path)?,
                 Poll(key) => {
                     let down = crate::play::room_input::polled_button_down(
@@ -477,12 +666,17 @@ impl Session {
                     answer = Some(i32::from(down));
                 }
                 EffectBusy(lane) => {
-                    let busy = self.sound.room_effect_busy(h, c, lane)?;
+                    let busy = !fast && self.sound.room_effect_busy(h, c, lane)?;
                     answer = Some(i32::from(busy));
                     self.flow.reply(answer)?;
                     return Ok(false);
                 }
-                Open(path) => {
+                MusicBusy => {
+                    self.flow
+                        .reply(Some(i32::from(!fast && self.sound.music_busy(h, c)?)))?;
+                    return Ok(false);
+                }
+                Open(path) | Loop(path) => {
                     ensure!(self.surface.is_none(), "movie already active");
                     let storage = h.storage(c)?;
                     self.job = Some(pool.spawn(move |cancel| {
@@ -499,12 +693,7 @@ impl Session {
                     self.screen = Screen::Movie;
                     return Ok(false);
                 }
-                Close => {
-                    if self.surface.is_some() {
-                        h.media_request(c, MediaRequest::Remove { id: 0 })?;
-                        self.surface = None;
-                    }
-                }
+                Close => self.release_surface(h)?,
             }
             if self.wait.is_some() {
                 return Ok(false);
@@ -515,6 +704,9 @@ impl Session {
     }
 
     fn restart(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        self.wait = None;
+        self.pointed = None;
+        self.focus = None;
         self.silence(h)?;
         self.flow = Flow::new(
             self.flow.vm.random_seed.context("no session seed")?,
@@ -569,6 +761,8 @@ impl VmAdapter for Controller {
             data["scenario"] = json!({"module":f.module,"pc":f.vm.pc,"label":f.vm.label,"pages":f.pages,
                 "background":f.bg.path,"portrait":f.portrait,"music":f.music,"voice":f.voice,"movies":f.results,"frames":s.movie_frames,
                 "hover":s.hover,"menu":s.menu.map(|m|format!("{m:?}")),"shown":s.shown,"auto":s.auto,"skip":s.skip,
+                "options":f.choices.len(),"history":f.history,"var18":f.vm.vars.global_int(18).ok(),
+                "stage":f.planes,"track":f.track,"loop":f.looping,"overlay":f.bg.overlay,"snow":f.snow,"prepared":s.sound.prepared,
                 "last":s.data.last,"restored":s.restored,"notice":s.notice});
         }
         serde_json::to_vec(&data).unwrap_or_default()

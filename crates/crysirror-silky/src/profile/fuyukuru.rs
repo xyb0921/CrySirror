@@ -69,7 +69,7 @@ pub(crate) fn title(storage: &dyn ClientStorage, name: &str) -> Result<Vec<Butto
     Ok(result)
 }
 
-pub(crate) const MODULES: [(&str, &str); 5] = [
+pub(crate) const MODULES: [(&str, &str); 11] = [
     (
         "START.MES",
         "f9fa0048b15803353144c96adc3f7ae3f53b4102802a478af6605a01618fe076",
@@ -90,6 +90,30 @@ pub(crate) const MODULES: [(&str, &str); 5] = [
         "FK002.MES",
         "259ae7eb5524406b5d6a173b968bf761903ce83f03f69cf5e2dae57bc0b410ac",
     ),
+    (
+        "FK003.MES",
+        "973cf0805ee3a23d95d7a27f9b3e6c30ead19072880e33baa45f4be423bfb282",
+    ),
+    (
+        "FK004.MES",
+        "9199a3f06c6dfaef85f95d9f6401f90ee87b11955d1c9e4722e0f345a558d708",
+    ),
+    (
+        "FK004A.MES",
+        "d5b2d9f02c4b091560c9bf57e6dc407c3c407a96228ce41fb32c686a3bca43e7",
+    ),
+    (
+        "FK004B.MES",
+        "14e44febafab48c92572e63561412d6f19004ff06f5294206b3bb5774df7d3bc",
+    ),
+    (
+        "FK004C.MES",
+        "94cd67043591c27927c1be7a9b8fc9993e0172463ac89941ec6763b80e6112b5",
+    ),
+    (
+        "FK005.MES",
+        "ae6e1904d7cf2d0fd8f0b4ae1008d97089f3721304f8aa8b7b2987a72baa8ee3",
+    ),
 ];
 
 pub(crate) fn module(name: &str, bytes: Vec<u8>) -> Result<Module> {
@@ -99,4 +123,28 @@ pub(crate) fn module(name: &str, bytes: Vec<u8>) -> Result<Module> {
         .context("unreviewed scenario")?;
     verify_bytes(&bytes, digest, name)?;
     Module::checked(name, bytes, ChoiceIndex::PrimaryLabel)
+}
+
+// First two stable waits after the FK004A transfer. Do not consume another
+// opcode on behalf of the user beyond the reviewed preview.
+pub(crate) fn end_of_preview(module: &str, label: Option<i32>, turned: bool) -> bool {
+    turned && module == "FK005.MES" && label == Some(1)
+}
+
+/// Rows in the installed Japanese name atlas. Unlisted speakers use text.
+pub(crate) fn nameplate(name: &str) -> Option<u32> {
+    Some(match name {
+        "【？】" => 0,
+        "【夕陽】" => 1,
+        "【しほん】" => 2,
+        "【宇賀島】" => 4,
+        "【朝日】" => 6,
+        "【熾火】" => 8,
+        "【月角島】" => 9,
+        "【雲母】" => 10,
+        "【朝日＆？】" => 19,
+        "【夕陽＆？】" => 20,
+        "【夕陽＆月角島】" => 21,
+        _ => return None,
+    })
 }

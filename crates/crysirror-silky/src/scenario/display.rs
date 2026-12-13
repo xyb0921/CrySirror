@@ -22,15 +22,129 @@ fn draw_photo(v: &mut View, id: u32, photo: &flow::Picture) {
     if photo.path.is_empty() {
         return;
     }
+    // 49e751 and 49e848 set surface translation and scale. In particular
+    // FK004B translates the doubled 720-high image by -700. Clip the
+    // transformed destination, never sample outside the source.
     let [x, y] = photo.offset;
     let z = photo.zoom as f32 / 100.;
     let [w, h] = CANVAS.map(|v| v as f32);
-    let dx = ((z - 1.) * 0.5 - x as f32 / w) / z;
-    let dy = ((z - 1.) * 0.5 - y as f32 / h) / z;
-    let uv = (z != 1.).then_some([dx, dy, dx + 1. / z, dy + 1. / z]);
-    v.layer(id, FULL, json!({"kind":"image","asset":photo.path}), uv);
+    let rect = json!([x, y, w * z, h * z]);
+    let item = v.layer(id, FULL, json!({"kind":"image","asset":photo.path}), None);
+    item["layer"]["rect"] = rect.clone();
+    if let Some(face) = &photo.overlay {
+        let layer = &mut v.layer(id + 1, FULL, json!({"kind":"image","asset":face}), None)["layer"];
+        layer["rect"] = rect;
+        layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+    }
+}
+#[test]
+fn translated_double_size_background_clips_at_canvas_not_uv() {
+    let mut v = View::default();
+    let picture = flow::Picture {
+        path: "a".into(),
+        offset: [0, -700],
+        zoom: 200,
+        overlay: Some("b".into()),
+    };
+    draw_photo(&mut v, 4, &picture);
+    for id in [4, 5] {
+        assert_eq!(v.0[&id]["layer"]["rect"], json!([0, -700, 2560., 1440.]));
+        assert!(v.0[&id]["layer"]["uv"].is_null());
+    }
+}
+fn option_rect(index: usize) -> [u32; 4] {
+    [151, 164 + 84 * index as u32, 978, 72]
 }
 impl Session {
+    pub(super) fn choice_input(
+        &mut self,
+        h: &mut dyn HostServices,
+        pool: &TaskPool,
+        input: InputFrame,
+        cancel: bool,
+    ) -> Result<bool> {
+        let n = self.flow.choices.len();
+        let hit = (0..n).find(|&i| inside(input, option_rect(i)));
+        let p = input.buttons_pressed;
+        if p & buttons::UP != 0 {
+            self.focus = Some((self.focus.unwrap_or(0) + n - 1) % n)
+        }
+        if p & buttons::DOWN != 0 {
+            self.focus = Some(self.focus.map_or(0, |k| (k + 1) % n))
+        }
+        if cancel {
+            self.focus = None;
+        }
+        let choice = crate::released(input, &mut self.pressed, hit).or_else(|| {
+            if p & buttons::ENTER != 0 {
+                self.focus.or(hit)
+            } else {
+                None
+            }
+        });
+        if let Some(i) = choice {
+            self.flow.select(self.flow.choices[i].0)?;
+            self.screen = Screen::Running;
+            self.notice.clear();
+            self.hover = None;
+            self.focus = None;
+            return Ok(false);
+        }
+        self.hover = (0..=14).find(|&id| inside(input, toolbar(id)));
+        if p & buttons::F5 != 0 {
+            self.store(h, pool, Some(7))?;
+        } else if p & buttons::F9 != 0 {
+            self.load(h, pool, 7)?;
+        } else if p & buttons::MOUSE_LEFT != 0 {
+            self.focus = None;
+            match self.hover {
+                Some(0) => self.menu = Some(Menu::Load),
+                Some(1) => self.menu = Some(Menu::Save),
+                Some(2) => self.load(h, pool, 7)?,
+                Some(3) => self.store(h, pool, Some(7))?,
+                Some(10) => self.menu = Some(Menu::Settings),
+                Some(11) => self.menu = Some(Menu::Return),
+                Some(12) => self.menu = Some(Menu::Exit),
+                _ => {}
+            }
+        }
+        self.pointed = hit;
+        Ok(true)
+    }
+    fn options(&self, v: &mut View) {
+        for (i, (_, text)) in self.flow.choices.iter().enumerate() {
+            let id = 80 + 4 * i as u32;
+            let rect = option_rect(i);
+            let row = if self.pressed == Some(i) {
+                2
+            } else {
+                u32::from(self.focus.or(self.pointed) == Some(i))
+            };
+            let y = 440. + 76. * row as f32;
+            // Preserve the emblem and rounded end caps while extending the center.
+            for (j, x, width, u, w) in [
+                (0, 0, 116, 0, 116),
+                (1, 116, 746, 116, 464),
+                (2, 862, 116, 580, 116),
+            ] {
+                v.layer(
+                    210 + i as u32 * 3 + j,
+                    [rect[0] + x, rect[1], width, rect[3]],
+                    json!({"kind":"image","asset":"silky/layer/MESSAGE_P.AKB"}),
+                    Some([
+                        u as f32 / 1480.,
+                        y / 920.,
+                        (u + w) as f32 / 1480.,
+                        (y + 76.) / 920.,
+                    ]),
+                )["layer"]["order"] = json!([id, j]);
+            }
+            let [x, y, _, _] = rect;
+            v.text(id + 1, [x + 120, y + 21, 858, 42], 26, [0, 0, 0, 255], text);
+            v.text(id + 2, [x + 118, y + 19, 858, 42], 26, WHITE, text);
+        }
+    }
+
     pub(super) fn menu_input(
         &mut self,
         h: &mut dyn HostServices,
@@ -67,7 +181,7 @@ impl Session {
             Menu::Load | Menu::Save => {
                 if let Some(i) = self.hover {
                     if menu == Menu::Load {
-                        self.load(pool, i)?
+                        self.load(h, pool, i)?
                     } else {
                         self.store(h, pool, Some(i))?
                     }
@@ -131,7 +245,7 @@ impl Session {
             return Ok(true);
         }
         if pressed & buttons::F9 != 0 {
-            self.load(pool, 7)?;
+            self.load(h, pool, 7)?;
             return Ok(true);
         }
         if click && let Some(id) = self.hover {
@@ -143,7 +257,7 @@ impl Session {
             match id {
                 0 => self.menu = Some(Menu::Load),
                 1 => self.menu = Some(Menu::Save),
-                2 => self.load(pool, 7)?,
+                2 => self.load(h, pool, 7)?,
                 3 => self.store(h, pool, Some(7))?,
                 4 => self.sound.voice(
                     h,
@@ -152,7 +266,7 @@ impl Session {
                     &self.data.settings,
                 )?,
                 6 => self.auto = !was_auto,
-                7 if self.flow.pages <= self.data.read => self.skip = !was_skip,
+                7 if self.data.has_read(&self.flow) => self.skip = !was_skip,
                 8 => self.skip = !was_skip,
                 10 => self.menu = Some(Menu::Settings),
                 11 => self.menu = Some(Menu::Return),
@@ -190,8 +304,8 @@ impl Session {
         if !advance && !auto && !fast {
             return Ok(true);
         }
-        self.data.read = self.data.read.max(self.flow.pages);
-        self.flow.turn()?;
+        self.data.mark_read(&self.flow);
+        self.flow.turn(&self.scripts)?;
         self.screen = Screen::Running;
         self.notice.clear();
         Ok(false)
@@ -228,7 +342,15 @@ impl Session {
             };
             v.atlas(40 + id as u32, "MESSAGE_P", size, toolbar(id), src);
         }
-        if !self.flow.speaker.is_empty() {
+        if let Some(row) = spec::nameplate(&self.flow.speaker) {
+            v.atlas(
+                60,
+                "NAMEPLATE",
+                [376, 1850],
+                [265, 507, 376, 56],
+                [0, row * 56],
+            );
+        } else if !self.flow.speaker.is_empty() {
             v.text(
                 60,
                 [282, 534, 780, 35],
@@ -246,7 +368,7 @@ impl Session {
             v.text(id, [282, top + 2, 920, 38], 28, [0, 0, 0, 255], line);
             v.text(id + 1, [280, top, 920, 38], 28, WHITE, line);
         }
-        if self.shown >= self.flow.text.chars().count() {
+        if self.screen == Screen::Message && self.shown >= self.flow.text.chars().count() {
             v.atlas(64, "MESSAGE_P", size, [1174, 597, 65, 65], [1350, 0]);
         }
     }
@@ -312,7 +434,16 @@ impl Session {
                             i + 1,
                             self.data.slots[i].as_ref().map_or_else(
                                 || "---".into(),
-                                |s| format!("FK001.MES    {:03}", s.page)
+                                |s| s.route.as_ref().map_or_else(
+                                    || format!("FK001.MES    {:03}", s.page),
+                                    |r| format!(
+                                        "{}   L{}   {}  {}",
+                                        r.module,
+                                        r.label,
+                                        s.page,
+                                        if r.selecting { "Choice" } else { "" }
+                                    )
+                                )
                             )
                         )
                     };
@@ -342,31 +473,42 @@ impl Session {
     pub(super) fn draw(&mut self, h: &mut dyn HostServices) -> Result<()> {
         let mut v = View::default();
         v.panel(1, FULL, [0, 0, 0, 255]);
-        if let Some(Wait::Blend(t)) = self.wait.as_ref()
+        if let Some(Wait::Blend(t) | Wait::Surface(t)) = self.wait.as_ref()
             && let Some(old) = &self.flow.previous
         {
             draw_photo(&mut v, 2, old);
-            draw_photo(&mut v, 3, &self.flow.bg);
-            v.0.get_mut(&3).unwrap()["layer"]["opacity"] = json!(t.opacity());
+            draw_photo(&mut v, 4, &self.flow.bg);
+            for id in [4, 5] {
+                if let Some(op) = v.0.get_mut(&id) {
+                    if let Some(rule) = t.rule {
+                        op["layer"]["filter"] = json!({"mask":{"asset":self.rules[&rule],"channel":"red","scale":-1.0,"offset":t.offset()}})
+                    } else {
+                        op["layer"]["opacity"] = json!(t.opacity())
+                    }
+                }
+            }
         } else {
-            draw_photo(&mut v, 3, &self.flow.bg);
+            draw_photo(&mut v, 4, &self.flow.bg);
         }
-        if self.screen == Screen::Movie
+        if (self.screen == Screen::Movie || self.flow.looping.is_some())
             && let Some(surface) = &self.surface
         {
-            if h.media_info(self.client, 0)?.published_frames > 0 {
-                v.pic(5, FULL, surface)
+            let info = h.media_info(self.client, 0)?;
+            ensure!(info.phase != MediaPhase::Failed, "movie decoder failed");
+            if info.published_frames > 0 {
+                v.pic(6, FULL, surface)
             }
         }
+        self.stage(&mut v)?;
         if let Some(Wait::Cover { tween, reveal }) = &self.wait {
-            if tween.rule.is_some() {
+            if let Some(rule) = tween.rule {
                 let op = v.layer(
                     10,
                     FULL,
                     json!({"kind":"image","asset":"silky/layer/BLACK.AKB"}),
                     None,
                 );
-                op["layer"]["filter"] = json!({"mask":{"asset":self.rule,"channel":"red","scale":-1.0,"offset":if *reveal{512-tween.offset()}else{tween.offset()}}});
+                op["layer"]["filter"] = json!({"mask":{"asset":self.rules[&rule],"channel":"red","scale":-1.0,"offset":if *reveal{512-tween.offset()}else{tween.offset()}}});
             } else {
                 v.panel(
                     10,
@@ -385,6 +527,9 @@ impl Session {
             }
         } else if self.flow.covered {
             v.panel(10, FULL, [0, 0, 0, 255]);
+        }
+        if let Some(op) = v.0.get_mut(&10) {
+            op["layer"]["order"] = json!([29, 0])
         }
         match self.screen {
             Screen::Title => {
@@ -421,6 +566,10 @@ impl Session {
                 }
             }
             Screen::Message if !self.hidden => self.dialog(&mut v),
+            Screen::Choice => {
+                self.dialog(&mut v);
+                self.options(&mut v);
+            }
             Screen::Boundary => {
                 v.panel(90, [100, 290, 1080, 140], [15, 30, 60, 245]);
                 v.text(
@@ -428,7 +577,7 @@ impl Session {
                     [130, 316, 1030, 100],
                     26,
                     WHITE,
-                    "FK001 complete.  FK002.MES  0x13C  service 29/112\nClick to return to title.",
+                    "FK005.MES reached.  End of R02 preview.\nClick to return to title.",
                 );
             }
             _ => {}
@@ -436,7 +585,10 @@ impl Session {
         if let Some(m) = self.menu {
             self.menu_view(&mut v, m)
         }
-        if !self.notice.is_empty() {
+        if !self.notice.is_empty()
+            && (!matches!(self.notice.as_str(), "Saved" | "Loaded")
+                || h.now_ms().saturating_sub(self.notice_time) < 1200)
+        {
             v.panel(200, [4, 4, 640, 42], NAVY);
             v.text(201, [16, 12, 610, 32], 20, WHITE, &self.notice);
         }

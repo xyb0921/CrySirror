@@ -229,7 +229,7 @@ impl View {
     pub(crate) fn pic(&mut self, id: u32, r: Rect, asset: &str) {
         self.layer(id, r, json!({"kind":"image","asset":asset}), None);
     }
-    fn screen_shift(&mut self, asset: &str, x: i32, y: i32) {
+    pub(crate) fn screen_shift(&mut self, asset: &str, x: i32, y: i32) {
         // 0x431572 / 0x43158f assign both captured alpha planes 0x80.
         // Surface 100 moves. Surface 101 halves its own previous offset,
         // which is zero throughout the installed script.

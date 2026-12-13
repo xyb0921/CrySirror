@@ -1,12 +1,12 @@
 # Silky MES
 
-Mode: `adopt`. The single supported profile is `kimaten-patch-title`.
+Mode: `adopt`. Reviewed profiles are `kimaten-patch-title` and [`fuyukuru-101`](FUYUKURU.md).
 Select the supported local installation with `crysirror play PATH/kimaten_patch.exe`.
 The executable is read as data. Detection checks the digest and startup marker,
 respects explicit executable selection and mounts each required ARC separately.
 Unsupported revisions fail visibly. No installed game is included.
 
-## Implemented profile
+## Kimaten profile
 
 Six ending routes, investigations, persistent progress, staff playback, scene recall, CG and music.
 
