@@ -15,9 +15,9 @@ This is a bounded scenario profile. It does not support arbitrary scripts or cla
 
 The v2 receipt stores movie decisions, selection history, the wait kind, module, label, seed and timed cue positions. Replay starts at START. An exact state digest and a resource check precede publishing the new wait. The reader first verifies a v1 receipt under the former voice latch convention. Read-skip frontiers diverge after the first answer. A checked input prefix is sufficient here because no free-form VM mutation or generic PC jump is needed. Long-running or non-deterministic routes may need versioned VM snapshots later.
 
-The first path stops after the first two dialogue waits of FK005. The other plays FK004B and FK004C to MAIN. A return to title does not classify that path as an ending. The snow pool is a deterministic presentation model with a ten-minute cycle. Background media and music restart on restore. Exact native particle randomness, composite pixels, device latency and original save exchange remain outside this contract.
+The three decision sites lead to four input histories. The two early exits converge on FK004C. Both final answers reach FK035. The second calls FK028A before resuming FK028. The snow pool is a deterministic presentation model with a ten-minute cycle. Background media and music restart on restore. Exact native particle randomness, composite pixels, device latency and original save exchange remain outside this contract.
 
-SYS 29/14 performs a rolling chapter save before the first line, after the separate message clear. At the reviewed choice the same rolling bank captures the actual LIB wait. Slots 101 through 200 are independent of the seven manual slots and quick slot. The Load screen toggles between them. Loading an entry resumes its suspended service once, without rotating the bank on restore. No original thumbnail or save is written.
+SYS 29/14 performs a rolling chapter save at a cleared presenter (including FK019 label 304). At the reviewed choice the same rolling bank captures the actual LIB wait. Slots 101 through 200 are independent of the seven manual slots and quick slot. The Load screen toggles between them. Loading an entry resumes its suspended service once, without rotating the bank on restore. No original thumbnail or save is written.
 
 ## Background patches and save UI
 
@@ -40,3 +40,29 @@ No thumbnail is needed to replay a receipt. On first use v2 then v1 can seed
 an absent v3 bank. The older files remain unchanged. Each bank belongs to
 the selected data directory. This is a wait checkpoint, not frame-by-frame
 movie seeking or conversion of the original game's saves.
+
+## History and later scenarios
+
+START configures 497 history rows. Publish the current nonempty dialogue once
+at the message wait, including rapid and automatic turns. A selection prompt
+is not another read. The Log presents the newest three rows, supports checked
+voice replay on a separate lane, and jumps via a verified receipt. The
+session keeps chronological reads across title changes and same-route loads.
+Incompatible branch rows are pruned. A cold dialogue restore publishes one
+row, a cold choice restore none. The detached verifier never populates the
+Log. Kimaten shares the line payload while retaining its own rewind budget.
+
+The reviewed 44-module set includes START, MAIN, LIBLARY and 41 FK members.
+FK005 uses two independent difference slots. Nonempty slots in display
+order identify the published PE catalogue variant. Mode 1 uses source alpha.
+The permanent bank records 520 CG keys and the menu, music and scene banks
+at 3001, 3051 and 3101. Merge monotonically before MAIN clears volatile bytes.
+Store progress and deeper read frontiers in a separate per-profile file on
+save, chapter, choice, title and in-game exit. Loading an older receipt cannot
+downgrade unlocks. Gallery counters are exposed, playback is still pending.
+
+With movies enabled FK035 joins three VSD plays. The alternate path has
+still cards and the timed 29/990 horizontal staff presentation. A title
+return alone is insufficient evidence of completion. The final music
+bit 3073 and the last CG variants distinguish the full path in the reviewed
+runs. No original executable code, saves or assets ship with the adapter.

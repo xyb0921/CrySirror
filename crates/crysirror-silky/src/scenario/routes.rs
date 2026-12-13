@@ -53,13 +53,6 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                         ended = true;
                         break;
                     }
-                    Boundary => {
-                        assert_eq!(branch, 1);
-                        assert_eq!(f.module, "FK005.MES");
-                        assert_eq!(f.pages, 2597);
-                        ended = true;
-                        break;
-                    }
                     Archive => {
                         verify(&f, &s)?;
                         rolling.rotate(&f)?;
@@ -111,6 +104,16 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                         ) || (f.module == "FK004A.MES" && f.vm.label == Some(260))
                         {
                             verify(&f, &s)?;
+                        }
+                        if f.pages == 2597 {
+                            assert_eq!(branch, 1);
+                            assert_eq!(f.module, "FK005.MES");
+                            assert_eq!(f.vm.label, Some(1));
+                            verify(&f, &s)?;
+                            f.turn(&s)?;
+                            assert_eq!(f.vm.pc, 0x7ab);
+                            ended = true;
+                            break;
                         }
                         f.turn(&s)?;
                         continue;
@@ -164,6 +167,9 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                         assert_eq!(f.vm.vars.global_int(18)?, branch);
                         returned = true;
                         None
+                    }
+                    Staff | VoiceBusy | Pulse | ReverseSpin(_) | FadeIn(..) => {
+                        panic!("unexpected late command")
                     }
                     Frame | Delay(_) | Music(_) | Fade(..) | StopAux(..) | Effect(..) | Close
                     | Impact | Slash(_) | Flash(..) => None,
@@ -224,6 +230,140 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                 }
             );
         }
+    }
+    Ok(())
+}
+
+/// The original has two transfers to the same early exit and a third
+/// choice whose lower answer calls a nested scenario. Check the actual
+/// dispatch, not just the destination strings in the module table.
+#[test]
+#[ignore = "requires the external 1.01 installation and checked modules"]
+fn installed_endings_progress_and_nested_restore() -> Result<()> {
+    let mut scripts = installed()?;
+    let root = PathBuf::from(std::env::var("FUYUKURU_INSTALL")?);
+    let exe = std::fs::read(root.join(spec::JAPANESE))?;
+    spec::verify(spec::JAPANESE, &exe)?;
+    scripts.catalogue = spec::cg_index(&crysirror_resource::pe::PeData::parse(&exe)?)?;
+    assert_eq!(scripts.catalogue.len(), 520);
+    for (route, pages, images, movie) in [
+        (&[2][..], 2533, 52, Some(1)),
+        (&[1, 1], 10853, 276, Some(0)),
+        (&[1, 2, 1], 22115, 517, Some(0)),
+        (&[1, 2, 2], 22125, 517, Some(1)),
+        (&[1, 2, 1], 22115, 517, None),
+    ] {
+        let mut f = Flow::new(5489, movie.is_some());
+        let mut nested = 0;
+        let mut exit = false;
+        let mut finished = false;
+        let mut ack = None;
+        for _ in 0..65000 {
+            use Command::*;
+            let event = f.drive(&scripts).with_context(|| {
+                format!(
+                    "{route:?} at {} {} {:?} pc={:#x}",
+                    f.pages, f.module, f.vm.label, f.vm.pc
+                )
+            })?;
+            let answer = match event {
+                Title if f.pages == 0 => Some(1),
+                Title => {
+                    assert_eq!(f.module, "MAIN.MES");
+                    assert_eq!(f.pages, pages);
+                    assert_eq!(f.history, route);
+                    assert_eq!(exit, route.len() < 3);
+                    assert_eq!(nested, if route == [1, 2, 2] { 12 } else { 0 });
+                    assert_eq!(f.earned.cg.len(), images);
+                    assert_eq!(f.earned.music & (1 << 22) != 0, route.len() == 3);
+                    if route.len() == 3 {
+                        assert_eq!((f.earned.music, f.earned.scenes), (0x7fffff, 0x1ff));
+                        assert!((49..52).all(|n| !f.earned.cg.contains(&n)));
+                    }
+                    let n = if route.len() == 3 { 6 } else { 3 };
+                    assert_eq!(f.results, movie.map_or_else(Vec::new, |v| vec![v; n]));
+                    finished = true;
+                    break;
+                }
+                Choice => {
+                    let i = f.history.len();
+                    assert_eq!(
+                        (f.pages, f.vm.label.unwrap(), f.earned.cg.len()),
+                        [(2309, 803, 47), (10789, 264, 275), (17860, 179, 348)][i]
+                    );
+                    verify(&f, &scripts)?;
+                    f.select(route[i])?;
+                    ack = Some(route[i]);
+                    continue;
+                }
+                Frame if ack.is_some() => {
+                    assert_eq!(f.vm.vars.global_int(18)?, ack.take().unwrap());
+                    None
+                }
+                Message => {
+                    ensure!(
+                        display::message_rows(&f.text).count() <= 3,
+                        "text exceeds message area at {}",
+                        f.pages
+                    );
+                    exit |= f.module == "FK004C.MES";
+                    if f.module == "FK028A.MES" {
+                        nested += 1;
+                    }
+                    if f.pages == pages
+                        || matches!(f.pages, 10790 | 17861 | 17873)
+                        || f.text.is_empty()
+                    {
+                        verify(&f, &scripts)?;
+                    }
+                    f.turn(&scripts)?;
+                    continue;
+                }
+                Archive => {
+                    if f.vm.label == Some(304) {
+                        verify(&f, &scripts)?;
+                    }
+                    None
+                }
+                Movie => {
+                    f.movie_result(movie.context("unexpected movie")?)?;
+                    continue;
+                }
+                Staff => {
+                    assert!(movie.is_none());
+                    Some(0)
+                }
+                VoiceBusy | Poll(_) | EffectBusy(_) | MusicBusy => Some(0),
+                Cover { reveal, .. } => {
+                    f.covered = !reveal;
+                    None
+                }
+                ReverseSpin(_) => {
+                    f.white = false;
+                    None
+                }
+                Spin(_, r) => {
+                    f.white = !r;
+                    None
+                }
+                Blend(_) => {
+                    f.previous = None;
+                    None
+                }
+                Join(_) => {
+                    f.finish_join()?;
+                    None
+                }
+                Surface(..) => {
+                    f.finish_surface()?;
+                    None
+                }
+                Frame | Open(_) | Loop(_) | Delay(_) | Music(_) | Fade(..) | StopAux(..)
+                | Effect(..) | Close | Impact | Slash(_) | Flash(..) | Pulse | FadeIn(..) => None,
+            };
+            f.reply(answer)?;
+        }
+        assert!(finished && ack.is_none());
     }
     Ok(())
 }

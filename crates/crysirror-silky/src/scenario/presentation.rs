@@ -82,6 +82,19 @@ impl Session {
                     rect[0] += x as f32;
                     rect[1] += y as f32;
                 }
+                if let Some((slot, n, distance)) = flow.sway
+                    && slot == i
+                {
+                    let x = (u32::from(alpha) * 4 * n as u32).div_ceil(255) as i32;
+                    let phase = if x <= n {
+                        x
+                    } else if x <= 3 * n {
+                        2 * n - x
+                    } else {
+                        x - 4 * n
+                    };
+                    rect[0] += (distance * phase / n) as f32;
+                }
                 actor(v, base, a, rect, opacity);
             }
             if let Some(a) = new
@@ -119,8 +132,11 @@ impl Session {
         if let Some(Wait::Transition(t)) = &self.wait {
             let k = t.step as f32 / t.steps as f32;
             match &t.effect {
-                EffectKind::Spin(reveal) => {
-                    let z = if *reveal { k } else { 1. - k };
+                EffectKind::Spin(_) | EffectKind::ReverseSpin => {
+                    let reverse = matches!(t.effect, EffectKind::ReverseSpin);
+                    let reveal = reverse || matches!(t.effect, EffectKind::Spin(true));
+                    let angle = spin_angle(t.step, reveal);
+                    let z = if reveal { k } else { 1. - k };
                     v.panel(24, FULL, [0, 0, 0, 255]);
                     if z > 0. {
                         batch(
@@ -128,7 +144,11 @@ impl Session {
                             25,
                             self.photos.asset(&flow.bg)?,
                             [1280, 720],
-                            &[sprite([640., 360.], z, spin_angle(t.step, *reveal))],
+                            &[sprite(
+                                [640., 360.],
+                                z,
+                                if reverse { -angle } else { angle },
+                            )],
                         )?;
                     }
                     let op = v.layer(
@@ -148,8 +168,17 @@ impl Session {
                     );
                     op["layer"]["filter"] = json!({"mask":{"asset":self.rules[id],"channel":"red","scale":-1.0,"offset":(512.*k)as u32}});
                 }
-                EffectKind::Impact => {
-                    let z = 1.2 - 0.2 * k;
+                EffectKind::Impact | EffectKind::Pulse => {
+                    let pulse = matches!(t.effect, EffectKind::Pulse);
+                    let k = if pulse {
+                        t.step.saturating_sub(1) as f32 / 16.
+                    } else {
+                        k
+                    };
+                    if pulse && t.step == 0 {
+                        v.panel(25, FULL, [255; 4]);
+                    }
+                    let z = if pulse { 1.2 } else { 1.2 - 0.2 * k };
                     // The captured canvas is drawn over the unchanged scene.
                     for id in 4..=22 {
                         let Some(mut op) = v.0.get(&id).cloned() else {

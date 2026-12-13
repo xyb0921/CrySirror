@@ -11,6 +11,24 @@ const V100: &str = "9797a7cb71955c0ddb4b4865e0e592166f82386a5e642bd25072922cf9d6
 const ORIGINAL: &str = "a0674244c970697e7e278b9aa52861e8ca93a7fe8fcc1675678876e8b2624174";
 pub const PATCH: &str = "1cacd8ed2ff64ead155d6a424905d6b9d3b85019668df31d598488d574a07644";
 pub const ATLAS: &str = "silky/layer/TITLE_P.AKB";
+// SYS 22/0 in START configures the presenter. At FK004's first
+// choice the oldest selectable message is 1813 of 2309.
+pub(crate) const LOG_LINES: usize = 497;
+pub(crate) fn log_areas(storage: &dyn ClientStorage) -> Result<Vec<Area>> {
+    ensure!(
+        dimensions(storage, "silky/layer/LOG_BG.AKB")? == CANVAS
+            && dimensions(storage, "silky/layer/LOG_P.AKB")? == [1480, 920],
+        "log atlas"
+    );
+    let b = read(storage, "silky/data/BACKLOG00.AREA", 4096)?;
+    verify_bytes(
+        &b,
+        "0513fff8f2c23a595c9866def7d4e0614906f74a162d4c18e1770a4ba3cf437c",
+        "BACKLOG00",
+    )?;
+    // Each of the three text panels and its speaker icon share one command.
+    parse_areas(&b, "BACKLOG00", &[0, 1, 2])
+}
 pub const ATLAS_SIZE: [u32; 2] = [1700, 720];
 
 pub fn matches_name(name: &str) -> bool {
@@ -44,7 +62,41 @@ pub fn needs_update(bytes: &[u8]) -> Result<bool> {
     Ok(hash == ORIGINAL)
 }
 
-pub(crate) fn title(storage: &dyn ClientStorage, name: &str) -> Result<Vec<Button>> {
+pub(crate) type CgIndex = std::collections::BTreeMap<Vec<String>, u16>;
+pub(crate) fn cg_index(pe: &PeData<'_>) -> Result<CgIndex> {
+    let mut index = CgIndex::new();
+    let word = |bytes: &[u8]| u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    for (id, row) in pe
+        .rva_slice(0x14deb8, 521 * 36)?
+        .chunks_exact(36)
+        .enumerate()
+    {
+        if id == 520 {
+            ensure!(word(row) == u32::MAX, "CG sentinel");
+            break;
+        }
+        ensure!(
+            word(row) == id as u32 && row[16..].iter().all(|b| *b == 0),
+            "unexpected CG layout"
+        );
+        let mut key = vec![];
+        for ptr in row[4..16].chunks_exact(4).map(word) {
+            if ptr == 0 {
+                break;
+            }
+            key.push(crate::gallery::image(pe, ptr)?);
+        }
+        ensure!(
+            !key.is_empty()
+                && row[4 + 4 * key.len()..].iter().all(|b| *b == 0)
+                && index.insert(key, id as u16).is_none(),
+            "invalid CG variant"
+        );
+    }
+    Ok(index)
+}
+
+pub(crate) fn title(storage: &dyn ClientStorage, name: &str) -> Result<(Vec<Button>, CgIndex)> {
     let bytes = read(storage, name, 8 << 20)?;
     verify(name, &bytes)?;
     let pe = PeData::parse(&bytes)?;
@@ -66,10 +118,10 @@ pub(crate) fn title(storage: &dyn ClientStorage, name: &str) -> Result<Vec<Butto
         256,
         4,
     )?);
-    Ok(result)
+    Ok((result, cg_index(&pe)?))
 }
 
-pub(crate) const MODULES: [(&str, &str); 11] = [
+pub(crate) const MODULES: [(&str, &str); 44] = [
     (
         "START.MES",
         "f9fa0048b15803353144c96adc3f7ae3f53b4102802a478af6605a01618fe076",
@@ -114,6 +166,138 @@ pub(crate) const MODULES: [(&str, &str); 11] = [
         "FK005.MES",
         "ae6e1904d7cf2d0fd8f0b4ae1008d97089f3721304f8aa8b7b2987a72baa8ee3",
     ),
+    (
+        "FK006.MES",
+        "4a82d1388d249320e84d42c949a4dd7d4fdbf742b6dfea3739dcddc50464f4f8",
+    ),
+    (
+        "FK007.MES",
+        "7f4725ef133a9e4461762c93eac95c143b115e2307fb1d8d285d0192feb49e58",
+    ),
+    (
+        "FK008.MES",
+        "fc11c5eb8a6b3195f9a0f66b8f7d0323ced1656727183709559e41e7e2568e70",
+    ),
+    (
+        "FK009.MES",
+        "481b0b9ffae01201dc4257c90e178281d21cad31c0a7f81deffe39265131f2a0",
+    ),
+    (
+        "FK010.MES",
+        "9bc8fc9acac8f9e792f35a3f8cec2adc8c94e9ff6a78c605a440bd7c954f61c6",
+    ),
+    (
+        "FK011.MES",
+        "d8b6c56dd12c1da52694c5d07364ffc0df37d5c2aa2dccc89464b81b5dc61753",
+    ),
+    (
+        "FK012.MES",
+        "7b34412ba41c75f7fbbcb0db8ce4052ce4669a0808fb72c533bf3b9cd7aa02d8",
+    ),
+    (
+        "FK012A.MES",
+        "007fa505dfa522b42117a2c4cff80cf8239e0990f64b11cc6671cd2a77e24573",
+    ),
+    (
+        "FK012B.MES",
+        "6d9aa4c6d37db0c86b7f2f344462f08cc8c19bbd198c5fd399c9593689b02c45",
+    ),
+    (
+        "FK013.MES",
+        "aada3847a22ef86b3887e5e5b22958bd5016e5ef8293cc08be92b2defae00b1a",
+    ),
+    (
+        "FK014.MES",
+        "24e417225ff85925221849fbf0b3cc93f64f834436a03759e56d9f7182d11d7b",
+    ),
+    (
+        "FK015.MES",
+        "108f40849429c8fae27740f2b603cab8f3b158411cc8df8a6b4956ac509f582a",
+    ),
+    (
+        "FK016.MES",
+        "83aa03d32be9471f890b8764adfee4db122dda1d05e8a38dbe5212ea603e6b0a",
+    ),
+    (
+        "FK017.MES",
+        "a031ce528a5e5f5ca39b8daec7ef261bc6b162721585630595ae5c187de55042",
+    ),
+    (
+        "FK018.MES",
+        "6f59a639fd9a7d9b07c428f5a081c3ab1365294101912ed070488e59d34c75ed",
+    ),
+    (
+        "FK019.MES",
+        "e2a4e8d82e0c1d65359755147bc02a3e73e966d5a203e9ed515470b4ca2a1933",
+    ),
+    (
+        "FK020.MES",
+        "3cad15e5c5bcbc24d4dcab18ade00aa7f473a09c42daebc9c784ee3f2c075cd3",
+    ),
+    (
+        "FK021.MES",
+        "5a92db27a706ced02e96feb87aa10ac6a390bad3c79da301dababa9a4a3d35ed",
+    ),
+    (
+        "FK022.MES",
+        "0a0d9231bc66561b96a05a7bc92e8d73a76397bc6e5567ad781da7745376d398",
+    ),
+    (
+        "FK023.MES",
+        "abfed2aba35dcd035734bf5fb8643004e3fbab2e91837e83df0e6c8b05022ef1",
+    ),
+    (
+        "FK024.MES",
+        "238f15a1b8ff152132a2822b516d68605abe6503ab698bb1b9ae98ef20b77238",
+    ),
+    (
+        "FK025.MES",
+        "bddfdeed6498adc2a838d12cdc4098df01ee718ad7cace80ac73bca60b55d713",
+    ),
+    (
+        "FK026.MES",
+        "7e4514550f740c4525f890dcfabc858f3de60cd7cef225af93eecd105cc48791",
+    ),
+    (
+        "FK027.MES",
+        "83d5875887a8a282fb423322bd315bcd96c52297dd116aca9ebc005e6888fed8",
+    ),
+    (
+        "FK028.MES",
+        "6b82bd5657a673a10d22e19cc6a757ff41c97efcf97dbd07e5e433a92d8858fc",
+    ),
+    (
+        "FK028A.MES",
+        "9884602cda37c4e5a60a4299f989d0fb3bb496e90b8dbf6cf47783ce526dc239",
+    ),
+    (
+        "FK029.MES",
+        "c8b22008ef70a88d9f6c4f5b0591afd5742fb1adf4691576c082bcb78c1b4d10",
+    ),
+    (
+        "FK030.MES",
+        "50f772eccab05cfa79b191172672b7e8194b813a1c9c5b557d8d1fd66ffe3bfd",
+    ),
+    (
+        "FK031.MES",
+        "06287b3c34c0c6c6c651aa685da6f4258d4eb501c2dfaabf93df0c79dc512604",
+    ),
+    (
+        "FK032.MES",
+        "1182ad15cfae25a4ba5706c9372be557726431b674d734a34e7867d5ed995a0c",
+    ),
+    (
+        "FK033.MES",
+        "2ce15f10765ad8d6688a27b73b5999bdac146d2b3a2e0ee01067af0c3b5ec004",
+    ),
+    (
+        "FK034.MES",
+        "6dc0b58f6a3542f6bbfdeccb2b1869b649e24e90247ed80d0bd2952af0a0dd8f",
+    ),
+    (
+        "FK035.MES",
+        "2aacfeb17ec26b9fcd71b16457a9d1962cf70848244b5d6387b6de3bfcafb157",
+    ),
 ];
 
 pub(crate) fn module(name: &str, bytes: Vec<u8>) -> Result<Module> {
@@ -123,12 +307,6 @@ pub(crate) fn module(name: &str, bytes: Vec<u8>) -> Result<Module> {
         .context("unreviewed scenario")?;
     verify_bytes(&bytes, digest, name)?;
     Module::checked(name, bytes, ChoiceIndex::PrimaryLabel)
-}
-
-// First two stable waits after the FK004A transfer. Do not consume another
-// opcode on behalf of the user beyond the reviewed preview.
-pub(crate) fn end_of_preview(module: &str, label: Option<i32>, turned: bool) -> bool {
-    turned && module == "FK005.MES" && label == Some(1)
 }
 
 /// Rows in the installed Japanese name atlas. Unlisted speakers use text.

@@ -110,6 +110,16 @@ impl Sound {
         crate::profile::check_asset(member, "music", ".WAV")?;
         self.start(host, client, 0, member, true, None)
     }
+    pub(crate) fn play_member_once(&mut self, host: &mut dyn HostServices, client: ClientId, member: &str) -> Result<()> {
+        crate::profile::check_asset(member, "music", ".WAV")?;
+        self.start(host, client, 0, member, false, None)
+    }
+    pub(crate) fn fade_in_member(&mut self, host: &mut dyn HostServices, client: ClientId, member: &str, steps:u32) -> Result<()> {
+        crate::profile::check_asset(member, "music", ".WAV")?;
+        let gain = self.gain[0].unwrap_or(1.);
+        let envelope = (gain > 0.).then(|| music_envelope(-5000, db100(gain), steps));
+        self.start(host, client, 0, member, true, envelope)
+    }
     fn retire(
         &mut self,
         host: &mut dyn HostServices,
@@ -315,6 +325,26 @@ impl Sound {
             },
         )?;
         Ok(())
+    }
+    // A one-shot owned by the history overlay. Do not evict a pending
+    // primary voice, alter its stream cursor or share an effect channel.
+    pub(crate) fn history_voice(
+        &mut self, host: &mut dyn HostServices, client: ClientId,
+        path: Option<&str>, settings: &super::settings::Settings,
+    ) -> Result<()> {
+        let channel = FIRST_BACKGROUND + 1;
+        self.stop(host, client, channel)?;
+        if let Some(path) = path {
+            crate::profile::check_asset(path, "voice", ".OGG")?;
+            let actor = voice_key(path).map_or(6, voice_actor);
+            self.background[1].actor = Some(actor);
+            self.gain[channel] = Some(settings.gain(1, actor));
+            self.start(host, client, channel, path, false, None)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn history_busy(&self, host: &mut dyn HostServices, client: ClientId) -> Result<bool> {
+        self.channel_busy(host, client, FIRST_BACKGROUND + 1)
     }
     pub fn voice(
         &mut self,
@@ -627,6 +657,25 @@ mod tests {
         assert!(!sound.voice_busy(&mut host, client)?);
         sound.silence_speech(&mut host, client)?;
         assert_eq!(host.released, [1, 101]);
+        Ok(())
+    }
+
+    #[test]
+    fn log_voice_does_not_replace_music_or_the_pending_story_voice() -> Result<()> {
+        let mut host = AudioHost::default();
+        let mut sound = Sound::default();
+        let id = ClientId(1);
+        let settings = Settings::default();
+        sound.play_music_member(&mut host, id, "silky/music/03.WAV")?;
+        sound.voice(&mut host, id, Some("silky/voice/VB0001.OGG"), &settings)?;
+        sound.history_voice(&mut host, id, Some("silky/voice/VA0002.OGG"), &settings)?;
+        assert_eq!(host.background[0].0, 9);
+        assert!(!host.background[0].2.looping);
+        assert!(sound.history_busy(&mut host, id)?);
+        sound.history_voice(&mut host, id, None, &settings)?;
+        assert_eq!(host.released, [101]);
+        assert!(sound.channel_busy(&mut host, id, 0)? && sound.channel_busy(&mut host, id, 1)?);
+        assert!(!sound.history_busy(&mut host, id)?);
         Ok(())
     }
 

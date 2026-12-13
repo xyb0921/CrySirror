@@ -1,6 +1,7 @@
 //! Native controllers for a reviewed Silky MES build. See README and SATD.
 #![forbid(unsafe_code)]
 mod gallery;
+mod history;
 pub mod dynamic_cg;
 mod mes;
 mod motion;

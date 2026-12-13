@@ -237,14 +237,18 @@ impl Area {
 pub(crate) fn areas(storage: &dyn ClientStorage, name: &str, digest: &str) -> Result<Vec<Area>> {
     let data = read(storage, &format!("silky/data/{name}.AREA"), 4096)?;
     verify_bytes(&data, digest, name)?;
-    let n = le32(&data, 0)? as usize;
+    parse_areas(&data, name, &[])
+}
+
+fn parse_areas(data: &[u8], name: &str, paired: &[u32]) -> Result<Vec<Area>> {
+    let n = le32(data, 0)? as usize;
     ensure!(n <= 100 && data.len() == 4 + 20 * n, "invalid {name} area");
     let mut result = Vec::with_capacity(n);
     for rec in data[4..].chunks_exact(20) {
         let id = le32(rec, 0)?;
         let [l, t, r, b] = [le32(rec, 4)?, le32(rec, 8)?, le32(rec, 12)?, le32(rec, 16)?];
         ensure!(
-            l < r && r <= 1280 && t < b && b <= 720 && !result.iter().any(|a: &Area| a.id == id),
+            l < r && r <= 1280 && t < b && b <= 720 && result.iter().filter(|a: &&Area| a.id == id).count() <= usize::from(paired.contains(&id)),
             "invalid {name} rectangle"
         );
         result.push(Area {

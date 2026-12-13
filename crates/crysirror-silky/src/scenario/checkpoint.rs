@@ -53,7 +53,13 @@ impl Flow {
     /// Prepare the complete wait on the loader before replacing the live session.
     pub(super) fn check_assets(&self, s: &dyn ClientStorage) -> Result<()> {
         let mut layers = vec![&self.bg.path];
-        layers.extend(self.bg.overlay.iter());
+        layers.extend(
+            self.bg
+                .overlay
+                .iter()
+                .chain(&self.bg.overlay2)
+                .chain(&self.bg.alpha_patch),
+        );
         layers.extend(self.portrait.iter().flatten());
         for actor in self.planes.values() {
             layers.push(&actor.body);
@@ -80,18 +86,25 @@ impl Flow {
     }
 }
 impl Receipt {
+    pub(super) fn on_path(&self, path: &[i32]) -> bool {
+        self.route
+            .as_ref()
+            .is_none_or(|r| r.inputs.starts_with(path) || path.starts_with(&r.inputs))
+    }
     fn valid(&self) -> bool {
         self.outcomes.iter().all(|o| matches!(o, 0 | 1))
-            && self.outcomes.len() <= if self.movies { 3 } else { 0 }
+            && self.outcomes.len() <= if self.movies { 6 } else { 0 }
             && match &self.route {
                 None => (1..=134).contains(&self.page) && self.outcomes.len() <= 2,
                 Some(r) => {
-                    (1..=4096).contains(&self.page)
-                        && r.inputs.len() <= 1
+                    (1..=23000).contains(&self.page)
+                        && r.inputs.len() <= 3
                         && r.inputs.iter().all(|i| matches!(i, 1 | 2))
                         && spec::MODULES.iter().any(|(name, _)| *name == r.module)
                         && r.label >= 0
-                        && (!r.chapter || (!r.selecting && r.label == 0))
+                        && (!r.chapter
+                            || (!r.selecting
+                                && (r.label == 0 || (r.label == 304 && r.module == "FK019.MES"))))
                         && r.elapsed <= 86_400_000
                         && r.snow.is_none_or(|t| t < super::snow::PERIOD)
                         && r.voice_frame.is_none_or(|n| n <= 192_000 * 600)
@@ -100,7 +113,9 @@ impl Receipt {
     }
     pub fn capture(flow: &Flow) -> Result<Self> {
         ensure!(
-            (!flow.text.is_empty() || flow.archiving)
+            (!flow.text.is_empty()
+                || flow.archiving
+                || flow.vm.arguments() == [crate::mes::machine::Value::Int(3)])
                 && flow.vm.label.is_some()
                 && flow.pending.is_none(),
             "not a stable checkpoint"
@@ -200,14 +215,22 @@ impl Receipt {
                     started = true;
                     Some(1)
                 }
-                Command::Title | Command::Boundary => break,
-                Command::EffectBusy(_) | Command::MusicBusy | Command::Poll(_) => Some(0),
+                Command::Title => break,
+                Command::Staff => bail!("past final staff presentation"),
+                Command::VoiceBusy
+                | Command::EffectBusy(_)
+                | Command::MusicBusy
+                | Command::Poll(_) => Some(0),
                 Command::Cover { reveal, .. } => {
                     flow.covered = !reveal;
                     None
                 }
                 Command::Blend(_) => {
                     flow.previous = None;
+                    None
+                }
+                Command::ReverseSpin(_) => {
+                    flow.white = false;
                     None
                 }
                 Command::Spin(_, reveal) => {
@@ -234,6 +257,8 @@ impl Receipt {
                 | Command::Fade(..)
                 | Command::Flash(..)
                 | Command::Slash(_)
+                | Command::FadeIn(..)
+                | Command::Pulse
                 | Command::Impact => None,
             };
             flow.reply(reply)?;
@@ -245,6 +270,8 @@ impl Receipt {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Data {
+    #[serde(skip)]
+    pub progress: super::progress::Bank,
     profile: String,
     version: u32,
     script: String,
@@ -262,6 +289,7 @@ pub(super) struct Data {
 impl Default for Data {
     fn default() -> Self {
         Self {
+            progress: Default::default(),
             profile: spec::PROFILE.into(),
             version: 3,
             script: spec::PATCH.into(),
@@ -290,6 +318,10 @@ impl Data {
             [] => self.read,
             [1] => self.branch_read[0],
             [2] => self.branch_read[1],
+            [1, 1] => self.progress.read[0],
+            [1, 2] => self.progress.read[1],
+            [1, 2, 1] => self.progress.read[2],
+            [1, 2, 2] => self.progress.read[3],
             _ => 0,
         }
     }
@@ -302,6 +334,10 @@ impl Data {
             [] => self.read = limit,
             [1] => self.branch_read[0] = limit,
             [2] => self.branch_read[1] = limit,
+            [1, 1] => self.progress.read[0] = limit,
+            [1, 2] => self.progress.read[1] = limit,
+            [1, 2, 1] => self.progress.read[2] = limit,
+            [1, 2, 2] => self.progress.read[3] = limit,
             _ => {}
         }
     }
@@ -337,7 +373,7 @@ impl Data {
                 && data
                     .branch_read
                     .iter()
-                    .all(|&p| p == 0 || (data.version >= 2 && p <= 4096))
+                    .all(|&p| p == 0 || (data.version >= 2 && p <= 23000))
                 && data.read <= if data.version == 1 { 134 } else { 4096 }
                 && data
                     .last
@@ -353,6 +389,11 @@ impl Data {
         Ok(data)
     }
     pub fn load(storage: &dyn ClientStorage) -> Result<Self> {
+        let mut data = Self::load_slots(storage)?;
+        data.progress = super::progress::Bank::load(storage)?;
+        Ok(data)
+    }
+    fn load_slots(storage: &dyn ClientStorage) -> Result<Self> {
         let file = if storage.metadata(Mount::Save, FILE)?.is_some() {
             FILE
         } else if storage.metadata(Mount::Save, PREVIOUS)?.is_some() {
@@ -373,6 +414,7 @@ impl Data {
         let bytes = serde_json::to_vec(self)?;
         ensure!(bytes.len() <= LIMIT, "save exceeds storage budget");
         Self::decode(&bytes)?;
+        self.progress.store(storage)?;
         storage.write_atomic(&VfsPath::new(Mount::Save, FILE)?, &bytes)?;
         Ok(())
     }

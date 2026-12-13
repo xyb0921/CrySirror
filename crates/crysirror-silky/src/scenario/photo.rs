@@ -18,12 +18,17 @@ use crysirror_core::{
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Pair(String, String);
+struct Pair(String, Vec<(String, bool)>);
 impl Pair {
     fn of(p: &Picture) -> Option<Self> {
-        p.overlay
-            .as_ref()
-            .map(|face| Self(p.path.clone(), face.clone()))
+        let patches = p
+            .overlay
+            .iter()
+            .chain(&p.overlay2)
+            .map(|s| (s.clone(), false))
+            .chain(p.alpha_patch.iter().map(|s| (s.clone(), true)))
+            .collect::<Vec<_>>();
+        (!patches.is_empty()).then(|| Self(p.path.clone(), patches))
     }
     fn input(&self) -> ImageInput {
         let asset = |path: &String| {
@@ -36,17 +41,25 @@ impl Pair {
         let [w, h] = CANVAS.map(|v| v as i32);
         ImageInput::Composite {
             base: asset(&self.0),
-            layers: vec![ImageCompositeLayer {
-                input: asset(&self.1),
-                source: [0, 0, w, h],
-                destination: [0, 0],
-                opacity: 255,
-                clip: None,
-                math: ImageCompositeMath::Normalized(RgbaBlendState {
-                    source_color_key: Some([0, 255, 0]),
-                    ..Default::default()
-                }),
-            }],
+            layers: self
+                .1
+                .iter()
+                .map(|(patch, alpha)| ImageCompositeLayer {
+                    input: asset(patch),
+                    source: [0, 0, w, h],
+                    destination: [0, 0],
+                    opacity: 255,
+                    clip: None,
+                    math: if *alpha {
+                        ImageCompositeMath::MaskHoldAlphaScalar256
+                    } else {
+                        ImageCompositeMath::Normalized(RgbaBlendState {
+                            source_color_key: Some([0, 255, 0]),
+                            ..Default::default()
+                        })
+                    },
+                })
+                .collect(),
         }
     }
 }

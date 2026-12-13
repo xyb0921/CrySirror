@@ -1,10 +1,13 @@
 //! Host for profiles which enter via START, not a precomputed opening.
+mod backlog;
 mod checkpoint;
+mod credits;
 mod display;
 mod flow;
 mod photo;
 mod presentation;
 mod preview;
+mod progress;
 #[cfg(test)]
 mod routes;
 mod slots;
@@ -33,23 +36,25 @@ struct Assets {
     scripts: Arc<Scripts>,
     buttons: Vec<profile::Button>,
     slot_areas: Vec<profile::Area>,
+    log_areas: Vec<profile::Area>,
     rules: BTreeMap<u16, Arc<crysirror_core::image_processing::RgbaImage>>,
     loops: BTreeMap<String, crysirror_resource::WaveLoop>,
     data: Data,
 }
 impl Assets {
     fn load(s: &dyn ClientStorage, client: ClientId, exe: &str) -> Result<Self> {
-        let buttons = spec::title(s, exe)?;
+        let (buttons, catalogue) = spec::title(s, exe)?;
         ensure!(
             profile::dimensions(s, "silky/layer/NAMEPLATE.AKB")? == [376, 1850],
             "name atlas"
         );
         let mut scripts =
             Scripts::load(|name| profile::read(s, &format!("silky/script/{name}"), 2 << 20))?;
+        scripts.catalogue = catalogue;
         scripts
             .bind_tracks(|path| profile::read(s, path, crate::voice_events::BYTE_LIMIT as u64))?;
         let mut rules = BTreeMap::new();
-        for id in [0, 1, 12, 17, 18, 19, 43, 44] {
+        for id in [0, 1, 12, 17, 18, 19, 43, 44, 61] {
             let rule = room::read_rule(
                 s,
                 client,
@@ -68,6 +73,7 @@ impl Assets {
             "save atlas"
         );
         Ok(Self {
+            log_areas: spec::log_areas(s)?,
             slot_areas: profile::areas(
                 s,
                 "SAVELOAD",
@@ -88,10 +94,10 @@ enum Screen {
     Message,
     Choice,
     Movie,
-    Boundary,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Menu {
+    Log,
     Save,
     Load,
     Settings,
@@ -101,6 +107,7 @@ enum Menu {
 }
 enum Wait {
     Time(u64),
+    Staff(u64),
     Cover {
         reveal: bool,
         tween: room::SurfaceTween,
@@ -117,6 +124,8 @@ struct Transition {
 }
 enum EffectKind {
     Spin(bool),
+    ReverseSpin,
+    Pulse,
     Impact,
     Flash(u16),
     Slash(String),
@@ -139,6 +148,7 @@ enum Write {
     Settings,
     Slot(usize),
     Rolling,
+    Exit,
 }
 enum Job {
     Open(Arc<dyn AssetReader>),
@@ -159,6 +169,7 @@ struct Session {
     scripts: Arc<Scripts>,
     buttons: Vec<profile::Button>,
     slot_areas: Vec<profile::Area>,
+    log_areas: Vec<profile::Area>,
     rules: BTreeMap<u16, String>,
     data: Data,
     sound: Sound,
@@ -185,6 +196,8 @@ struct Session {
     pointed: Option<usize>,
     focus: Option<usize>,
     new_game: bool,
+    exiting: bool,
+    log: backlog::Log,
     bank: slots::Bank,
     capture: Option<Box<preview::Capture>>,
     thumbnails: [Option<String>; 8],
@@ -278,6 +291,8 @@ impl Session {
             scripts: a.scripts,
             buttons: a.buttons,
             slot_areas: a.slot_areas,
+            log_areas: a.log_areas,
+            log: Default::default(),
             rules,
             photos: photo::Photos::default(),
             restoring: None,
@@ -303,6 +318,7 @@ impl Session {
             pointed: None,
             focus: None,
             new_game: false,
+            exiting: false,
             bank: Default::default(),
             capture: None,
             thumbnails: Default::default(),
@@ -313,6 +329,11 @@ impl Session {
             notice_time: 0,
             restored: false,
         })
+    }
+    fn publish_progress(&mut self) {
+        self.flow.collect_flags();
+        self.data.progress.merge(&self.flow.earned);
+        self.flow.earned = Default::default();
     }
     fn record_voice(&mut self, h: &mut dyn HostServices) -> Result<()> {
         if let Some(cur) = &mut self.flow.track
@@ -386,6 +407,14 @@ impl Session {
             .into();
             return Ok(());
         };
+        self.restore_wait(h, pool, rec)
+    }
+    fn restore_wait(
+        &mut self,
+        h: &mut dyn HostServices,
+        pool: &TaskPool,
+        rec: Receipt,
+    ) -> Result<()> {
         let scripts = self.scripts.clone();
         let storage = h.storage(self.client)?;
         self.job = Some(pool.spawn(move |cancel| {
@@ -412,6 +441,7 @@ impl Session {
         Ok(())
     }
     fn silence(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        self.stop_log_voice(h)?;
         self.release_surface(h)?;
         for lane in 0..7 {
             self.sound.fade_channel(h, self.client, lane, 0)?;
@@ -419,6 +449,7 @@ impl Session {
         Ok(())
     }
     fn message(&mut self, h: &mut dyn HostServices, restored: bool) -> Result<()> {
+        self.log.publish(&self.flow)?;
         self.screen = if self.flow.choices.is_empty() {
             Screen::Message
         } else {
@@ -493,6 +524,7 @@ impl Session {
                 self.sound.play_music_member(h, self.client, track)?;
             }
             self.flow = *flow;
+            self.publish_progress();
             self.snow = None;
             if self.flow.archiving {
                 self.flow.reply(None)?;
@@ -569,6 +601,10 @@ impl Session {
                     Write::Slot(7) => "Quick saved".into(),
                     Write::Slot(i) => format!("Saved {:03}", i + 1),
                     Write::Settings => "Saved".into(),
+                    Write::Exit => {
+                        self.exiting = true;
+                        String::new()
+                    }
                     Write::Rolling => unreachable!(),
                 };
             }
@@ -593,6 +629,9 @@ impl Session {
         if self.job.is_some() {
             self.poll_task(h)?;
             return Ok(false);
+        }
+        if self.exiting {
+            return Ok(true);
         }
         let pressed = input.buttons_pressed;
         let advance = pressed & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::WHEEL_DOWN) != 0;
@@ -653,12 +692,6 @@ impl Session {
                 }
                 return Ok(false);
             }
-            Screen::Boundary => {
-                if advance || cancel {
-                    self.restart(h)?;
-                }
-                return Ok(false);
-            }
             Screen::Movie => {
                 let info = h.media_info(c, 0)?;
                 self.movie_frames = self.movie_frames.max(info.published_frames as u64);
@@ -702,6 +735,19 @@ impl Session {
                     return Ok(false);
                 }
                 Wait::Time(_) => {}
+                Wait::Staff(start) => {
+                    let complete = now.saturating_sub(*start) >= credits::END;
+                    // 498b4d tests the same cancel bit as Kimaten.
+                    if !complete
+                        && !((advance || cancel || fast)
+                            && self.flow.vm.vars.global_int(55)? & 0x800 != 0)
+                    {
+                        return Ok(false);
+                    }
+                    self.wait = None;
+                    self.flow.reply(Some(i32::from(!complete)))?;
+                    return Ok(false);
+                }
                 Wait::Cover { reveal, tween } => {
                     tween.advance(skip);
                     if !tween.done() {
@@ -730,6 +776,8 @@ impl Session {
                     }
                     if let EffectKind::Spin(reveal) = t.effect {
                         self.flow.white = !reveal;
+                    } else if matches!(t.effect, EffectKind::ReverseSpin) {
+                        self.flow.white = false;
                     }
                 }
                 Wait::Blend(tween) => {
@@ -747,6 +795,9 @@ impl Session {
             use Command::*;
             let mut answer = None;
             let cmd = self.flow.drive(&self.scripts)?;
+            if matches!(cmd, Title | Choice | Archive | Message) {
+                self.publish_progress();
+            }
             match cmd {
                 Frame => {
                     self.flow.reply(None)?;
@@ -755,7 +806,7 @@ impl Session {
                 Title => {
                     if self.flow.pages != 0 {
                         // MAIN returned through the script, including all teardown.
-                        // Start the next playthrough with a fresh title history.
+                        // The Log survives title changes in this process.
                         self.skip = false;
                         self.auto = false;
                         self.store(h, pool, None)?;
@@ -767,13 +818,6 @@ impl Session {
                     }
                     self.screen = Screen::Title;
                     self.start = now;
-                    return Ok(false);
-                }
-                Boundary => {
-                    self.screen = Screen::Boundary;
-                    self.skip = false;
-                    self.auto = false;
-                    self.store(h, pool, None)?;
                     return Ok(false);
                 }
                 Archive => {
@@ -793,6 +837,16 @@ impl Session {
                 }
                 Spin(n, reveal) => self.wait = Transition::wait(EffectKind::Spin(reveal), n),
                 Flash(n, id) => self.wait = Transition::wait(EffectKind::Flash(id as u16), n),
+                Staff => {
+                    self.sound.play_member_once(
+                        h,
+                        c,
+                        self.flow.music.as_deref().context("missing staff track")?,
+                    )?;
+                    self.wait = Some(Wait::Staff(now));
+                }
+                Pulse => self.wait = Transition::wait(EffectKind::Pulse, 17),
+                ReverseSpin(n) => self.wait = Transition::wait(EffectKind::ReverseSpin, n),
                 Impact => self.wait = Transition::wait(EffectKind::Impact, 8),
                 Slash(asset) => self.wait = Transition::wait(EffectKind::Slash(asset), 10),
                 Message => {
@@ -828,6 +882,12 @@ impl Session {
                     self.flow.reply(answer)?;
                     return Ok(false);
                 }
+                VoiceBusy => {
+                    self.flow
+                        .reply(Some(i32::from(!fast && self.sound.channel_busy(h, c, 1)?)))?;
+                    return Ok(false);
+                }
+                FadeIn(path, steps) => self.sound.fade_in_member(h, c, &path, steps)?,
                 MusicBusy => {
                     self.flow
                         .reply(Some(i32::from(!fast && self.sound.music_busy(h, c)?)))?;
@@ -920,6 +980,8 @@ impl VmAdapter for Controller {
         if let Some(s) = &self.active {
             let f = &s.flow;
             data["phase"] = json!(format!("{:?}", s.screen).to_lowercase());
+            data["log"] = s.log.summary();
+            data["progress"] = json!(s.data.progress.summary());
             data["scenario"] = json!({"module":f.module,"pc":f.vm.pc,"label":f.vm.label,"pages":f.pages,
                 "background":f.bg.path,"portrait":f.portrait,"music":f.music,"voice":f.voice,"movies":f.results,"frames":s.movie_frames,
                 "hover":s.hover,"menu":s.menu.map(|m|format!("{m:?}")),"shown":s.shown,"auto":s.auto,"skip":s.skip,
