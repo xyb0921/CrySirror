@@ -42,8 +42,126 @@ fn actor(v: &mut View, id: u32, a: &stage::Actor, rect: [f32; 4], opacity: u8) {
         item["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
     }
 }
+
+fn same_images(a: &stage::Actor, b: &stage::Actor) -> bool {
+    a.body == b.body && a.face == b.face
+}
+
+fn shake_stage(v: &mut View, dy: f64) {
+    if dy != 0. {
+        for (_, op) in v.0.range_mut(2..=22) {
+            if let Some(y) = op["layer"]["rect"][1].as_f64() {
+                op["layer"]["rect"][1] = json!(y + dy);
+            }
+        }
+    }
+}
+
+fn actor_rect(
+    flow: &Flow,
+    i: i32,
+    a: &stage::Actor,
+    movement: Option<&stage::Actor>,
+    alpha: u8,
+) -> [f32; 4] {
+    let mut rect = a.rect(i);
+    // 4692a0 builds a four-step relative gesture and 469320
+    // restores the original anchor on release.
+    if let Some((slot, axis, amount)) = flow.gesture
+        && slot == i
+    {
+        let step = (u32::from(alpha) * 4).div_ceil(255).min(3) as usize;
+        let [x, y] = if axis == 0 {
+            [0, [-amount / 2, -amount, -amount / 2, 0][step]]
+        } else {
+            [[-amount, amount, 0, 0][step], 0]
+        };
+        rect[0] += x as f32;
+        rect[1] += y as f32;
+    }
+    if let Some((slot, n, distance)) = flow.sway
+        && slot == i
+    {
+        let x = (u32::from(alpha) * 4 * n as u32).div_ceil(255) as i32;
+        let phase = if x <= n {
+            x
+        } else if x <= 3 * n {
+            2 * n - x
+        } else {
+            x - 4 * n
+        };
+        rect[0] += (distance * phase / n) as f32;
+    }
+    if let Some(b) = movement {
+        // A transform alone moves one opaque plane, without ghosts.
+        let from = a.rect(i);
+        let to = b.rect(i);
+        for k in 0..4 {
+            rect[k] = from[k] + (to[k] - from[k]) * alpha as f32 / 255.;
+        }
+    }
+    rect
+}
+
+const REPLACEMENT: u32 = 22;
+
+fn planes(v: &mut View, flow: &Flow, progress: Option<u8>, shake: f64) {
+    let alpha = progress.unwrap_or(0);
+    let next = progress.and(flow.pending.as_ref());
+    // A joined replacement interpolates two finished pictures. Fading the
+    // individual planes out and in with source-over exposes the backdrop by
+    // t*(1-t), even for a face change over two identical opaque bodies.
+    let mut after = next
+        .filter(|set| {
+            set.iter()
+                .any(|(i, b)| flow.planes.get(i).is_some_and(|a| !same_images(a, b)))
+        })
+        .map(|_| View(v.0.clone()));
+    for i in (0..=2).rev() {
+        let base = 11 + (2 - i) as u32 * 4;
+        let old = flow.planes.get(&i);
+        let new = next.and_then(|set| set.get(&i));
+        if let Some(a) = old {
+            let same = new.filter(|b| same_images(a, b));
+            let rect = actor_rect(flow, i, a, same.filter(|&b| b != a), alpha);
+            let leaving = after.is_none() && next.is_some() && new.is_none();
+            actor(v, base, a, rect, if leaving { 255 - alpha } else { 255 });
+            if let Some(b) = same {
+                if let Some(dest) = &mut after {
+                    actor(dest, base, b, rect, 255);
+                }
+                continue;
+            }
+        }
+        if let Some(b) = new {
+            if let Some(dest) = &mut after {
+                actor(dest, base, b, b.rect(i), 255);
+            } else {
+                actor(v, base, b, b.rect(i), alpha);
+            }
+        }
+    }
+    shake_stage(v, shake);
+    if let Some(mut after) = after {
+        shake_stage(&mut after, shake);
+        // Layer 1 is the opaque full-canvas backing. The target includes
+        // all actors in their original order, but not snow or the dialog.
+        let mut layers = Vec::new();
+        for (id, mut op) in after.0 {
+            let mut layer = op["layer"].take();
+            if id != 1 {
+                layer["parent"] = json!(1);
+            }
+            layers.push(layer);
+        }
+        let paint = json!({"kind":"snapshot","size":profile::CANVAS,"layers":layers});
+        let target = &mut v.layer(REPLACEMENT, FULL, paint, None)["layer"];
+        target["opacity"] = json!(alpha);
+        target["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
+    }
+}
 impl Session {
-    pub(super) fn stage(&mut self, v: &mut View) -> Result<()> {
+    pub(super) fn stage(&mut self, v: &mut View, shake: f64) -> Result<()> {
         let flow = &self.flow;
         if let Some([x, y]) = flow.shift {
             v.screen_shift(self.photos.asset(&flow.bg)?, x, y);
@@ -51,72 +169,11 @@ impl Session {
                 v.0.get_mut(&id).unwrap()["layer"]["order"] = json!([7, id]);
             }
         }
-        let next = flow.pending.as_ref();
-        let alpha = if let Some(Wait::Stage(t)) = &self.wait {
-            t.opacity()
-        } else {
-            0
+        let progress = match &self.wait {
+            Some(Wait::Stage(t)) if t.steps() > 1 => Some(t.opacity()),
+            _ => None,
         };
-        for i in (0..=2).rev() {
-            let base = 11 + (2 - i) as u32 * 4;
-            let old = flow.planes.get(&i);
-            let new = next.and_then(|set| set.get(&i));
-            if let Some(a) = old {
-                let opacity = if next.is_none() || new == old {
-                    255
-                } else {
-                    255 - alpha
-                };
-                let mut rect = a.rect(i);
-                // 4692a0 builds a four-step relative gesture and 469320
-                // restores the original anchor on release.
-                if let Some((slot, axis, amount)) = flow.gesture
-                    && slot == i
-                {
-                    let step = (u32::from(alpha) * 4).div_ceil(255).min(3) as usize;
-                    let [x, y] = if axis == 0 {
-                        [0, [-amount / 2, -amount, -amount / 2, 0][step]]
-                    } else {
-                        [[-amount, amount, 0, 0][step], 0]
-                    };
-                    rect[0] += x as f32;
-                    rect[1] += y as f32;
-                }
-                if let Some((slot, n, distance)) = flow.sway
-                    && slot == i
-                {
-                    let x = (u32::from(alpha) * 4 * n as u32).div_ceil(255) as i32;
-                    let phase = if x <= n {
-                        x
-                    } else if x <= 3 * n {
-                        2 * n - x
-                    } else {
-                        x - 4 * n
-                    };
-                    rect[0] += (distance * phase / n) as f32;
-                }
-                actor(v, base, a, rect, opacity);
-            }
-            if let Some(a) = new
-                && new != old
-            {
-                let mut rect = a.rect(i);
-                if let Some(b) = old
-                    && a.body == b.body
-                    && a.face == b.face
-                {
-                    let from = b.rect(i);
-                    for k in 0..4 {
-                        rect[k] = from[k] + (rect[k] - from[k]) * alpha as f32 / 255.;
-                    }
-                    v.0.remove(&base);
-                    v.0.remove(&(base + 1));
-                    actor(v, base + 2, a, rect, 255);
-                } else {
-                    actor(v, base + 2, a, rect, alpha)
-                }
-            }
-        }
+        planes(v, flow, progress, shake);
         if let Some(t) = flow.snow {
             let seed = flow.vm.random_seed.context("missing effect seed")?;
             let flakes = self
@@ -234,4 +291,90 @@ fn incoming_spin_doubles_the_period_at_each_breakpoint() {
         assert!((spin_angle(step, true).to_degrees() - deg).abs() < 0.001);
     }
     assert!((spin_angle(48, false).to_degrees() - 360.).abs() < 0.001);
+}
+
+#[test]
+fn expression_change_keeps_body_opaque() {
+    let mut flow = Flow::new(0, true);
+    let mut actor = stage::Actor::new("body".into(), 50, [0; 2]);
+    actor.face = Some("face_a".into());
+    flow.planes.insert(2, actor);
+    flow.edit(16).get_mut(&2).unwrap().face = Some("face_b".into());
+    let mut v = View::default();
+    v.panel(1, FULL, [0, 0, 0, 255]);
+    v.pic(4, FULL, "background");
+    planes(&mut v, &flow, Some(128), 0.);
+    assert_eq!(v.0[&11]["layer"]["opacity"], 255);
+    let target = &v.0[&REPLACEMENT]["layer"];
+    assert_eq!(target["opacity"], 128);
+    assert_eq!(target["paint"]["kind"], "snapshot");
+    assert_eq!(target["blend"]["stored_byte"]["mode"], "alpha_over255");
+    let layers = target["paint"]["layers"].as_array().unwrap();
+    assert_eq!(layers[0]["paint"]["color"], json!([0, 0, 0, 255]));
+    assert!(layers[1..].iter().all(|l| l["parent"] == 1));
+    for (id, old, new) in [(11, "body", "body"), (12, "face_a", "face_b")] {
+        let src = &v.0[&id]["layer"];
+        let dst = layers.iter().find(|l| l["id"] == id).unwrap();
+        assert_eq!(src["opacity"], 255, "{old}");
+        assert_eq!(dst["opacity"], 255, "{new}");
+        assert_eq!(src["paint"]["asset"], old);
+        assert_eq!(dst["paint"]["asset"], new);
+    }
+}
+
+#[test]
+fn pose_replacement_preserves_other_planes_and_ends_on_join() -> Result<()> {
+    let mut flow = Flow::new(0, true);
+    for (slot, name) in [(1, "left"), (2, "old")] {
+        flow.planes
+            .insert(slot, stage::Actor::new(name.into(), 50, [0; 2]));
+    }
+    flow.edit(16).get_mut(&2).unwrap().body = "new".into();
+    let draw = |flow: &Flow, t| {
+        let mut v = View::default();
+        v.panel(1, FULL, [0, 0, 0, 255]);
+        v.pic(4, FULL, "background");
+        planes(&mut v, flow, t, -4.);
+        v
+    };
+    assert!(!draw(&flow, None).0.contains_key(&REPLACEMENT));
+    for t in [0, 15, 127, 239] {
+        let v = draw(&flow, Some(t));
+        let target = &v.0[&REPLACEMENT]["layer"];
+        assert_eq!(target["opacity"], t);
+        assert_eq!(v.0[&11]["layer"]["paint"]["asset"], "old");
+        let layers = target["paint"]["layers"].as_array().unwrap();
+        assert_eq!(layers[2]["paint"]["asset"], "new");
+        assert_eq!(layers[3]["paint"]["asset"], "left");
+        for layer in &layers[1..] {
+            let id = layer["id"].as_u64().unwrap() as u32;
+            assert_eq!(layer["rect"], v.0[&id]["layer"]["rect"]);
+        }
+    }
+    flow.finish_join()?;
+    let v = draw(&flow, None);
+    assert!(!v.0.contains_key(&REPLACEMENT));
+    assert_eq!(v.0[&11]["layer"]["paint"]["asset"], "new");
+    Ok(())
+}
+
+#[test]
+fn move_and_exit_keep_the_direct_path() -> Result<()> {
+    let mut flow = Flow::new(0, true);
+    let a = stage::Actor::new("body".into(), 50, [0; 2]);
+    let from = a.rect(0);
+    flow.planes.insert(0, a);
+    flow.edit(16).get_mut(&0).unwrap().offset[0] = 255;
+    let mut v = View::default();
+    planes(&mut v, &flow, Some(127), 0.);
+    assert_eq!(v.0.len(), 1);
+    assert_eq!(v.0[&19]["layer"]["rect"][0], json!(from[0] + 127.));
+    assert_eq!(v.0[&19]["layer"]["opacity"], 255);
+    flow.finish_join()?;
+    flow.edit(16).clear();
+    let mut v = View::default();
+    planes(&mut v, &flow, Some(127), 0.);
+    assert_eq!(v.0.len(), 1);
+    assert_eq!(v.0[&19]["layer"]["opacity"], 128);
+    Ok(())
 }

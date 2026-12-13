@@ -498,17 +498,14 @@ impl Session {
                 v.pic(6, FULL, surface)
             }
         }
-        self.stage(&mut v)?;
+        let shake = if self.flow.shake == Some(2) {
+            [4., -4., 0., 0., 0., 0., 0., 0.][(h.now_ms() / 31 % 8) as usize]
+        } else {
+            0.
+        };
+        self.stage(&mut v, shake)?;
         if let Some(Wait::Staff(start)) = &self.wait {
             credits::draw(&mut v, h.now_ms().saturating_sub(*start));
-        }
-        if self.flow.shake == Some(2) {
-            let dy = [4., -4., 0., 0., 0., 0., 0., 0.][(h.now_ms() / 31 % 8) as usize];
-            for (_, op) in v.0.range_mut(2..=22) {
-                if let Some(y) = op["layer"]["rect"][1].as_f64() {
-                    op["layer"]["rect"][1] = json!(y + dy);
-                }
-            }
         }
         if self.flow.dim
             && let Some(Wait::Surface(t)) = &self.wait
