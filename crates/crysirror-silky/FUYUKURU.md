@@ -94,3 +94,25 @@ for this profile.
 
 This contract covers the reviewed retail paths. Trial scripts, samples,
 and binary exchange with the original save files are outside its scope.
+
+## Preferences and speech
+
+SYSTEM controls text pacing, punctuation, auto read time, read-only Ctrl,
+movie selection for a new run and the main buses. The two toolbar skip
+buttons retain their explicit scopes. Movie answers already present in
+a replay receipt stay tied to that run. SOUND also controls the master,
+click stop and ten voice strips. The 1.01 reset levels come from the
+isolated original's SYSTEM and SOUND reset commands. Associate VA through
+VI by recording prefix, including aliases. The displayed I strip precedes
+H. Other and mixed recordings use the last strip.
+
+The main voice can finish over narration with click stop disabled.
+An explicit MES stop, a replacement voice and a restore still take
+precedence. Log playback owns a separate channel. The shared Silky gain
+conversion applies the speaker and bus levels before dB conversion.
+Kimaten keeps its original key lookup and mixed-recording policy.
+
+Back or Escape stores settings. Defaults require confirmation and leave
+story state alone. The v3 speaker field is optional and bounds-checked.
+Older files keep their own bus levels. A customized bank uses an extension
+older players may reject, so keep per-version data directories separate.

@@ -94,8 +94,7 @@ impl Session {
     pub(super) fn stop_log_voice(&mut self, h: &mut dyn HostServices) -> Result<()> {
         self.log.queue.clear();
         if self.log.playing.take().is_some() {
-            self.sound
-                .history_voice(h, self.client, None, &self.data.settings)?;
+            self.sound.history_voice(h, self.client, None, &self.data)?;
         }
         Ok(())
     }
@@ -110,7 +109,7 @@ impl Session {
                 .as_deref()
                 .context("missing Log voice")?;
             self.sound
-                .history_voice(h, self.client, Some(path), &self.data.settings)?;
+                .history_voice(h, self.client, Some(path), &self.data)?;
             if i >= self.log.end || i + 3 < self.log.end {
                 self.log.end = (i + 1).max(3).min(self.log.lines.len());
             }

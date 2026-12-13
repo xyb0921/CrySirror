@@ -15,9 +15,6 @@ fn toolbar(id: usize) -> [u32; 4] {
         _ => [578 + 44 * id as u32, 679, 37, 41],
     }
 }
-fn row(i: usize) -> [u32; 4] {
-    [18, 82 + 82 * i as u32, 948, 78]
-}
 // Retain native hard breaks. A few later pages contain up to 86
 // full-width characters without a break. Split only at a glyph boundary.
 pub(super) fn message_rows(text: &str) -> impl Iterator<Item = &str> {
@@ -208,49 +205,7 @@ impl Session {
         if matches!(menu, Menu::Save | Menu::Load) {
             return self.slots_input(h, pool, input, cancel);
         }
-        self.hover = (0..7).find(|&i| inside(input, row(i)));
-        if cancel || (click && inside(input, [1070, 585, 194, 130])) {
-            if menu == Menu::Settings {
-                self.store(h, pool, None)?;
-            }
-            self.menu = None;
-            return Ok(false);
-        }
-        if !click {
-            return Ok(false);
-        }
-        match menu {
-            Menu::Log | Menu::Save | Menu::Load => unreachable!(),
-            Menu::Settings => {
-                let s = &mut self.data.settings;
-                let pct = ((input.pointer_x - 420) * 100 / 490).clamp(0, 100) as u8;
-                match self.hover {
-                    Some(0) => s.speed = pct,
-                    Some(1) => s.auto_speed = pct,
-                    Some(2) => s.volume[1] = pct,
-                    Some(3) => s.volume[3] = pct,
-                    Some(4) => s.volume[2] = pct,
-                    Some(5) => s.movies = !s.movies,
-                    Some(6) => s.progressive = !s.progressive,
-                    _ => {}
-                }
-            }
-            Menu::Exit | Menu::Return => {
-                if inside(input, [400, 370, 220, 66]) {
-                    if menu == Menu::Return && self.gallery.recall.is_some() {
-                        self.finish_recall(h, false)?;
-                    } else if menu == Menu::Exit {
-                        self.write(h, pool, self.data.clone(), Write::Exit)?;
-                    } else {
-                        self.store(h, pool, None)?;
-                        self.restart(h)?;
-                    }
-                } else if inside(input, [660, 370, 220, 66]) {
-                    self.menu = None;
-                }
-            }
-            Menu::Bonus => unreachable!(),
-        }
+        self.preferences_input(h, pool, input, cancel, menu)?;
         Ok(false)
     }
 
@@ -309,12 +264,9 @@ impl Session {
             match id {
                 0..=3 | 11 if recall => {}
                 0..=3 => self.slot_button(h, pool, id)?,
-                4 => self.sound.voice(
-                    h,
-                    self.client,
-                    self.flow.voice.as_deref(),
-                    &self.data.settings,
-                )?,
+                4 => self
+                    .sound
+                    .voice(h, self.client, self.flow.voice.as_deref(), &self.data)?,
                 6 => self.open_log(),
                 7 => self.auto = !was_auto,
                 8 if recall || self.data.has_read(&self.flow) => self.skip = !was_skip,
@@ -354,6 +306,9 @@ impl Session {
             );
         if !advance && !auto && !fast {
             return Ok(true);
+        }
+        if self.data.settings.stop_voice && (advance || fast) {
+            self.sound.voice(h, self.client, None, &self.data)?;
         }
         if !recall {
             self.data.mark_read(&self.flow);
@@ -436,74 +391,8 @@ impl Session {
         match m {
             Menu::Log => self.log_view(v),
             Menu::Save | Menu::Load => self.slots_view(v, m),
-            Menu::Settings => {
-                v.panel(100, FULL, [225, 244, 255, 255]);
-                v.text(101, [28, 22, 900, 52], 32, NAVY, "Settings");
-                for i in 0..7 {
-                    let id = 110 + i as u32 * 4;
-                    let rect = row(i);
-                    v.panel(
-                        id,
-                        rect,
-                        if self.hover == Some(i) {
-                            [166, 222, 250, 255]
-                        } else {
-                            [255, 255, 255, 192]
-                        },
-                    );
-                    let s = &self.data.settings;
-                    let title = {
-                        let key = [
-                            "Text speed",
-                            "Auto speed",
-                            "Music",
-                            "Voice",
-                            "Effects",
-                            "Movies",
-                            "Progressive text",
-                        ][i];
-                        if i < 5 {
-                            let value =
-                                [s.speed, s.auto_speed, s.volume[1], s.volume[3], s.volume[2]][i];
-                            v.panel(id + 2, [420, rect[1] + 32, 490, 12], [130, 160, 195, 255]);
-                            if value > 0 {
-                                v.panel(
-                                    id + 3,
-                                    [420, rect[1] + 32, 490 * value as u32 / 100, 12],
-                                    [7, 105, 183, 255],
-                                );
-                            }
-                            format!("{key}   {value}%")
-                        } else {
-                            let enabled = if i == 5 { s.movies } else { s.progressive };
-                            format!("{key}   {}", if enabled { "ON" } else { "OFF" })
-                        }
-                    };
-                    v.text(id + 1, [42, rect[1] + 23, 750, 44], 25, NAVY, &title);
-                }
-                v.panel(140, [1080, 606, 172, 78], [33, 96, 165, 255]);
-                v.text(141, [1130, 628, 120, 44], 26, WHITE, "Back");
-            }
             Menu::Bonus => {}
-            Menu::Return | Menu::Exit => {
-                v.panel(100, [305, 246, 670, 230], [8, 22, 50, 241]);
-                let prompt = if m == Menu::Return {
-                    if self.gallery.recall.is_some() {
-                        "Return to Scene selection?"
-                    } else {
-                        "Return to title?"
-                    }
-                } else {
-                    "Exit game?"
-                };
-                v.text(101, [360, 287, 596, 62], 28, WHITE, prompt);
-                {
-                    for (id, x, label) in [(102, 400, "Yes"), (104, 660, "No")] {
-                        v.panel(id, [x, 370, 220, 66], [43, 110, 180, 255]);
-                        v.text(id + 1, [x + 80, 389, 125, 40], 26, WHITE, label);
-                    }
-                }
-            }
+            Menu::Settings | Menu::Return | Menu::Exit => self.preferences_view(v, m),
         }
     }
     pub(super) fn draw(&mut self, h: &mut dyn HostServices) -> Result<()> {

@@ -294,6 +294,8 @@ pub(super) struct Data {
     version: u32,
     script: String,
     pub settings: Settings,
+    #[serde(default, skip_serializing_if = "super::options::Speakers::is_default")]
+    pub speakers: super::options::Speakers,
     pub slots: [Option<Receipt>; 8],
     #[serde(default)]
     pub automatic: Vec<Receipt>,
@@ -311,7 +313,8 @@ impl Default for Data {
             profile: spec::PROFILE.into(),
             version: 3,
             script: spec::PATCH.into(),
-            settings: Settings::default(),
+            settings: super::options::defaults(),
+            speakers: Default::default(),
             slots: Default::default(),
             automatic: vec![],
             previews: Default::default(),
@@ -385,6 +388,7 @@ impl Data {
                     )
                 && data.script == spec::PATCH
                 && data.settings.valid()
+                && data.speakers.volume.iter().all(|&v| v <= 100)
                 && data.automatic.len() <= 100
                 && data.automatic.iter().all(|r| data.version >= 2
                     && r.valid()
@@ -449,6 +453,21 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_voice_defaults_and_invalid_mixer_records() -> Result<()> {
+        let mut old = serde_json::to_value(Data::default())?;
+        old.as_object_mut().unwrap().remove("speakers");
+        let data = Data::decode(&serde_json::to_vec(&old)?)?;
+        assert_eq!(
+            data.speakers.volume,
+            [100, 95, 90, 100, 100, 90, 90, 90, 90, 100]
+        );
+        old["speakers"] = serde_json::to_value(&data.speakers)?;
+        old["speakers"]["volume"][9] = serde_json::json!(101);
+        assert!(Data::decode(&serde_json::to_vec(&old)?).is_err());
+        Ok(())
+    }
+
     #[test]
     fn upgrade_and_validate_preview_bank_without_replacing_receipts() -> Result<()> {
         let mut old = serde_json::to_value(Data::default())?;

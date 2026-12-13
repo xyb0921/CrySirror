@@ -10,6 +10,28 @@ fn installed() -> Result<Scripts> {
     Ok(scripts)
 }
 
+fn check_layout(f: &Flow) {
+    // The presenter and the three-entry Log share hard breaks and wrap points.
+    assert!(
+        display::message_rows(&f.text).count() <= 3,
+        "{}:{}",
+        f.module,
+        f.pages
+    );
+    assert!(f.speaker.chars().count() * 26 <= 817);
+    assert!(!f.speaker.contains(['\n', '\u{fffd}']));
+    assert!(!f.text.contains('\u{fffd}'));
+    for (_, label) in &f.choices {
+        assert!(!label.contains(['\n', '\u{fffd}']));
+        assert!(
+            label.chars().count() * 26 <= 858,
+            "{}:{}",
+            f.module,
+            f.pages
+        );
+    }
+}
+
 fn verify(f: &Flow, s: &Scripts) -> Result<()> {
     let rec = Receipt::capture(f)?;
     let bytes = serde_json::to_vec(&rec)?;
@@ -288,6 +310,7 @@ fn installed_endings_progress_and_nested_restore() -> Result<()> {
                     break;
                 }
                 Choice => {
+                    check_layout(&f);
                     let i = f.history.len();
                     assert_eq!(
                         (f.pages, f.vm.label.unwrap(), f.earned.cg.len()),
@@ -308,6 +331,7 @@ fn installed_endings_progress_and_nested_restore() -> Result<()> {
                         "text exceeds message area at {}",
                         f.pages
                     );
+                    check_layout(&f);
                     exit |= f.module == "FK004C.MES";
                     if f.module == "FK028A.MES" {
                         nested += 1;
@@ -386,6 +410,7 @@ fn installed_scenes_return_and_jump_only_in_their_own_session() -> Result<()> {
             let cmd = f.drive(&s)?;
             let reply = match cmd {
                 Message => {
+                    check_layout(&f);
                     assert_eq!(f.module, format!("FK_SCENE_{:02}.MES", id + 1));
                     voices += usize::from(f.voice.is_some());
                     let check = f.pages == 1 || f.pages == expected || (!vo && f.track.is_some());

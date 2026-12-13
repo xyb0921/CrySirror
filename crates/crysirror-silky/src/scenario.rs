@@ -8,6 +8,7 @@ mod collection_view;
 mod credits;
 mod display;
 mod flow;
+mod options;
 mod photo;
 mod presentation;
 mod preview;
@@ -189,6 +190,7 @@ struct Session {
     job: Option<Task<Job>>,
     screen: Screen,
     menu: Option<Menu>,
+    preferences: options::Panel,
     pressed: Option<usize>,
     hover: Option<usize>,
     clock: MessageClock,
@@ -313,6 +315,7 @@ impl Session {
             job: None,
             screen: Screen::Running,
             menu: None,
+            preferences: Default::default(),
             pressed: None,
             hover: None,
             clock: MessageClock::default(),
@@ -493,7 +496,7 @@ impl Session {
             .as_ref()
             .filter(|_| restored)
             .map(|c| c.voice_frame);
-        self.sound.voice_at(
+        self.sound.present_voice(
             h,
             self.client,
             if frame == Some(None) {
@@ -501,8 +504,9 @@ impl Session {
             } else {
                 self.flow.voice.as_deref()
             },
-            &self.data.settings,
+            &self.data,
             frame.flatten(),
+            restored || self.data.settings.stop_voice,
         )
     }
     fn prepare_photos(&mut self, h: &mut dyn HostServices) -> Result<bool> {
@@ -641,7 +645,7 @@ impl Session {
         let c = self.client;
         let now = h.now_ms();
         self.sound.poll(h, c)?;
-        self.sound.update_gains(h, c, &self.data.settings)?;
+        self.sound.update_gains(h, c, &self.data)?;
         if self.capture.is_some() {
             self.poll_capture(h, pool)?;
             return Ok(false);
@@ -659,7 +663,11 @@ impl Session {
         if self.read_only && self.gallery.recall.is_none() && !self.data.has_read(&self.flow) {
             self.skip = false;
         }
-        let fast = self.skip || input.buttons_down & buttons::CTRL != 0;
+        let fast = self.skip
+            || (input.buttons_down & buttons::CTRL != 0
+                && (!self.data.settings.read_only_skip
+                    || self.gallery.recall.is_some()
+                    || self.data.has_read(&self.flow)));
         if self.menu.is_some() {
             self.track_clock = None;
             return self.menu_input(h, pool, input, cancel);
@@ -1022,6 +1030,9 @@ impl VmAdapter for Controller {
         if let Some(s) = &self.active {
             let f = &s.flow;
             data["phase"] = json!(format!("{:?}", s.screen).to_lowercase());
+            data["settings"] = json!(s.data.settings);
+            data["speakers"] = json!(s.data.speakers);
+            data["hidden"] = json!(s.hidden);
             data["log"] = s.log.summary();
             data["collection"] = s.gallery.summary();
             data["progress"] = json!(s.data.progress.summary());
