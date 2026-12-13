@@ -18,7 +18,7 @@ fn toolbar(id: usize) -> [u32; 4] {
 fn row(i: usize) -> [u32; 4] {
     [18, 82 + 82 * i as u32, 948, 78]
 }
-fn draw_photo(v: &mut View, id: u32, photo: &flow::Picture) {
+fn draw_photo(v: &mut View, id: u32, photo: &flow::Picture, asset: &str) {
     if photo.path.is_empty() {
         return;
     }
@@ -28,14 +28,8 @@ fn draw_photo(v: &mut View, id: u32, photo: &flow::Picture) {
     let [x, y] = photo.offset;
     let z = photo.zoom as f32 / 100.;
     let [w, h] = CANVAS.map(|v| v as f32);
-    let rect = json!([x, y, w * z, h * z]);
-    let item = v.layer(id, FULL, json!({"kind":"image","asset":photo.path}), None);
-    item["layer"]["rect"] = rect.clone();
-    if let Some(face) = &photo.overlay {
-        let layer = &mut v.layer(id + 1, FULL, json!({"kind":"image","asset":face}), None)["layer"];
-        layer["rect"] = rect;
-        layer["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
-    }
+    let item = v.layer(id, FULL, json!({"kind":"image","asset":asset}), None);
+    item["layer"]["rect"] = json!([x, y, w * z, h * z]);
 }
 #[test]
 fn translated_double_size_background_clips_at_canvas_not_uv() {
@@ -46,11 +40,11 @@ fn translated_double_size_background_clips_at_canvas_not_uv() {
         zoom: 200,
         overlay: Some("b".into()),
     };
-    draw_photo(&mut v, 4, &picture);
-    for id in [4, 5] {
-        assert_eq!(v.0[&id]["layer"]["rect"], json!([0, -700, 2560., 1440.]));
-        assert!(v.0[&id]["layer"]["uv"].is_null());
-    }
+    draw_photo(&mut v, 4, &picture, "composite");
+    assert_eq!(v.0.len(), 1);
+    assert_eq!(v.0[&4]["layer"]["paint"]["asset"], "composite");
+    assert_eq!(v.0[&4]["layer"]["rect"], json!([0, -700, 2560., 1440.]));
+    assert!(v.0[&4]["layer"]["uv"].is_null());
 }
 fn option_rect(index: usize) -> [u32; 4] {
     [151, 164 + 84 * index as u32, 978, 72]
@@ -517,19 +511,17 @@ impl Session {
         if let Some(Wait::Blend(t) | Wait::Surface(t)) = self.wait.as_ref()
             && let Some(old) = &self.flow.previous
         {
-            draw_photo(&mut v, 2, old);
-            draw_photo(&mut v, 4, &self.flow.bg);
-            for id in [4, 5] {
-                if let Some(op) = v.0.get_mut(&id) {
-                    if let Some(rule) = t.rule {
-                        op["layer"]["filter"] = json!({"mask":{"asset":self.rules[&rule],"channel":"red","scale":-1.0,"offset":t.offset()}})
-                    } else {
-                        op["layer"]["opacity"] = json!(t.opacity())
-                    }
+            draw_photo(&mut v, 2, old, self.photos.asset(old)?);
+            draw_photo(&mut v, 4, &self.flow.bg, self.photos.asset(&self.flow.bg)?);
+            if let Some(op) = v.0.get_mut(&4) {
+                if let Some(rule) = t.rule {
+                    op["layer"]["filter"] = json!({"mask":{"asset":self.rules[&rule],"channel":"red","scale":-1.0,"offset":t.offset()}})
+                } else {
+                    op["layer"]["opacity"] = json!(t.opacity())
                 }
             }
         } else {
-            draw_photo(&mut v, 4, &self.flow.bg);
+            draw_photo(&mut v, 4, &self.flow.bg, self.photos.asset(&self.flow.bg)?);
         }
         if (self.screen == Screen::Movie || self.flow.looping.is_some())
             && let Some(surface) = &self.surface

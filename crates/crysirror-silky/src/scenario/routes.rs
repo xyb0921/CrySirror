@@ -70,6 +70,12 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                             assert_eq!(f.module, "FK002.MES");
                             assert!(!f.white);
                         }
+                        if f.pages == 289 {
+                            assert_eq!((f.module.as_str(), f.vm.label), ("FK002.MES", Some(155)));
+                            assert!(f.bg.path.ends_with("/EV001.AKB"));
+                            assert!(f.bg.overlay.as_deref().unwrap().ends_with("/EV001_H02.AKB"));
+                            verify(&f, &s)?;
+                        }
                         if f.pages == 316 {
                             assert_eq!(f.module, "FK003.MES");
                         }

@@ -2,6 +2,7 @@
 mod checkpoint;
 mod display;
 mod flow;
+mod photo;
 mod presentation;
 #[cfg(test)]
 mod routes;
@@ -117,11 +118,15 @@ impl Transition {
         }))
     }
 }
+struct Restore {
+    flow: Box<Flow>,
+    reader: Option<Arc<dyn AssetReader>>,
+}
 enum Job {
     Open(Arc<dyn AssetReader>),
     Stored(Box<Data>),
     Archived(Box<Data>),
-    Loaded(Box<Flow>, Option<Arc<dyn AssetReader>>),
+    Loaded(Restore),
 }
 pub(super) struct Controller {
     client: ClientId,
@@ -139,6 +144,8 @@ struct Session {
     data: Data,
     sound: Sound,
     flow: Flow,
+    photos: photo::Photos,
+    restoring: Option<Restore>,
     wait: Option<Wait>,
     job: Option<Task<Job>>,
     screen: Screen,
@@ -210,10 +217,15 @@ impl Controller {
                 SessionSeedState::Cancelled => bail!("MES seed cancelled"),
             }
         }
-        if session.tick(h, &self.pool, input)? {
+        // Keep the previous presentation until both surfaces of a transition
+        // are ready. Do not advance the script, wait or tween during preparation.
+        if !session.photos.pending() && session.tick(h, &self.pool, input)? {
             return Ok(VmYield::Halted);
         }
-        session.draw(h)?;
+        if session.prepare_photos(h)? {
+            session.draw(h)?;
+            session.photos.retire(h, c, &session.flow)?;
+        }
         Ok(VmYield::WaitUntil(now.saturating_add(16)))
     }
 }
@@ -237,6 +249,8 @@ impl Session {
             scripts: a.scripts,
             buttons: a.buttons,
             rules,
+            photos: photo::Photos::default(),
+            restoring: None,
             flow: Flow::new(0, a.data.settings.movies),
             data: a.data,
             sound,
@@ -336,7 +350,10 @@ impl Session {
                 .as_deref()
                 .map(|p| crate::play::room_movie::open(storage.as_ref(), p))
                 .transpose()?;
-            Ok(Job::Loaded(Box::new(flow), reader))
+            Ok(Job::Loaded(Restore {
+                flow: Box::new(flow),
+                reader,
+            }))
         })?);
         Ok(())
     }
@@ -391,6 +408,57 @@ impl Session {
             frame.flatten(),
         )
     }
+    fn prepare_photos(&mut self, h: &mut dyn HostServices) -> Result<bool> {
+        let target = self.restoring.as_ref().map_or(&self.flow, |r| &*r.flow);
+        match self.photos.prepare(h, self.client, target) {
+            Ok(false) => return Ok(false),
+            Err(e) if self.restoring.is_some() => {
+                self.restoring = None;
+                self.notice = format!("Save/load failed: {e}");
+                self.notice_time = h.now_ms();
+                return Ok(true);
+            }
+            Err(e) => return Err(e),
+            Ok(true) => {}
+        }
+        if let Some(Restore { flow, reader }) = self.restoring.take() {
+            self.archive_page = None;
+            self.menu = None;
+            self.auto = false;
+            self.skip = false;
+            self.hidden = false;
+            self.silence(h)?;
+            if let Some(reader) = reader {
+                let path = h.media_reader(
+                    self.client,
+                    0,
+                    reader,
+                    MediaSourceOptions {
+                        looping: true,
+                        audio: false,
+                        gain: 1.,
+                    },
+                )?;
+                self.surface = Some(path.relative().to_owned());
+            }
+            if let Some(track) = &flow.music {
+                self.sound.play_music_member(h, self.client, track)?;
+            }
+            self.flow = *flow;
+            self.snow = None;
+            if self.flow.archiving {
+                self.flow.reply(None)?;
+                self.screen = Screen::Running;
+                self.pressed = None;
+                self.hover = None;
+            } else {
+                self.message(h, true)?;
+            }
+            self.notice_time = h.now_ms();
+            self.notice = "Loaded".into();
+        }
+        Ok(true)
+    }
     fn poll_task(&mut self, h: &mut dyn HostServices) -> Result<()> {
         let Some(task) = &mut self.job else {
             return Ok(());
@@ -415,6 +483,10 @@ impl Session {
             if self.flow.archiving {
                 self.flow.reply(None)?;
             }
+            return Ok(());
+        }
+        if let Job::Loaded(restore) = done {
+            self.restoring = Some(restore);
             return Ok(());
         }
         self.archive_page = None;
@@ -446,36 +518,7 @@ impl Session {
                 self.data = *data;
                 self.notice = "Saved".into();
             }
-            Job::Loaded(flow, reader) => {
-                self.silence(h)?;
-                if let Some(reader) = reader {
-                    let path = h.media_reader(
-                        self.client,
-                        0,
-                        reader,
-                        MediaSourceOptions {
-                            looping: true,
-                            audio: false,
-                            gain: 1.,
-                        },
-                    )?;
-                    self.surface = Some(path.relative().to_owned());
-                }
-                if let Some(track) = &flow.music {
-                    self.sound.play_music_member(h, self.client, track)?;
-                }
-                self.flow = *flow;
-                self.snow = None;
-                if self.flow.archiving {
-                    self.flow.reply(None)?;
-                    self.screen = Screen::Running;
-                    self.pressed = None;
-                    self.hover = None;
-                } else {
-                    self.message(h, true)?;
-                }
-                self.notice = "Loaded".into();
-            }
+            Job::Loaded(_) => unreachable!(),
         }
         Ok(())
     }
@@ -792,7 +835,10 @@ impl VmAdapter for Controller {
     fn preparation_pending(&self) -> bool {
         self.active.is_none()
             || self.seed.is_some()
-            || self.active.as_ref().is_some_and(|s| s.job.is_some())
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|s| s.job.is_some() || s.photos.pending())
     }
     fn step(
         &mut self,

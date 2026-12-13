@@ -46,7 +46,7 @@ impl Session {
     pub(super) fn stage(&mut self, v: &mut View) -> Result<()> {
         let flow = &self.flow;
         if let Some([x, y]) = flow.shift {
-            v.screen_shift(&flow.bg.path, x, y);
+            v.screen_shift(self.photos.asset(&flow.bg)?, x, y);
             for id in [655, 656] {
                 v.0.get_mut(&id).unwrap()["layer"]["order"] = json!([7, id]);
             }
@@ -126,7 +126,7 @@ impl Session {
                         batch(
                             v,
                             25,
-                            &flow.bg.path,
+                            self.photos.asset(&flow.bg)?,
                             [1280, 720],
                             &[sprite([640., 360.], z, spin_angle(t.step, *reveal))],
                         )?;
