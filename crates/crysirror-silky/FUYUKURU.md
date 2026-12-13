@@ -53,17 +53,44 @@ Incompatible branch rows are pruned. A cold dialogue restore publishes one
 row, a cold choice restore none. The detached verifier never populates the
 Log. Kimaten shares the line payload while retaining its own rewind budget.
 
-The reviewed 44-module set includes START, MAIN, LIBLARY and 41 FK members.
+The 44 main-flow members are START, MAIN, LIBLARY and 41 FK scripts.
 FK005 uses two independent difference slots. Nonempty slots in display
 order identify the published PE catalogue variant. Mode 1 uses source alpha.
 The permanent bank records 520 CG keys and the menu, music and scene banks
 at 3001, 3051 and 3101. Merge monotonically before MAIN clears volatile bytes.
 Store progress and deeper read frontiers in a separate per-profile file on
 save, chapter, choice, title and in-game exit. Loading an older receipt cannot
-downgrade unlocks. Gallery counters are exposed, playback is still pending.
+downgrade unlocks.
 
 With movies enabled FK035 joins three VSD plays. The alternate path has
 still cards and the timed 29/990 horizontal staff presentation. A title
 return alone is insufficient evidence of completion. The final music
 bit 3073 and the last CG variants distinguish the full path in the reviewed
 runs. No original executable code, saves or assets ship with the adapter.
+
+## Collections
+
+The other 11 verified members are OMAKE, SCMODE and FK_SCENE_01 through
+FK_SCENE_09. MAIN accepts 257 through 259. OMAKE suspends on 29/30,
+29/31 or 29/32. The three selectors share navigation and support direct
+category changes. Cancelling with -1 lets MAIN reopen its category row.
+The reviewed routes do not call FLAGINI. It is not a progress initializer
+for this profile.
+
+- CG uses the verified PE key order, 80 group boundaries, and 9 cells
+  per sheet. Indices are grants, even when composites are visually equal.
+  Use the same difference layers and source key as the message renderer.
+  Full-view navigation skips locked items and crosses group boundaries.
+- Scene replies with a zero-based selection. A separate run from START
+  reaches the scene selector, then OMAKE calls SCMODE and the scene.
+  Suspend the outer selector and Log. On return or confirmed Escape,
+  retire scene audio and discard private history. Scene JUMP replays
+  the same selector and verifies the wait digest. No story save,
+  rolling checkpoint, read frontier or collection grant comes from recall.
+- Music uses eight visible rows of the installed 23-track list. A second
+  activation stops the preview. The shared voice-independent music lane
+  respects WAVE loop points and the configured BGM gain. Leaving Music
+  retires the preview. Audition never grants a track.
+
+This contract covers the reviewed retail paths. Trial scripts, samples,
+and binary exchange with the original save files are outside its scope.

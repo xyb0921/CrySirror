@@ -183,14 +183,25 @@ impl Session {
             return Ok(false);
         }
         if menu == Menu::Bonus {
-            self.hover = self.buttons[profile::BUTTONS..]
-                .iter()
-                .position(|b| b.contains(input.pointer_x, input.pointer_y));
-            if cancel || (click && self.hover == Some(3)) {
+            let pos = [input.pointer_x, input.pointer_y];
+            let keys = input.buttons_pressed;
+            if click || self.gallery.title_pointer != Some(pos) {
+                self.gallery.title_pointer = Some(pos);
+                self.hover = self.buttons[profile::BUTTONS..]
+                    .iter()
+                    .position(|b| b.contains(pos[0], pos[1]));
+            }
+            if !click && keys & buttons::LEFT != 0 {
+                self.hover = Some(self.hover.unwrap_or(4).saturating_sub(1));
+            } else if !click && keys & buttons::RIGHT != 0 {
+                self.hover = Some(self.hover.map_or(0, |n| (n + 1).min(3)));
+            }
+            let select = click || keys & (buttons::ENTER | buttons::SPACE) != 0;
+            if cancel || (select && self.hover == Some(3)) {
                 self.menu = None;
                 self.notice.clear();
-            } else if click && self.hover.is_some() {
-                self.notice = self.data.progress.summary();
+            } else if select && let Some(tab @ 0..=2) = self.hover {
+                self.enter_bonus(tab)?;
             }
             return Ok(false);
         }
@@ -226,7 +237,9 @@ impl Session {
             }
             Menu::Exit | Menu::Return => {
                 if inside(input, [400, 370, 220, 66]) {
-                    if menu == Menu::Exit {
+                    if menu == Menu::Return && self.gallery.recall.is_some() {
+                        self.finish_recall(h, false)?;
+                    } else if menu == Menu::Exit {
                         self.write(h, pool, self.data.clone(), Write::Exit)?;
                     } else {
                         self.store(h, pool, None)?;
@@ -257,6 +270,16 @@ impl Session {
         if pressed != 0 {
             self.notice.clear();
         }
+        let recall = self.gallery.recall.is_some();
+        if recall && pressed & buttons::ESCAPE != 0 {
+            self.menu = Some(Menu::Return);
+            self.skip = false;
+            self.auto = false;
+            return Ok(true);
+        }
+        if recall && pressed & (buttons::F5 | buttons::F9) != 0 {
+            return Ok(true);
+        }
         if pressed & buttons::F5 != 0 {
             self.store(h, pool, Some(7))?;
             return Ok(true);
@@ -284,6 +307,7 @@ impl Session {
             self.auto = false;
             self.read_only = id == 8;
             match id {
+                0..=3 | 11 if recall => {}
                 0..=3 => self.slot_button(h, pool, id)?,
                 4 => self.sound.voice(
                     h,
@@ -293,7 +317,7 @@ impl Session {
                 )?,
                 6 => self.open_log(),
                 7 => self.auto = !was_auto,
-                8 if self.data.has_read(&self.flow) => self.skip = !was_skip,
+                8 if recall || self.data.has_read(&self.flow) => self.skip = !was_skip,
                 9 => self.skip = !was_skip,
                 10 => self.menu = Some(Menu::Settings),
                 11 => self.menu = Some(Menu::Return),
@@ -331,7 +355,9 @@ impl Session {
         if !advance && !auto && !fast {
             return Ok(true);
         }
-        self.data.mark_read(&self.flow);
+        if !recall {
+            self.data.mark_read(&self.flow);
+        }
         self.flow.turn(&self.scripts)?;
         self.screen = Screen::Running;
         self.notice.clear();
@@ -364,6 +390,11 @@ impl Session {
                     || (id == 7 && self.auto)
                     || (id == if self.read_only { 8 } else { 9 } && self.skip),
             ) as u32;
+            let focus = if self.gallery.recall.is_some() && matches!(id, 0..=3 | 11) {
+                3
+            } else {
+                focus
+            };
             let src = match id {
                 13 => [696, 569 + 43 * focus],
                 14 => [737, 440 + 42 * focus],
@@ -457,7 +488,11 @@ impl Session {
             Menu::Return | Menu::Exit => {
                 v.panel(100, [305, 246, 670, 230], [8, 22, 50, 241]);
                 let prompt = if m == Menu::Return {
-                    "Return to title?"
+                    if self.gallery.recall.is_some() {
+                        "Return to Scene selection?"
+                    } else {
+                        "Return to title?"
+                    }
                 } else {
                     "Exit game?"
                 };
@@ -546,6 +581,15 @@ impl Session {
             op["layer"]["order"] = json!([29, 0])
         }
         match self.screen {
+            Screen::Collection => {
+                v.0.clear();
+                self.gallery.draw(
+                    &mut v,
+                    &self.data,
+                    h.now_ms(),
+                    self.photos.asset(&self.flow.bg)?,
+                );
+            }
             Screen::Title => {
                 if let Some(path) = &self.flow.title_alt {
                     v.pic(11, FULL, path)

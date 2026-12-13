@@ -141,9 +141,23 @@ impl Receipt {
         Ok(result)
     }
     pub fn restore(&self, scripts: &Scripts) -> Result<Flow> {
+        self.restore_in(scripts, None)
+    }
+    // The current session, never a save file, supplies the recall identity.
+    pub(super) fn restore_in(&self, scripts: &Scripts, scene: Option<u8>) -> Result<Flow> {
         ensure!(self.valid(), "invalid checkpoint");
+        if let Some(id) = scene {
+            ensure!(
+                id < 9
+                    && self
+                        .route
+                        .as_ref()
+                        .is_some_and(|r| r.module == format!("FK_SCENE_{:02}.MES", id + 1)),
+                "wrong recall"
+            );
+        }
         let legacy = self.route.is_none();
-        let flow = self.replay(scripts, legacy)?;
+        let flow = self.replay(scripts, legacy, scene)?;
         ensure!(
             Self::capture(&flow)? == *self,
             "checkpoint does not match script and input history"
@@ -151,12 +165,16 @@ impl Receipt {
         // Verify old bytes using the old presenter first. Re-evaluate the
         // very same wait with the independent voice latch when upgrading.
         if legacy {
-            return self.replay(scripts, false);
+            return self.replay(scripts, false, None);
         }
         Ok(flow)
     }
-    fn replay(&self, scripts: &Scripts, legacy: bool) -> Result<Flow> {
-        let mut flow = Flow::new(self.seed, self.movies);
+    fn replay(&self, scripts: &Scripts, legacy: bool, scene: Option<u8>) -> Result<Flow> {
+        let mut flow = if let Some(id) = scene {
+            Flow::recall(scripts, self.seed, self.movies, id)?
+        } else {
+            Flow::new(self.seed, self.movies)
+        };
         flow.legacy = legacy;
         let mut started = false;
         let target = match &self.route {
@@ -215,7 +233,7 @@ impl Receipt {
                     started = true;
                     Some(1)
                 }
-                Command::Title => break,
+                Command::Title | Command::Gallery(_) => break,
                 Command::Staff => bail!("past final staff presentation"),
                 Command::VoiceBusy
                 | Command::EffectBusy(_)
@@ -343,6 +361,14 @@ impl Data {
     }
     fn decode(bytes: &[u8]) -> Result<Self> {
         let mut data: Self = serde_json::from_slice(bytes)?;
+        ensure!(
+            data.slots.iter().flatten().chain(&data.automatic).all(|r| r
+                .route
+                .as_ref()
+                .is_none_or(|v| !v.module.starts_with("FK_SCENE_")
+                    && !matches!(v.module.as_str(), "OMAKE.MES" | "SCMODE.MES"))),
+            "collection cannot be a main story save"
+        );
         ensure!(
             data.profile == spec::PROFILE
                 && matches!(data.version, 1..=3)

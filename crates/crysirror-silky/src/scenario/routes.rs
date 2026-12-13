@@ -45,6 +45,7 @@ fn installed_branch_waits_and_cold_restore() -> Result<()> {
                     order.push(f.module.clone());
                 }
                 let reply = match event {
+                    Gallery(_) => bail!("story entered collection"),
                     Title if f.pages == 0 => Some(1),
                     Title => {
                         assert_eq!(branch, 2);
@@ -267,6 +268,7 @@ fn installed_endings_progress_and_nested_restore() -> Result<()> {
                 )
             })?;
             let answer = match event {
+                Gallery(_) => bail!("story entered collection"),
                 Title if f.pages == 0 => Some(1),
                 Title => {
                     assert_eq!(f.module, "MAIN.MES");
@@ -364,6 +366,72 @@ fn installed_endings_progress_and_nested_restore() -> Result<()> {
             f.reply(answer)?;
         }
         assert!(finished && ack.is_none());
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "requires the external reviewed Fuyukuru 1.01 script and VO corpus"]
+fn installed_scenes_return_and_jump_only_in_their_own_session() -> Result<()> {
+    let s = installed()?;
+    for (id, expected) in [571, 850, 1145, 1162, 969, 987, 696, 805, 554]
+        .into_iter()
+        .enumerate()
+    {
+        let mut f = Flow::recall(&s, 5489, true, id as u8)?;
+        let mut back = false;
+        let mut voices = 0;
+        let mut vo = false;
+        for _ in 0..6000 {
+            use Command::*;
+            let cmd = f.drive(&s)?;
+            let reply = match cmd {
+                Message => {
+                    assert_eq!(f.module, format!("FK_SCENE_{:02}.MES", id + 1));
+                    voices += usize::from(f.voice.is_some());
+                    let check = f.pages == 1 || f.pages == expected || (!vo && f.track.is_some());
+                    vo |= f.track.is_some();
+                    if check {
+                        let r = Receipt::capture(&f)?;
+                        let restored = r.restore_in(&s, Some(id as u8))?;
+                        assert_eq!(serde_json::to_vec(&restored)?, serde_json::to_vec(&f)?);
+                        assert!(r.restore_in(&s, Some((id as u8 + 1) % 9)).is_err());
+                        assert!(r.restore(&s).is_err());
+                    }
+                    f.turn(&s)?;
+                    continue;
+                }
+                Gallery(1) => {
+                    assert_eq!(f.module, "OMAKE.MES");
+                    assert_eq!(f.pages, expected);
+                    assert!(f.history.is_empty());
+                    back = true;
+                    break;
+                }
+                VoiceBusy | Poll(_) | MusicBusy | EffectBusy(_) => Some(0),
+                Cover { reveal, .. } => {
+                    f.covered = !reveal;
+                    None
+                }
+                Blend(_) => {
+                    f.previous = None;
+                    None
+                }
+                Join(_) => {
+                    f.finish_join()?;
+                    None
+                }
+                Surface(..) => {
+                    f.finish_surface()?;
+                    None
+                }
+                Frame | Delay(_) | Music(_) | Fade(..) | StopAux(..) | Effect(..) | Close
+                | FadeIn(..) | Pulse | Impact | Slash(_) | Flash(..) => None,
+                other => bail!("unexpected scene {} command {other:?}", id + 1),
+            };
+            f.reply(reply)?;
+        }
+        assert!(back && voices > 0);
+        assert_eq!(vo, id == 3);
     }
     Ok(())
 }
