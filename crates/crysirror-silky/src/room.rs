@@ -27,7 +27,7 @@ pub(crate) mod canvas_effect;
 pub(crate) mod floating_lights;
 pub(crate) mod impact;
 pub(crate) mod text_effect;
-pub(crate) use surface::{read_rule, RuleMask};
+pub(crate) use surface::{read_rule, RuleMask, SurfaceTween};
 mod voice;
 pub(crate) use highlight::ActiveHighlight;
 pub(crate) use voice::VoiceTrack;

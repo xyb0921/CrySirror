@@ -268,6 +268,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the external Kimaten script catalog"]
+    fn installed_original_layout_checks_the_whole_catalog() -> Result<()> {
+        let mut checked = 0;
+        for entry in std::fs::read_dir(std::env::var("KIMATEN_SCENE_SCRIPTS")?)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_ascii_uppercase();
+            if name.ends_with(".MES") || name.ends_with(".LIB") {
+                Module::parse(&name, std::fs::read(entry.path())?)?;
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 67);
+        Ok(())
+    }
+
+    #[test]
     fn installed_story_and_library_validate_when_available() {
         let Some(dir) = std::env::var_os("KIMATEN_SCENE_SCRIPTS") else {
             return;

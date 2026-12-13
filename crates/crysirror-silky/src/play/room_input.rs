@@ -1,7 +1,7 @@
 use super::*;
 use crate::room::Wait;
 
-pub(super) fn polled_button_down(key: u16, down: u64) -> Result<bool> {
+pub(crate) fn polled_button_down(key: u16, down: u64) -> Result<bool> {
     let mask = match key {
         0x100 => buttons::ENTER | buttons::MOUSE_LEFT,
         0x101 => buttons::ESCAPE | buttons::DELETE | buttons::MOUSE_RIGHT,

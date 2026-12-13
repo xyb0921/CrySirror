@@ -81,6 +81,12 @@ fn voice_actor(key: u8) -> usize {
 pub(crate) fn music_loops(storage: &dyn crysirror_core::service::ClientStorage)
     -> Result<std::collections::BTreeMap<String, crysirror_resource::WaveLoop>>
 {
+    member_loops(storage, "KIMA_")
+}
+
+pub(crate) fn member_loops(storage: &dyn crysirror_core::service::ClientStorage, prefix: &str)
+    -> Result<std::collections::BTreeMap<String, crysirror_resource::WaveLoop>>
+{
     let mut loops = std::collections::BTreeMap::new();
     let members = match storage.list(Mount::Asset, "silky/music") {
         Ok(members) => members,
@@ -89,7 +95,7 @@ pub(crate) fn music_loops(storage: &dyn crysirror_core::service::ClientStorage)
     };
     for name in members {
         let member = name.to_ascii_uppercase();
-        if !member.starts_with("KIMA_") || !member.ends_with(".WAV") { continue; }
+        if !member.starts_with(prefix) || !member.ends_with(".WAV") { continue; }
         let path = VfsPath::new(Mount::Asset, &format!("silky/music/{name}"))?;
         let reader = storage.open_asset(&path)?;
         if let Some(range) = crysirror_resource::wave_forward_loop(reader.as_ref())? {
@@ -100,6 +106,10 @@ pub(crate) fn music_loops(storage: &dyn crysirror_core::service::ClientStorage)
 }
 
 impl Sound {
+    pub(crate) fn play_music_member(&mut self, host: &mut dyn HostServices, client: ClientId, member: &str) -> Result<()> {
+        crate::profile::check_asset(member, "music", ".WAV")?;
+        self.start(host, client, 0, member, true, None)
+    }
     fn retire(
         &mut self,
         host: &mut dyn HostServices,
@@ -278,7 +288,7 @@ impl Sound {
         Ok(())
     }
 
-    fn fade_channel(
+    pub(crate) fn fade_channel(
         &mut self, host: &mut dyn HostServices, client: ClientId, channel: usize, steps: u32,
     ) -> Result<()> {
         self.retire(host, client, channel)?;
@@ -312,7 +322,7 @@ impl Sound {
     pub(super) fn room_effect_busy(&self, host: &mut dyn HostServices, client: ClientId, lane: u8) -> Result<bool> {
         self.channel_busy(host, client, 2 + usize::from(lane))
     }
-    fn channel_busy(&self, host: &mut dyn HostServices, client: ClientId, channel: usize) -> Result<bool> {
+    pub(crate) fn channel_busy(&self, host: &mut dyn HostServices, client: ClientId, channel: usize) -> Result<bool> {
         Ok(self.pending[channel].is_some()
             || host
                 .audio_info(client, channel as u32)?

@@ -17,7 +17,7 @@ pub(crate) struct SurfaceTween {
 }
 
 impl SurfaceTween {
-    fn new(rule: Option<u16>, steps: u32) -> Self {
+    pub(crate) fn new(rule: Option<u16>, steps: u32) -> Self {
         Self {
             rule,
             steps,

@@ -79,6 +79,13 @@ pub(crate) struct Library {
 }
 
 impl Library {
+    pub(crate) fn unregistered() -> Self {
+        Self {
+            module: Module::parse("<unregistered>", vec![0; 9]).expect("empty module"),
+            functions: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn load(module: Module) -> Result<Self> {
         let mut functions = BTreeMap::new();
         let mut pc = 0;
@@ -132,6 +139,16 @@ pub(crate) struct Variables {
 }
 
 impl Variables {
+    pub(crate) fn clear_bytes(&mut self, start: usize, count: usize) -> Result<()> {
+        let end = start.checked_add(count).filter(|end| *end <= MAX_SLOT)
+            .context("invalid byte clear range")?;
+        self.bytes.retain(|i, _| !(start..end).contains(i));
+        Ok(())
+    }
+
+    pub(crate) fn clear_secondary(&mut self) {
+        self.values[1].clear();
+    }
     pub(crate) fn clear_record_group(&mut self, group: u16) {
         self.records.retain(|key, _| key >> 16 != u32::from(group));
     }
@@ -212,6 +229,11 @@ mod scenarios;
 use scenarios::Caller;
 
 impl Machine {
+    pub(crate) fn bootstrap(seed: u32) -> Self {
+        let mut vm = Self::new(0);
+        vm.random_seed = Some(seed);
+        vm
+    }
     /// Bound diagnostics even for an untrusted script that fills every stack slot.
     pub(crate) fn context(&self) -> serde_json::Value {
         use serde_json::json;
