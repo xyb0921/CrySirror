@@ -4,8 +4,10 @@ mod display;
 mod flow;
 mod photo;
 mod presentation;
+mod preview;
 #[cfg(test)]
 mod routes;
+mod slots;
 mod snow;
 mod stage;
 use super::{
@@ -30,6 +32,7 @@ use std::{collections::BTreeMap, sync::Arc};
 struct Assets {
     scripts: Arc<Scripts>,
     buttons: Vec<profile::Button>,
+    slot_areas: Vec<profile::Area>,
     rules: BTreeMap<u16, Arc<crysirror_core::image_processing::RgbaImage>>,
     loops: BTreeMap<String, crysirror_resource::WaveLoop>,
     data: Data,
@@ -60,7 +63,16 @@ impl Assets {
             profile::dimensions(s, "silky/layer/MESSAGE_P.AKB")? == [1480, 920],
             "message atlas"
         );
+        ensure!(
+            profile::dimensions(s, "silky/layer/SAVELOAD_P.AKB")? == [2300, 920],
+            "save atlas"
+        );
         Ok(Self {
+            slot_areas: profile::areas(
+                s,
+                "SAVELOAD",
+                "5e93e1e7190b283a32c8822ee1db9decb291a2e201a0ddcd055168eb321a1f3a",
+            )?,
             scripts: Arc::new(scripts),
             buttons,
             rules,
@@ -122,9 +134,15 @@ struct Restore {
     flow: Box<Flow>,
     reader: Option<Arc<dyn AssetReader>>,
 }
+#[derive(Clone, Copy)]
+enum Write {
+    Settings,
+    Slot(usize),
+    Rolling,
+}
 enum Job {
     Open(Arc<dyn AssetReader>),
-    Stored(Box<Data>),
+    Stored(Box<Data>, Write),
     Archived(Box<Data>),
     Loaded(Restore),
 }
@@ -140,6 +158,7 @@ struct Session {
     client: ClientId,
     scripts: Arc<Scripts>,
     buttons: Vec<profile::Button>,
+    slot_areas: Vec<profile::Area>,
     rules: BTreeMap<u16, String>,
     data: Data,
     sound: Sound,
@@ -166,7 +185,10 @@ struct Session {
     pointed: Option<usize>,
     focus: Option<usize>,
     new_game: bool,
-    archive_page: Option<usize>,
+    bank: slots::Bank,
+    capture: Option<Box<preview::Capture>>,
+    thumbnails: [Option<String>; 8],
+    overwrite: Option<usize>,
     last: BTreeMap<u32, Value>,
     notice: String,
     notice_time: u64,
@@ -223,7 +245,14 @@ impl Controller {
             return Ok(VmYield::Halted);
         }
         if session.prepare_photos(h)? {
+            let slots = matches!(session.menu, Some(Menu::Load | Menu::Save));
+            if slots {
+                session.sync_previews(h)?;
+            }
             session.draw(h)?;
+            if !slots {
+                session.sync_previews(h)?;
+            }
             session.photos.retire(h, c, &session.flow)?;
         }
         Ok(VmYield::WaitUntil(now.saturating_add(16)))
@@ -248,6 +277,7 @@ impl Session {
             client,
             scripts: a.scripts,
             buttons: a.buttons,
+            slot_areas: a.slot_areas,
             rules,
             photos: photo::Photos::default(),
             restoring: None,
@@ -273,13 +303,24 @@ impl Session {
             pointed: None,
             focus: None,
             new_game: false,
-            archive_page: None,
+            bank: Default::default(),
+            capture: None,
+            thumbnails: Default::default(),
+            overwrite: None,
             snow: None,
             last: BTreeMap::new(),
             notice: String::new(),
             notice_time: 0,
             restored: false,
         })
+    }
+    fn record_voice(&mut self, h: &mut dyn HostServices) -> Result<()> {
+        if let Some(cur) = &mut self.flow.track
+            && let Some(info) = h.audio_info(self.client, 1)?
+        {
+            cur.voice_frame = info.source_playing.then_some(info.position_frames);
+        }
+        Ok(())
     }
     fn store(
         &mut self,
@@ -294,37 +335,37 @@ impl Session {
                     && i < candidate.slots.len(),
                 "invalid save request"
             );
-            if let Some(cur) = &mut self.flow.track
-                && let Some(info) = h.audio_info(self.client, 1)?
-            {
-                cur.voice_frame = info.source_playing.then_some(info.position_frames);
+            if self.menu.is_none() {
+                self.record_voice(h)?;
             }
             candidate.slots[i] = Some(Receipt::capture(&self.flow)?);
             candidate.last = Some(i);
+            self.capture = Some(Box::new(preview::Capture::begin(h, self, candidate, i)));
+            return Ok(());
         }
-        self.write(h, pool, candidate, false)
+        self.write(h, pool, candidate, Write::Settings)
     }
     fn archive(&mut self, h: &mut dyn HostServices, pool: &TaskPool) -> Result<()> {
         let mut candidate = self.data.clone();
         candidate.rotate(&self.flow)?;
-        self.write(h, pool, candidate, true)
+        self.write(h, pool, candidate, Write::Rolling)
     }
     fn write(
         &mut self,
         h: &mut dyn HostServices,
         pool: &TaskPool,
         candidate: Data,
-        rolling: bool,
+        write: Write,
     ) -> Result<()> {
         let storage = h.storage(self.client)?;
         self.job = Some(pool.spawn(move |cancel| {
             cancel.check()?;
             candidate.store(storage.as_ref())?;
             let data = Box::new(candidate);
-            Ok(if rolling {
+            Ok(if matches!(write, Write::Rolling) {
                 Job::Archived(data)
             } else {
-                Job::Stored(data)
+                Job::Stored(data, write)
             })
         })?);
         Ok(())
@@ -336,7 +377,13 @@ impl Session {
             self.data.slots.get(slot).cloned().flatten()
         };
         let Some(rec) = rec else {
-            self.notice = "Empty slot".into();
+            self.notice_time = h.now_ms();
+            self.notice = if slot == 7 {
+                "No quick save yet. Use F5 to save."
+            } else {
+                "Empty slot"
+            }
+            .into();
             return Ok(());
         };
         let scripts = self.scripts.clone();
@@ -422,7 +469,8 @@ impl Session {
             Ok(true) => {}
         }
         if let Some(Restore { flow, reader }) = self.restoring.take() {
-            self.archive_page = None;
+            self.bank = slots::Bank::Manual;
+            self.overwrite = None;
             self.menu = None;
             self.auto = false;
             self.skip = false;
@@ -489,7 +537,8 @@ impl Session {
             self.restoring = Some(restore);
             return Ok(());
         }
-        self.archive_page = None;
+        self.bank = slots::Bank::Manual;
+        self.overwrite = None;
         self.menu = None;
         if !matches!(done, Job::Open(_)) {
             self.auto = false;
@@ -514,9 +563,14 @@ impl Session {
                 self.flow.reply(None)?;
             }
             Job::Archived(_) => unreachable!(),
-            Job::Stored(data) => {
+            Job::Stored(data, write) => {
                 self.data = *data;
-                self.notice = "Saved".into();
+                self.notice = match write {
+                    Write::Slot(7) => "Quick saved".into(),
+                    Write::Slot(i) => format!("Saved {:03}", i + 1),
+                    Write::Settings => "Saved".into(),
+                    Write::Rolling => unreachable!(),
+                };
             }
             Job::Loaded(_) => unreachable!(),
         }
@@ -532,6 +586,10 @@ impl Session {
         let now = h.now_ms();
         self.sound.poll(h, c)?;
         self.sound.update_gains(h, c, &self.data.settings)?;
+        if self.capture.is_some() {
+            self.poll_capture(h, pool)?;
+            return Ok(false);
+        }
         if self.job.is_some() {
             self.poll_task(h)?;
             return Ok(false);
@@ -582,7 +640,7 @@ impl Session {
                             self.notice = "No previous save".into();
                         }
                     }
-                    Some(2) => self.menu = Some(Menu::Load),
+                    Some(2) => self.open_slots(h, Menu::Load)?,
                     Some(3) => self.menu = Some(Menu::Settings),
                     Some(4) => {
                         self.menu = Some(Menu::Bonus);
@@ -804,7 +862,8 @@ impl Session {
 
     fn restart(&mut self, h: &mut dyn HostServices) -> Result<()> {
         self.wait = None;
-        self.archive_page = None;
+        self.bank = slots::Bank::Manual;
+        self.overwrite = None;
         self.pointed = None;
         self.focus = None;
         self.silence(h)?;
@@ -838,7 +897,7 @@ impl VmAdapter for Controller {
             || self
                 .active
                 .as_ref()
-                .is_some_and(|s| s.job.is_some() || s.photos.pending())
+                .is_some_and(|s| s.job.is_some() || s.capture.is_some() || s.photos.pending())
     }
     fn step(
         &mut self,

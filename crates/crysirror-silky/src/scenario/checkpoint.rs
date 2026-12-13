@@ -12,7 +12,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const LEGACY: &str = "silky-fuyukuru-101-v1.json";
-const FILE: &str = "silky-fuyukuru-101-v2.json";
+const PREVIOUS: &str = "silky-fuyukuru-101-v2.json";
+const FILE: &str = "silky-fuyukuru-101-v3.json";
+// Eight 128x72 RGBA previews as JSON bytes plus the bounded receipt bank.
+const LIMIT: usize = 2 << 20;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Preview {
+    pub caption: String,
+    pub date: String,
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Route {
@@ -240,6 +252,8 @@ pub(super) struct Data {
     pub slots: [Option<Receipt>; 8],
     #[serde(default)]
     pub automatic: Vec<Receipt>,
+    #[serde(default)]
+    pub previews: [Option<Preview>; 8],
     pub last: Option<usize>,
     read: u32,
     #[serde(default)]
@@ -249,11 +263,12 @@ impl Default for Data {
     fn default() -> Self {
         Self {
             profile: spec::PROFILE.into(),
-            version: 2,
+            version: 3,
             script: spec::PATCH.into(),
             settings: Settings::default(),
             slots: Default::default(),
             automatic: vec![],
+            previews: Default::default(),
             last: None,
             read: 0,
             branch_read: [0; 2],
@@ -294,11 +309,22 @@ impl Data {
         let mut data: Self = serde_json::from_slice(bytes)?;
         ensure!(
             data.profile == spec::PROFILE
-                && matches!(data.version, 1 | 2)
+                && matches!(data.version, 1..=3)
+                && data
+                    .previews
+                    .iter()
+                    .zip(&data.slots)
+                    .all(
+                        |(preview, slot)| preview.as_ref().is_none_or(|p| data.version == 3
+                            && slot.is_some()
+                            && p.date.len() <= 32
+                            && p.caption.len() <= 256
+                            && (p.rgba.is_empty() || p.rgba.len() == 128 * 72 * 4))
+                    )
                 && data.script == spec::PATCH
                 && data.settings.valid()
                 && data.automatic.len() <= 100
-                && data.automatic.iter().all(|r| data.version == 2
+                && data.automatic.iter().all(|r| data.version >= 2
                     && r.valid()
                     && r.route
                         .as_ref()
@@ -311,7 +337,7 @@ impl Data {
                 && data
                     .branch_read
                     .iter()
-                    .all(|&p| p == 0 || (data.version == 2 && p <= 4096))
+                    .all(|&p| p == 0 || (data.version >= 2 && p <= 4096))
                 && data.read <= if data.version == 1 { 134 } else { 4096 }
                 && data
                     .last
@@ -320,15 +346,17 @@ impl Data {
                     .slots
                     .iter()
                     .flatten()
-                    .all(|r| r.valid() && (data.version == 2 || r.route.is_none())),
+                    .all(|r| r.valid() && (data.version >= 2 || r.route.is_none())),
             "wrong Silky game, script revision or save format"
         );
-        data.version = 2;
+        data.version = 3;
         Ok(data)
     }
     pub fn load(storage: &dyn ClientStorage) -> Result<Self> {
         let file = if storage.metadata(Mount::Save, FILE)?.is_some() {
             FILE
+        } else if storage.metadata(Mount::Save, PREVIOUS)?.is_some() {
+            PREVIOUS
         } else {
             LEGACY
         };
@@ -336,11 +364,14 @@ impl Data {
             return Ok(Self::default());
         }
         let source = storage.open_read(&VfsPath::new(Mount::Save, file)?)?;
-        Self::decode(&crysirror_resource::read_all(source.as_ref(), 128 << 10)?)
+        Self::decode(&crysirror_resource::read_all(
+            source.as_ref(),
+            LIMIT as u64,
+        )?)
     }
     pub fn store(&self, storage: &dyn ClientStorage) -> Result<()> {
         let bytes = serde_json::to_vec(self)?;
-        ensure!(bytes.len() <= 128 << 10, "save exceeds storage budget");
+        ensure!(bytes.len() <= LIMIT, "save exceeds storage budget");
         Self::decode(&bytes)?;
         storage.write_atomic(&VfsPath::new(Mount::Save, FILE)?, &bytes)?;
         Ok(())
@@ -350,6 +381,36 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upgrade_and_validate_preview_bank_without_replacing_receipts() -> Result<()> {
+        let mut old = serde_json::to_value(Data::default())?;
+        old.as_object_mut().unwrap().remove("previews");
+        for version in [1, 2] {
+            old["version"] = version.into();
+            assert_eq!(Data::decode(&serde_json::to_vec(&old)?)?.version, 3);
+        }
+        let mut f = Flow::new(1, false);
+        f.vm.random_seed = Some(1);
+        f.vm.label = Some(1);
+        f.pages = 1;
+        f.module = "FK001.MES".into();
+        f.text = "sample".into();
+        let mut d = Data::default();
+        d.previews.fill(Some(Preview {
+            caption: f.text.clone(),
+            date: String::new(),
+            rgba: vec![255; 128 * 72 * 4].into(),
+        }));
+        assert!(Data::decode(&serde_json::to_vec(&d)?).is_err());
+        d.slots.fill(Some(Receipt::capture(&f)?));
+        let bytes = serde_json::to_vec(&d)?;
+        assert!(bytes.len() < LIMIT);
+        assert_eq!(Data::decode(&bytes)?.slots, d.slots);
+        d.previews[6].as_mut().unwrap().rgba = vec![0; 3].into();
+        assert!(Data::decode(&serde_json::to_vec(&d)?).is_err());
+        Ok(())
+    }
+
     #[test]
     fn rolling_saves_rotate_without_overwriting_manual_progress() -> Result<()> {
         let mut d = Data::default();

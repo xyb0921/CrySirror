@@ -166,8 +166,14 @@ fn update_button(input: &mut InputFrame, bit: u64, down: bool) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DesktopShortcut { Save, Load, Capture }
 
-fn desktop_shortcut(code: KeyCode, pressed: bool, repeat: bool, siglus: bool) -> Option<DesktopShortcut> {
-    if !pressed || repeat || siglus { return None; }
+fn owns_shortcut(adapter: &str, game: &str, code: KeyCode) -> bool {
+    adapter == "siglus"
+        || (adapter == "silky" && game == "silky-fuyukuru-101"
+            && matches!(code, KeyCode::F5 | KeyCode::F9))
+}
+
+fn desktop_shortcut(code: KeyCode, pressed: bool, repeat: bool, owned: bool) -> Option<DesktopShortcut> {
+    if !pressed || repeat || owned { return None; }
     match code {
         KeyCode::F5 => Some(DesktopShortcut::Save),
         KeyCode::F9 => Some(DesktopShortcut::Load),
@@ -1154,9 +1160,11 @@ impl App {
                     }
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    // Siglus owns its native function-key shortcuts. Escape is routed through InputFrame.
-                    let siglus = self.core.rt().project.clients.iter().any(|client| client.adapter == "siglus");
-                    if let Some(shortcut) = desktop_shortcut(code, pressed, event.repeat, siglus) {
+                    // Native save keys still reach InputFrame below. Do not run a second,
+                    // unsupported desktop snapshot before the adapter can handle them.
+                    let owned = self.core.rt().project.clients.iter()
+                        .any(|client| owns_shortcut(&client.adapter, &client.game, code));
+                    if let Some(shortcut) = desktop_shortcut(code, pressed, event.repeat, owned) {
                         match shortcut {
                             DesktopShortcut::Save => self.save()?,
                             DesktopShortcut::Load => self.load()?,
@@ -1452,6 +1460,17 @@ mod audio_frame_tests {
         let rt = Runtime::load(&path, &dir.path().join("state")).unwrap();
         (dir, rt)
     }
+    #[test]
+    fn fuyukuru_routes_save_keys_only_to_the_game() {
+        for key in [KeyCode::F5, KeyCode::F9] {
+            assert!(owns_shortcut("silky", "silky-fuyukuru-101", key));
+            assert!(!owns_shortcut("silky", "other", key));
+            assert!(!owns_shortcut("other", "silky-fuyukuru-101", key));
+        }
+        assert!(!owns_shortcut("silky", "silky-fuyukuru-101", KeyCode::F12));
+        assert!(owns_shortcut("siglus", "other", KeyCode::F12));
+    }
+
     #[test]
     fn physical_escape_reaches_the_game_once_per_press() {
         for siglus in [false, true] {

@@ -4,7 +4,7 @@ const FULL: [u32; 4] = [0, 0, 1280, 720];
 const WHITE: [u8; 4] = [255; 4];
 const NAVY: [u8; 4] = [15, 46, 76, 255];
 
-fn inside(i: InputFrame, [x, y, w, h]: [u32; 4]) -> bool {
+pub(super) fn inside(i: InputFrame, [x, y, w, h]: [u32; 4]) -> bool {
     (x as i32..(x + w) as i32).contains(&i.pointer_x)
         && (y as i32..(y + h) as i32).contains(&i.pointer_y)
 }
@@ -92,10 +92,7 @@ impl Session {
         } else if p & buttons::MOUSE_LEFT != 0 {
             self.focus = None;
             match self.hover {
-                Some(0) => self.menu = Some(Menu::Load),
-                Some(1) => self.menu = Some(Menu::Save),
-                Some(2) => self.load(h, pool, 7)?,
-                Some(3) => self.store(h, pool, Some(7))?,
+                Some(id @ 0..=3) => self.slot_button(h, pool, id)?,
                 Some(10) => self.menu = Some(Menu::Settings),
                 Some(11) => self.menu = Some(Menu::Return),
                 Some(12) => self.menu = Some(Menu::Exit),
@@ -160,9 +157,11 @@ impl Session {
             }
             return Ok(false);
         }
+        if matches!(menu, Menu::Save | Menu::Load) {
+            return self.slots_input(h, pool, input, cancel);
+        }
         self.hover = (0..7).find(|&i| inside(input, row(i)));
         if cancel || (click && inside(input, [1070, 585, 194, 130])) {
-            self.archive_page = None;
             if menu == Menu::Settings {
                 self.store(h, pool, None)?;
             }
@@ -172,34 +171,8 @@ impl Session {
         if !click {
             return Ok(false);
         }
-        if menu == Menu::Load {
-            if inside(input, [1000, 120, 255, 64]) {
-                self.archive_page = if self.archive_page.is_some() {
-                    None
-                } else {
-                    Some(0)
-                };
-                return Ok(false);
-            }
-            if let Some(top) = self.archive_page {
-                if inside(input, [1000, 206, 255, 64]) {
-                    self.archive_page = Some(top.saturating_sub(7));
-                }
-                if inside(input, [1000, 292, 255, 64]) && top + 7 < self.data.automatic.len() {
-                    self.archive_page = Some(top + 7);
-                }
-            }
-        }
         match menu {
-            Menu::Load | Menu::Save => {
-                if let Some(i) = self.hover {
-                    if menu == Menu::Load {
-                        self.load(h, pool, self.archive_page.map_or(i, |top| 101 + top + i))?
-                    } else {
-                        self.store(h, pool, Some(i))?
-                    }
-                }
-            }
+            Menu::Save | Menu::Load => unreachable!(),
             Menu::Settings => {
                 let s = &mut self.data.settings;
                 let pct = ((input.pointer_x - 420) * 100 / 490).clamp(0, 100) as u8;
@@ -242,14 +215,6 @@ impl Session {
         let click = pressed & buttons::MOUSE_LEFT != 0;
         let now = h.now_ms();
         self.hover = (0..=14).find(|&i| inside(input, toolbar(i)));
-        if self.hidden || cancel || pressed & buttons::SPACE != 0 {
-            if advance || cancel || pressed & buttons::SPACE != 0 {
-                self.hidden = !self.hidden;
-            }
-            self.auto = false;
-            self.skip = false;
-            return Ok(true);
-        }
         if pressed != 0 {
             self.notice.clear();
         }
@@ -261,6 +226,14 @@ impl Session {
             self.load(h, pool, 7)?;
             return Ok(true);
         }
+        if self.hidden || cancel || pressed & buttons::SPACE != 0 {
+            if advance || cancel || pressed & buttons::SPACE != 0 {
+                self.hidden = !self.hidden;
+            }
+            self.auto = false;
+            self.skip = false;
+            return Ok(true);
+        }
         if click && let Some(id) = self.hover {
             let was_auto = self.auto;
             let was_skip = self.skip;
@@ -268,10 +241,7 @@ impl Session {
             self.auto = false;
             self.read_only = id == 7;
             match id {
-                0 => self.menu = Some(Menu::Load),
-                1 => self.menu = Some(Menu::Save),
-                2 => self.load(h, pool, 7)?,
-                3 => self.store(h, pool, Some(7))?,
+                0..=3 => self.slot_button(h, pool, id)?,
                 4 => self.sound.voice(
                     h,
                     self.client,
@@ -387,37 +357,10 @@ impl Session {
     }
     fn menu_view(&self, v: &mut View, m: Menu) {
         match m {
-            Menu::Save | Menu::Load | Menu::Settings => {
-                if m == Menu::Settings {
-                    v.panel(100, FULL, [225, 244, 255, 255]);
-                    v.text(101, [28, 22, 900, 52], 32, NAVY, "Settings");
-                } else {
-                    v.pic(
-                        100,
-                        FULL,
-                        if m == Menu::Save {
-                            "silky/layer/SAVE_BG.AKB"
-                        } else {
-                            "silky/layer/LOAD_BG.AKB"
-                        },
-                    );
-                }
-                if m == Menu::Load {
-                    let toggle = if self.archive_page.is_some() {
-                        "Manual"
-                    } else {
-                        "Auto saves"
-                    };
-                    for (id, y, label) in
-                        [(160, 120, toggle), (162, 206, "Newer"), (164, 292, "Older")]
-                    {
-                        if id != 160 && self.archive_page.is_none() {
-                            continue;
-                        }
-                        v.panel(id, [1000, y, 255, 64], [33, 96, 165, 255]);
-                        v.text(id + 1, [1030, y + 16, 220, 38], 24, WHITE, label);
-                    }
-                }
+            Menu::Save | Menu::Load => self.slots_view(v, m),
+            Menu::Settings => {
+                v.panel(100, FULL, [225, 244, 255, 255]);
+                v.text(101, [28, 22, 900, 52], 32, NAVY, "Settings");
                 for i in 0..7 {
                     let id = 110 + i as u32 * 4;
                     let rect = row(i);
@@ -431,7 +374,7 @@ impl Session {
                         },
                     );
                     let s = &self.data.settings;
-                    let title = if m == Menu::Settings {
+                    let title = {
                         let key = [
                             "Text speed",
                             "Auto speed",
@@ -457,30 +400,6 @@ impl Session {
                             let enabled = if i == 5 { s.movies } else { s.progressive };
                             format!("{key}   {}", if enabled { "ON" } else { "OFF" })
                         }
-                    } else {
-                        let (number, slot) = if let (Menu::Load, Some(top)) = (m, self.archive_page)
-                        {
-                            (101 + top + i, self.data.automatic.get(top + i))
-                        } else {
-                            (i + 1, self.data.slots[i].as_ref())
-                        };
-                        format!(
-                            "{:02}    {}",
-                            number,
-                            slot.map_or_else(
-                                || "---".into(),
-                                |s| s.route.as_ref().map_or_else(
-                                    || format!("FK001.MES    {:03}", s.page),
-                                    |r| format!(
-                                        "{}   L{}   {}  {}",
-                                        r.module,
-                                        r.label,
-                                        s.page,
-                                        if r.selecting { "Choice" } else { "" }
-                                    )
-                                )
-                            )
-                        )
                     };
                     v.text(id + 1, [42, rect[1] + 23, 750, 44], 25, NAVY, &title);
                 }
@@ -619,8 +538,10 @@ impl Session {
             self.menu_view(&mut v, m)
         }
         if !self.notice.is_empty()
-            && (!matches!(self.notice.as_str(), "Saved" | "Loaded")
-                || h.now_ms().saturating_sub(self.notice_time) < 1200)
+            && (!(self.notice.starts_with("Saved")
+                || self.notice.starts_with("No quick save")
+                || matches!(self.notice.as_str(), "Quick saved" | "Loaded"))
+                || h.now_ms().saturating_sub(self.notice_time) < 1800)
         {
             v.panel(200, [4, 4, 640, 42], NAVY);
             v.text(201, [16, 12, 610, 32], 20, WHITE, &self.notice);

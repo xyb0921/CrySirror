@@ -13,8 +13,30 @@ This is a bounded scenario profile. It does not support arbitrary scripts or cla
 
 ## Restore and coverage
 
-The v2 save stores movie decisions, selection history, the wait kind, module, label, seed and timed cue positions. Replay starts at START. An exact state digest and a resource check precede publishing the new wait. The reader first verifies a v1 receipt under the former voice latch convention. Read-skip frontiers diverge after the first answer. A checked input prefix is sufficient here because no free-form VM mutation or generic PC jump is needed. Long-running or non-deterministic routes may need versioned VM snapshots later.
+The v2 receipt stores movie decisions, selection history, the wait kind, module, label, seed and timed cue positions. Replay starts at START. An exact state digest and a resource check precede publishing the new wait. The reader first verifies a v1 receipt under the former voice latch convention. Read-skip frontiers diverge after the first answer. A checked input prefix is sufficient here because no free-form VM mutation or generic PC jump is needed. Long-running or non-deterministic routes may need versioned VM snapshots later.
 
 The first path stops after the first two dialogue waits of FK005. The other plays FK004B and FK004C to MAIN. A return to title does not classify that path as an ending. The snow pool is a deterministic presentation model with a ten-minute cycle. Background media and music restart on restore. Exact native particle randomness, composite pixels, device latency and original save exchange remain outside this contract.
 
 SYS 29/14 performs a rolling chapter save before the first line, after the separate message clear. At the reviewed choice the same rolling bank captures the actual LIB wait. Slots 101 through 200 are independent of the seven manual slots and quick slot. The Load screen toggles between them. Loading an entry resumes its suspended service once, without rotating the bank on restore. No original thumbnail or save is written.
+
+## Background patches and save UI
+
+SYS 29/12 operation 1 patches the current photograph. The zero-mode copy at
+0x48b523–0x48b554 skips exact RGB (0,255,0) in the overlay, including holes
+inside its coded rectangle. Compose before zoom, offset, shake and transitions.
+The AKB decoder and other usages retain their original pixels.
+
+At dialogue and selection waits the first four MESSAGE_P controls are save,
+load, quick save (F5) and quick load (F9). Desktop forwards these keys without
+attempting a generic live snapshot for this game. SAVELOAD.AREA provides the
+row and tab hit regions. Create uses the first free manual slot. Selecting
+an occupied manual row in Save requires confirmation. Quick save replaces
+only the quick slot. The title Load menu also exposes the rolling bank.
+
+The v3 bank atomically stores the same checked receipts and optional local
+date, caption and 128 × 72 scene previews for manual and quick saves. The
+host captures the layer prefix below the menu and downsizes it asynchronously.
+No thumbnail is needed to replay a receipt. On first use v2 then v1 can seed
+an absent v3 bank. The older files remain unchanged. Each bank belongs to
+the selected data directory. This is a wait checkpoint, not frame-by-frame
+movie seeking or conversion of the original game's saves.
