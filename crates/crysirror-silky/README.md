@@ -6,6 +6,12 @@ The executable is read as data. Detection checks the digest and startup marker,
 respects explicit executable selection and mounts each required ARC separately.
 Unsupported revisions fail visibly. No installed game is included.
 
+Press **F11** in either profile to switch the desktop player between windowed
+and borderless fullscreen. A press asks the shared window owner to invert its
+observed state. Holding F11 does not repeat the request. Hosts without a window
+observation ignore it. The 1280 × 720 game canvas, saved positions, audio and
+presentation clocks are independent of this setting.
+
 ## Kimaten profile
 
 Six ending routes, investigations, persistent progress, staff playback, scene recall, CG and music.

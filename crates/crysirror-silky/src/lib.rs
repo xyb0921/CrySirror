@@ -113,8 +113,76 @@ fn released(input: InputFrame, pressed: &mut Option<usize>, hover: Option<usize>
     }
 }
 
+/// Both profiles share the desktop's canvas and window owner. A held key,
+/// or a host without a physical/virtual window, must not change presentation.
+fn presentation_key(h: &mut dyn HostServices, client: ClientId, input: &InputFrame) -> Result<()> {
+    if input.buttons_pressed & buttons::F11 != 0
+        && let Some(current) = h.window_fullscreen(client)?
+    {
+        let request = json!({"ui":[{"op":"set_fullscreen","enabled":!current}]});
+        h.submit_engine(client, 1, &serde_json::to_vec(&request)?)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    use crysirror_core::{Result as HostResult, service::FileSystem, state::Command};
+
+    #[derive(Default)]
+    struct Window {
+        actual: Option<bool>,
+        requests: Vec<Value>,
+    }
+    impl FileSystem for Window {
+        fn read(&mut self, _: ClientId, _: &VfsPath) -> HostResult<Vec<u8>> {
+            unreachable!()
+        }
+        fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> HostResult<()> {
+            unreachable!()
+        }
+    }
+    impl HostServices for Window {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(&mut self, _: ClientId, _: &[Command]) -> HostResult<()> {
+            unreachable!()
+        }
+        fn window_fullscreen(&self, client: ClientId) -> HostResult<Option<bool>> {
+            assert_eq!(client, ClientId(3));
+            Ok(self.actual)
+        }
+        fn submit_engine(&mut self, client: ClientId, schema: u32, data: &[u8]) -> HostResult<()> {
+            assert_eq!((client, schema), (ClientId(3), 1));
+            self.requests.push(serde_json::from_slice(data).unwrap());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn f11_uses_the_observed_window_and_only_press_edges() -> Result<()> {
+        let mut host = Window::default();
+        let mut input = InputFrame { buttons_down: buttons::F11, ..Default::default() };
+        for actual in [None, Some(false), Some(true)] {
+            host.actual = actual;
+            for edge in [buttons::F11, 0, buttons::ENTER] {
+                input.buttons_pressed = edge;
+                presentation_key(&mut host, ClientId(3), &input)?;
+            }
+        }
+        assert_eq!(host.requests, [
+            json!({"ui":[{"op":"set_fullscreen","enabled":true}]}),
+            json!({"ui":[{"op":"set_fullscreen","enabled":false}]}),
+        ]);
+        Ok(())
+    }
+}
+
 impl TitleController {
     fn tick(&mut self, h: &mut dyn HostServices, input: InputFrame) -> Result<VmYield> {
+        presentation_key(h, self.client, &input)?;
         if self.play.exit {
             return Ok(VmYield::Halted);
         }

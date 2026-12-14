@@ -239,6 +239,7 @@ impl Controller {
     }
     fn tick(&mut self, h: &mut dyn HostServices, input: InputFrame) -> Result<VmYield> {
         let c = self.client;
+        super::presentation_key(h, c, &input)?;
         let now = h.now_ms();
         if self.active.is_none() {
             if self.initial.is_none() {
