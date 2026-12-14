@@ -31,7 +31,7 @@ At dialogue and selection waits the first four MESSAGE_P controls are save,
 load, quick save (F5) and quick load (F9). Desktop forwards these keys without
 attempting a generic live snapshot for this game. SAVELOAD.AREA provides the
 row and tab hit regions. Create uses the first free manual slot. Selecting
-an occupied manual row in Save requires confirmation. Quick save replaces
+a manual row uses the configured create, load or overwrite prompt. Quick save replaces
 only the quick slot. The title Load menu also exposes the rolling bank.
 
 The v3 bank atomically stores the same checked receipts and optional local
@@ -97,10 +97,18 @@ and binary exchange with the original save files are outside its scope.
 
 ## Preferences and speech
 
-SYSTEM controls text pacing, punctuation, auto read time, read-only Ctrl,
-movie selection for a new run and the main buses. The two toolbar skip
-buttons retain their explicit scopes. Movie answers already present in
-a replay receipt stay tied to that run. SOUND also controls the master,
+The Fuyukuru worker verifies CONFIG00/01 and DIALOG area identities, atlas
+dimensions and the language directories in the three help tables. SYSTEM
+has a 612 px viewport at y=30. SOUND has a 650 px viewport at y=10.
+Scroll only the cover and its controls. The pointer uses the inverse transform
+inside the same viewport. The tabs, rail and help strip stay in screen space.
+
+SYSTEM controls text pacing, punctuation, automatic reading, read-only Ctrl,
+continuation after choices, choice autosaves, hints, the message window,
+effect speed, confirmation flags and right-click mapping. The two toolbar
+skip buttons retain their explicit scopes. F2 inside settings opens CrySirror
+options for movie selection and voice wait. Movie answers already present in
+a replay receipt stay tied to that run. SOUND controls the master,
 click stop and ten voice strips. The 1.01 reset levels come from the
 isolated original's SYSTEM and SOUND reset commands. Associate VA through
 VI by recording prefix, including aliases. The displayed I strip precedes
@@ -112,7 +120,16 @@ precedence. Log playback owns a separate channel. The shared Silky gain
 conversion applies the speaker and bus levels before dB conversion.
 Kimaten keeps its original key lookup and mixed-recording policy.
 
-Back or Escape stores settings. Defaults require confirmation and leave
+Title, message and host close commands use the exit row of DIALOG_P.
+A host close interrupts the current menu without discarding its scroll or
+capture state. Cancel resumes it. Exit waits for the isolated write to finish.
+A confirmation checkbox takes effect only on acceptance. Returning to title,
+returning to the scene selector, Log Jump and manual save/load/overwrite have
+separate rows and flags. Delete and initialize-save preferences are retained
+for compatibility, with no destructive actions exposed by this adapter.
+Quick save, quick load and title Continue keep their direct shortcuts.
+
+Back or Escape stores settings. Per-page defaults require confirmation and leave
 story state alone. The v3 speaker field is optional and bounds-checked.
 Older files keep their own bus levels. A customized bank uses an extension
 older players may reject, so keep per-version data directories separate.

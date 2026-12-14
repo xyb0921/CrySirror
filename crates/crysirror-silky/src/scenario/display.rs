@@ -221,7 +221,33 @@ impl Session {
         let pressed = input.buttons_pressed;
         let click = pressed & buttons::MOUSE_LEFT != 0;
         let now = h.now_ms();
-        self.hover = (0..=14).find(|&i| inside(input, toolbar(i)));
+        if let Some((y, offset)) = self.window_drag {
+            if input.buttons_down & buttons::MOUSE_LEFT == 0 {
+                self.window_drag = None;
+            } else {
+                self.window_offset = offset
+                    .saturating_add(input.pointer_y.saturating_sub(y))
+                    .clamp(-500, 0);
+            }
+            return Ok(true);
+        }
+        let local = InputFrame {
+            pointer_y: input.pointer_y.saturating_sub(self.window_offset),
+            ..input
+        };
+        if click
+            && !self.data.settings.window_locked
+            && !self.hidden
+            && (500..530).contains(&local.pointer_y)
+        {
+            self.window_drag = Some((input.pointer_y, self.window_offset));
+            return Ok(true);
+        }
+        let hover = (0..=14).find(|&i| inside(local, toolbar(i)));
+        if self.hover != hover {
+            self.hint_since = now;
+        }
+        self.hover = hover;
         if pressed != 0 {
             self.notice.clear();
         }
@@ -243,7 +269,13 @@ impl Session {
             self.load(h, pool, 7)?;
             return Ok(true);
         }
-        if self.hidden || cancel || pressed & buttons::SPACE != 0 {
+        let shortcut = if !self.hidden && pressed & buttons::MOUSE_RIGHT != 0 {
+            [None, Some(10), Some(8), Some(7), Some(1), Some(0)]
+                [self.data.settings.right_click as usize]
+        } else {
+            None
+        };
+        if self.hidden || (cancel && shortcut.is_none()) || pressed & buttons::SPACE != 0 {
             if advance || cancel || pressed & buttons::SPACE != 0 {
                 self.hidden = !self.hidden;
             }
@@ -255,7 +287,7 @@ impl Session {
             self.open_log();
             return Ok(true);
         }
-        if click && let Some(id) = self.hover {
+        if let Some(id) = shortcut.or_else(|| self.hover.filter(|_| click)) {
             let was_auto = self.auto;
             let was_skip = self.skip;
             self.skip = false;
@@ -304,7 +336,11 @@ impl Session {
                     None
                 },
             );
-        if !advance && !auto && !fast {
+        let throttle = self.skip
+            && self.read_only
+            && input.buttons_down & buttons::CTRL == 0
+            && now.saturating_sub(self.start) < u64::from(100 - self.data.settings.skip_speed) * 2;
+        if !advance && !auto && (!fast || throttle) {
             return Ok(true);
         }
         if self.data.settings.stop_voice && (advance || fast) {
@@ -322,7 +358,12 @@ impl Session {
     fn dialog(&self, v: &mut View) {
         let size = [1480, 920];
         let panel = v.atlas(30, "MESSAGE_P", size, [0, 500, 1280, 220], [0, 0]);
-        panel["layer"]["opacity"] = json!(153);
+        let [r, g, b, t] = self.data.settings.window_color;
+        panel["layer"]["opacity"] = json!(255 - u32::from(t) * 255 / 100);
+        if [r, g, b] != [0; 3] {
+            panel["layer"]["filter"] =
+                json!({"add":[f32::from(r)/100.,f32::from(g)/100.,f32::from(b)/100.]});
+        }
         panel["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
         let pattern = v.atlas(31, "MESSAGE_P", size, [0, 500, 1280, 220], [0, 220]);
         pattern["layer"]["blend"] = json!({"stored_byte":{"mode":"alpha_over255"}});
@@ -512,16 +553,52 @@ impl Session {
                     );
                 }
             }
-            Screen::Message if !self.hidden => self.dialog(&mut v),
+            Screen::Message if !self.hidden => {
+                self.dialog(&mut v);
+                if self.window_offset != 0 {
+                    for (_, entry) in v.0.range_mut(30..80) {
+                        let y = &mut entry["layer"]["rect"][1];
+                        *y = json!(
+                            y.as_i64().context("invalid message position")?
+                                + i64::from(self.window_offset)
+                        );
+                    }
+                }
+                if self.data.settings.help
+                    && self.menu.is_none()
+                    && self.close.is_none()
+                    && h.now_ms().saturating_sub(self.hint_since) >= 550
+                    && let Some(i) = self.hover
+                    && let Some(hint) = self.controls.toolbar.get(i)
+                {
+                    let [x, y, ..] = toolbar(i);
+                    let w = (hint.chars().count() as u32 * 18 + 22).min(840);
+                    let left = (x + 20).saturating_sub(w / 2).min(1275 - w);
+                    let top = (y as i32 + self.window_offset - 42).max(0) as u32;
+                    v.panel(250, [left, top, w, 34], [247, 254, 255, 246]);
+                    v.text(
+                        251,
+                        [left + 10, top + 5, w - 12, 28],
+                        18,
+                        [33, 84, 125, 255],
+                        hint,
+                    );
+                }
+            }
             Screen::Choice => {
                 self.dialog(&mut v);
                 self.options(&mut v);
             }
             _ => {}
         }
+        if self.menu == Some(Menu::Settings) && self.close.is_none() {
+            self.preferences
+                .step_sample(&self.data.settings, h.now_ms());
+        }
         if let Some(m) = self.menu {
             self.menu_view(&mut v, m)
         }
+        self.close_view(&mut v);
         if !self.notice.is_empty()
             && (!(self.notice.starts_with("Saved")
                 || self.notice.starts_with("No quick save")

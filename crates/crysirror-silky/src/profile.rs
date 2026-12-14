@@ -241,6 +241,17 @@ pub(crate) fn areas(storage: &dyn ClientStorage, name: &str, digest: &str) -> Re
 }
 
 fn parse_areas(data: &[u8], name: &str, paired: &[u32]) -> Result<Vec<Area>> {
+    parse_areas_bounded(data, name, paired, 720)
+}
+
+// Only digest-pinned scrolling lists can extend below the logical canvas.
+pub(crate) fn scroll_areas(s: &dyn ClientStorage, name: &str, digest: &str, height: u32) -> Result<Vec<Area>> {
+    let bytes = read(s, &format!("silky/data/{name}.AREA"), 4096)?;
+    verify_bytes(&bytes, digest, name)?;
+    parse_areas_bounded(&bytes, name, &[], height)
+}
+
+fn parse_areas_bounded(data: &[u8], name: &str, paired: &[u32], height: u32) -> Result<Vec<Area>> {
     let n = le32(data, 0)? as usize;
     ensure!(n <= 100 && data.len() == 4 + 20 * n, "invalid {name} area");
     let mut result = Vec::with_capacity(n);
@@ -248,7 +259,7 @@ fn parse_areas(data: &[u8], name: &str, paired: &[u32]) -> Result<Vec<Area>> {
         let id = le32(rec, 0)?;
         let [l, t, r, b] = [le32(rec, 4)?, le32(rec, 8)?, le32(rec, 12)?, le32(rec, 16)?];
         ensure!(
-            l < r && r <= 1280 && t < b && b <= 720 && result.iter().filter(|a: &&Area| a.id == id).count() <= usize::from(paired.contains(&id)),
+            l < r && r <= 1280 && t < b && b <= height && result.iter().filter(|a: &&Area| a.id == id).count() <= usize::from(paired.contains(&id)),
             "invalid {name} rectangle"
         );
         result.push(Area {

@@ -42,6 +42,7 @@ struct Assets {
     buttons: Vec<profile::Button>,
     slot_areas: Vec<profile::Area>,
     log_areas: Vec<profile::Area>,
+    controls: options::Controls,
     gallery: bonus::Gallery,
     rules: BTreeMap<u16, Arc<crysirror_core::image_processing::RgbaImage>>,
     loops: BTreeMap<String, crysirror_resource::WaveLoop>,
@@ -80,6 +81,7 @@ impl Assets {
         );
         Ok(Self {
             gallery: bonus::Gallery::load(s, &scripts.catalogue)?,
+            controls: options::Controls::load(s)?,
             log_areas: spec::log_areas(s)?,
             slot_areas: profile::areas(
                 s,
@@ -179,6 +181,7 @@ struct Session {
     buttons: Vec<profile::Button>,
     slot_areas: Vec<profile::Area>,
     log_areas: Vec<profile::Area>,
+    controls: options::Controls,
     gallery: bonus::Gallery,
     rules: BTreeMap<u16, String>,
     data: Data,
@@ -191,6 +194,11 @@ struct Session {
     screen: Screen,
     menu: Option<Menu>,
     preferences: options::Panel,
+    confirm: options::Dialog,
+    close: Option<options::Dialog>,
+    window_offset: i32,
+    window_drag: Option<(i32, i32)>,
+    hint_since: u64,
     pressed: Option<usize>,
     hover: Option<usize>,
     clock: MessageClock,
@@ -212,7 +220,7 @@ struct Session {
     bank: slots::Bank,
     capture: Option<Box<preview::Capture>>,
     thumbnails: [Option<String>; 8],
-    overwrite: Option<usize>,
+    pending_slot: Option<usize>,
     last: BTreeMap<u32, Value>,
     notice: String,
     notice_time: u64,
@@ -303,6 +311,7 @@ impl Session {
             buttons: a.buttons,
             slot_areas: a.slot_areas,
             log_areas: a.log_areas,
+            controls: a.controls,
             gallery: a.gallery,
             log: Default::default(),
             rules,
@@ -316,6 +325,11 @@ impl Session {
             screen: Screen::Running,
             menu: None,
             preferences: Default::default(),
+            confirm: Default::default(),
+            close: None,
+            window_offset: 0,
+            window_drag: None,
+            hint_since: 0,
             pressed: None,
             hover: None,
             clock: MessageClock::default(),
@@ -335,7 +349,7 @@ impl Session {
             bank: Default::default(),
             capture: None,
             thumbnails: Default::default(),
-            overwrite: None,
+            pending_slot: None,
             snow: None,
             last: BTreeMap::new(),
             notice: String::new(),
@@ -524,7 +538,7 @@ impl Session {
         }
         if let Some(Restore { flow, reader }) = self.restoring.take() {
             self.bank = slots::Bank::Manual;
-            self.overwrite = None;
+            self.pending_slot = None;
             self.menu = None;
             self.auto = false;
             self.skip = false;
@@ -594,7 +608,7 @@ impl Session {
             return Ok(());
         }
         self.bank = slots::Bank::Manual;
-        self.overwrite = None;
+        self.pending_slot = None;
         self.menu = None;
         if !matches!(done, Job::Open(_)) {
             self.auto = false;
@@ -624,7 +638,11 @@ impl Session {
                 self.notice = match write {
                     Write::Slot(7) => "Quick saved".into(),
                     Write::Slot(i) => format!("Saved {:03}", i + 1),
-                    Write::Settings => "Saved".into(),
+                    Write::Settings => {
+                        self.auto = self.data.settings.auto && self.screen == Screen::Message;
+                        self.start = h.now_ms();
+                        String::new()
+                    }
                     Write::Exit => {
                         self.exiting = true;
                         String::new()
@@ -660,6 +678,13 @@ impl Session {
         let pressed = input.buttons_pressed;
         let advance = pressed & (buttons::MOUSE_LEFT | buttons::ENTER | buttons::WHEEL_DOWN) != 0;
         let cancel = pressed & (buttons::MOUSE_RIGHT | buttons::ESCAPE) != 0;
+        if self.close.is_some() {
+            self.track_clock = None;
+            self.window_drag = None;
+            self.pressed = None;
+            self.close_input(h, pool, input, cancel)?;
+            return Ok(false);
+        }
         if self.read_only && self.gallery.recall.is_none() && !self.data.has_read(&self.flow) {
             self.skip = false;
         }
@@ -696,6 +721,7 @@ impl Session {
                             return Ok(false);
                         }
                         self.flow.movies = self.data.settings.movies;
+                        self.auto = self.data.settings.auto;
                         self.flow.reply(Some(1))?;
                         self.screen = Screen::Running;
                         self.notice.clear();
@@ -762,7 +788,15 @@ impl Session {
             Screen::Running => {}
         }
         if let Some(wait) = &mut self.wait {
+            let double = self.data.settings.effects == 1;
             let skip = fast || advance || cancel || self.data.settings.effects == 2;
+            let advance_surface = |t: &mut room::SurfaceTween| {
+                t.advance(skip);
+                if double && !t.done() {
+                    t.advance(false);
+                }
+                t.done()
+            };
             match wait {
                 Wait::Time(until) if now < *until && !fast && !advance && !cancel => {
                     return Ok(false);
@@ -782,28 +816,25 @@ impl Session {
                     return Ok(false);
                 }
                 Wait::Cover { reveal, tween } => {
-                    tween.advance(skip);
-                    if !tween.done() {
+                    if !advance_surface(tween) {
                         return Ok(false);
                     }
                     self.flow.covered = !*reveal;
                 }
                 Wait::Surface(tween) => {
-                    tween.advance(skip);
-                    if !tween.done() {
+                    if !advance_surface(tween) {
                         return Ok(false);
                     }
                     self.flow.finish_surface()?;
                 }
                 Wait::Stage(tween) => {
-                    tween.advance(skip);
-                    if !tween.done() {
+                    if !advance_surface(tween) {
                         return Ok(false);
                     }
                     self.flow.finish_join()?;
                 }
                 Wait::Transition(t) => {
-                    t.step += 1;
+                    t.step += 1 + u32::from(double);
                     if !skip && t.step < t.steps {
                         return Ok(false);
                     }
@@ -814,8 +845,7 @@ impl Session {
                     }
                 }
                 Wait::Blend(tween) => {
-                    tween.advance(skip);
-                    if !tween.done() {
+                    if !advance_surface(tween) {
                         return Ok(false);
                     }
                     self.flow.previous = None;
@@ -861,6 +891,7 @@ impl Session {
                     }
                     if self.new_game {
                         self.new_game = false;
+                        self.auto = self.data.settings.auto;
                         self.flow.reply(Some(1))?;
                         continue;
                     }
@@ -874,10 +905,12 @@ impl Session {
                     return Ok(false);
                 }
                 Choice => {
-                    self.skip = false;
-                    self.auto = false;
+                    self.skip &= self.data.settings.continue_skip;
+                    self.auto &= self.data.settings.continue_auto;
                     self.message(h, false)?;
-                    self.archive(h, pool)?;
+                    if self.data.settings.choice_save {
+                        self.archive(h, pool)?;
+                    }
                     return Ok(false);
                 }
                 Join(steps) => self.wait = Some(Wait::Stage(room::SurfaceTween::new(None, steps))),
@@ -971,9 +1004,11 @@ impl Session {
 
     fn restart(&mut self, h: &mut dyn HostServices) -> Result<()> {
         self.gallery.returned = false;
+        self.window_drag = None;
+        self.window_offset = 0;
         self.wait = None;
         self.bank = slots::Bank::Manual;
-        self.overwrite = None;
+        self.pending_slot = None;
         self.pointed = None;
         self.focus = None;
         self.silence(h)?;
@@ -997,6 +1032,16 @@ impl Session {
 impl VmAdapter for Controller {
     fn engine_id(&self) -> &'static str {
         "silky"
+    }
+    fn request_close(&mut self) -> bool {
+        let Some(s) = &mut self.active else {
+            return false;
+        };
+        // The host may ask again while waiting for a write or a modal answer.
+        if s.menu != Some(Menu::Exit) && !s.exiting {
+            s.close.get_or_insert_with(Default::default);
+        }
+        true
     }
     fn snapshot_schema(&self) -> u32 {
         1
@@ -1038,7 +1083,7 @@ impl VmAdapter for Controller {
             data["progress"] = json!(s.data.progress.summary());
             data["scenario"] = json!({"module":f.module,"pc":f.vm.pc,"label":f.vm.label,"pages":f.pages,
                 "background":f.bg.path,"portrait":f.portrait,"music":f.music,"voice":f.voice,"movies":f.results,"frames":s.movie_frames,
-                "hover":s.hover,"menu":s.menu.map(|m|format!("{m:?}")),"shown":s.shown,"auto":s.auto,"skip":s.skip,
+                "hover":s.hover,"menu":if s.close.is_some(){Some("Exit".to_string())}else{s.menu.map(|m|format!("{m:?}"))},"shown":s.shown,"auto":s.auto,"skip":s.skip,
                 "archives":s.data.automatic.len(),"options":f.choices.len(),"history":f.history,"var18":f.vm.vars.global_int(18).ok(),
                 "stage":f.planes,"track":f.track,"loop":f.looping,"overlay":f.bg.overlay,"snow":f.snow,"prepared":s.sound.prepared,
                 "last":s.data.last,"restored":s.restored,"notice":s.notice});

@@ -126,13 +126,11 @@ impl Session {
         let p = input.buttons_pressed;
         let click = p & buttons::MOUSE_LEFT != 0;
         if let Some(i) = self.log.jump {
-            if cancel || click && display::inside(input, [660, 320, 220, 66]) {
+            if let Some(yes) = self.answer_prompt(3, input, cancel) {
                 self.log.jump = None;
-            } else if p & buttons::ENTER != 0
-                || click && display::inside(input, [400, 320, 220, 66])
-            {
-                self.log.jump = None;
-                self.restore_wait(h, pool, self.log.lines[i].checkpoint.clone())?;
+                if yes {
+                    self.restore_wait(h, pool, self.log.lines[i].checkpoint.clone())?;
+                }
             }
             return Ok(());
         }
@@ -185,7 +183,15 @@ impl Session {
                         }
                         3 => {
                             self.stop_log_voice(h)?;
-                            self.log.jump = Some(i);
+                            if self.data.settings.confirm[3] {
+                                self.log.jump = Some(i);
+                            } else {
+                                return self.restore_wait(
+                                    h,
+                                    pool,
+                                    self.log.lines[i].checkpoint.clone(),
+                                );
+                            }
                         }
                         _ => unreachable!(),
                     }
@@ -265,18 +271,7 @@ impl Session {
             }
         }
         if log.jump.is_some() {
-            v.panel(180, [305, 232, 670, 200], [8, 22, 50, 246]);
-            v.text(
-                181,
-                [375, 262, 590, 45],
-                26,
-                [255; 4],
-                "この履歴の箇所からゲームを再開しますか？",
-            );
-            for (id, x, s) in [(182, 400, "はい"), (184, 660, "いいえ")] {
-                v.panel(id, [x, 320, 220, 66], [43, 110, 180, 255]);
-                v.text(id + 1, [x + 75, 336, 120, 40], 26, [255; 4], s);
-            }
+            self.confirm.draw(v, &self.controls, Some(7), 900);
         }
     }
 }
